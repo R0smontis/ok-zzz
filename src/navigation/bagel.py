@@ -38,6 +38,8 @@ _PREPARE_BACKPACK = Rect(1493, 768, 1618, 849)
 _PREPARE_SAFE = Rect(1670, 768, 1790, 849)
 _PREPARE_AGENT_ACTION = Rect(1440, 955, 1640, 1010)
 _PRESET_TITLE = Rect(150, 60, 420, 130)
+_PREPARE_SLOTS = Rect(1000, 230, 1830, 810)
+_PREPARE_UNLOAD = Rect(1280, 955, 1480, 1010)
 _CAPACITY = re.compile(r'[0-9]+/[0-9]+')
 
 
@@ -94,6 +96,38 @@ def open_presets(op, screen):
     if not press(op.ctx, 'x', 1.0):
         return op.round_retry('手柄输入未送达', wait=.5)
     return op.round_wait('等待预设组合', wait=.8)
+
+
+def _prepare_focus(screen):
+    area = screen[_PREPARE_SLOTS.y1:_PREPARE_SLOTS.y2, _PREPARE_SLOTS.x1:_PREPARE_SLOTS.x2]
+    _, _, stats, _ = cv2.connectedComponentsWithStats(focus_mask(area).astype('uint8'))
+    boxes = [(x + _PREPARE_SLOTS.x1, y + _PREPARE_SLOTS.y1, w, h) for x, y, w, h, _ in stats[1:] if w > 100 and h > 100]
+    return boxes[0] if len(boxes) == 1 else None
+
+
+def unload_slot(op, screen, center):
+    """Short X on the focused, occupied slot sends it to storage; Y on the same slot would sell it."""
+    if not prepare_visible(op, screen):
+        return op.round_retry('未核验备战页，未操作', wait=.5)
+    box = _prepare_focus(screen)
+    if box is None:
+        return op.round_retry('未核验备战焦点，未操作', wait=.5)
+    x, y, w, h = box
+    in_column, in_row = x <= center.x <= x + w, y <= center.y <= y + h
+    if not (in_column and in_row):
+        if bump(op, '_bagel_unload_focus_steps', 10):
+            return op.round_fail('手柄焦点未能移到待卸槽位')
+        key = (('dpad_right' if center.x > x else 'dpad_left') if not in_column
+               else ('dpad_down' if center.y > y else 'dpad_up'))
+        if not press(op.ctx, key):
+            return op.round_retry('手柄输入未送达', wait=.5)
+        return op.round_wait('手柄移动备战焦点', wait=.6)
+    if '放入仓储枢纽' not in _words(op, screen, _PREPARE_UNLOAD):
+        return op.round_fail('焦点槽位没有「放入仓储枢纽」，未操作')
+    if not press(op.ctx, 'x'):
+        return op.round_retry('手柄输入未送达', wait=.5)
+    op.__dict__['_bagel_unload_focus_steps'] = 0
+    return op.round_success('手柄请求卸下')
 
 
 def _step(op, counter, key, status):

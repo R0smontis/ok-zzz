@@ -12,12 +12,12 @@ from onedragon.base.geometry.point import Point
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 
+from ..defs import pad_driven
 from ..vision.screen import (
     complete_containers,
     empty_capacity,
     parse_capacity_pair,
     prepare_detail_state,
-    read_area,
     read_containers,
     zero_containers,
 )
@@ -74,8 +74,36 @@ class BagelClearLoadout(BagelTransferOperation):
 
     def at_prepare(self) -> bool:
         """同时核对两个备战按钮，防止在仓储库存区使用装备槽坐标。"""
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import prepare_visible
+            return prepare_visible(self, self.last_screenshot)
         return all(self.round_by_find_area(self.last_screenshot, '贝果-备战', name).is_success
                    for name in ('预设组合', '前往空洞'))
+
+    def _containers(self) -> dict[str, str]:
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import prepare_containers
+            return prepare_containers(self, self.last_screenshot)
+        return read_containers(self.ctx, self.last_screenshot)
+
+    def _unload(self, center: Point, label: str) -> OperationRoundResult:
+        """前台双击槽位；后台手柄先把焦点移到该槽，核对页脚后短按 X。"""
+        if not pad_driven(self.ctx):
+            return self.double_click_item(center, label)
+        if not self.ctx.run_context.is_context_running:
+            return self.round_wait('等待运行恢复后重新识别', wait=0.5)
+        from src.navigation.bagel import unload_slot
+        result = unload_slot(self, self.last_screenshot, center)
+        if result.is_fail:
+            return self.transfer_fail(result.status)
+        if not result.is_success:
+            return result
+        self.source_label = label
+        self.pending = True
+        self.pending_checks = 0
+        self.pending_started = time.monotonic()
+        self._stable_image = None
+        return self.round_wait(f'等待{label}放入仓储枢纽', wait=0.5)
 
     def _wait_unload(
         self, reason: str, *, unknown: bool = False, wait: float = 0.5,
@@ -97,7 +125,8 @@ class BagelClearLoadout(BagelTransferOperation):
         if not self.at_prepare():
             self._stable_image = None
             return self._wait_unload('未识别备战主画面', unknown=True)
-        if not prepare_detail_state(self.ctx, self.last_screenshot):
+        # 手柄焦点落在已装备槽时页脚常驻「放入仓储枢纽」，不是鼠标点出的详情遮挡。
+        if pad_driven(self.ctx) or not prepare_detail_state(self.ctx, self.last_screenshot):
             return None
         self._stable_image = None
         if self.pending and self.unload_generation != self.pause_generation:
@@ -120,7 +149,7 @@ class BagelClearLoadout(BagelTransferOperation):
         result = self._require_clear_prepare()
         if result is not None:
             return result
-        values = read_containers(self.ctx, self.last_screenshot)
+        values = self._containers()
         self.observation = f'容器读数 {values}'
         if not complete_containers(values):
             self._stable_image = None
@@ -144,6 +173,8 @@ class BagelClearLoadout(BagelTransferOperation):
     @operation_node(name='打开备战仓库', timeout_seconds=20)
     def open_warehouse(self) -> OperationRoundResult:
         """先切回背包视图，再识别前往仓库文字，按钮只点击一次。"""
+        if pad_driven(self.ctx):
+            return self.transfer_fail('后台手柄模式的备战仓库转存尚未实机核验，未操作')
         if self.round_by_find_area(self.last_screenshot, '贝果-仓库', '放入仓库').is_success:
             return self.round_success()
         if not self.at_prepare():
@@ -212,8 +243,7 @@ class BagelClearLoadout(BagelTransferOperation):
         result = self._require_clear_prepare()
         if result is not None:
             return result
-        texts = {name: read_area(self.ctx, self.last_screenshot, '贝果-备战', name)
-                 for name in ('背包数量', '安全箱数量')}
+        texts = self._containers()
         self.observation = f'容器读数 {texts}'
         backpack = parse_capacity_pair(texts['背包数量'])
         safe = parse_capacity_pair(texts['安全箱数量'])
@@ -250,7 +280,7 @@ class BagelClearLoadout(BagelTransferOperation):
                     self.unload_retries += 1
                     self.detail_close_attempts = 0
                     label = self.source_label.split('（重试', 1)[0]
-                    return self.double_click_item(
+                    return self._unload(
                         self.pending_center, f'{label}（重试 {self.unload_retries}/{MAX_UNLOAD_RETRIES}）',
                     )
                 return result
@@ -272,6 +302,6 @@ class BagelClearLoadout(BagelTransferOperation):
                     self.unload_retries = 0
                     self.unload_generation = self.pause_generation
                     self.detail_close_attempts = 0
-                    return self.double_click_item(center, f'{group}第 {index + 1} 格')
+                    return self._unload(center, f'{group}第 {index + 1} 格')
             offset += len(centers)
         return self.transfer_fail('未找到可卸下的物品')

@@ -252,3 +252,31 @@ def test_presets_open_by_held_x_only_outside_agent_focus():
     _show(op, 'p12-preset-panel')
     assert open_presets(op, op.last_screenshot).is_success
     op.ctx.controller.btn_press.assert_not_called()
+
+
+def test_pad_unloads_only_the_focused_occupied_slot_with_x():
+    from zzz_od.application.bagel.operation.clear_loadout import BagelClearLoadout
+    ctx = _operation('常规').ctx
+    op = BagelClearLoadout(ctx)
+    op._after_round_wait = Mock()
+    op.round_by_find_area = Mock(return_value=op.round_retry())
+    op.handle_init()
+    press = ctx.controller.btn_press
+
+    def rounds(name, node, count):
+        _show(op, name)
+        return [node() for _ in range(count)][-1]
+
+    assert rounds('p12-prepare-item-focus', op.inspect_loadout, 2).status == '背包安全箱已空'
+    assert rounds('p12-prepare-item-focus', op.unload_next, 2).result == R.WAIT
+    press.assert_called_once_with('xbox_dpad_up', press_time=.12)
+    assert not op.pending
+    press.reset_mock()
+    assert rounds('p12-tactical-focus', op.unload_next, 2).result == R.WAIT
+    press.assert_called_once_with('xbox_x', press_time=.12)
+    assert op.pending
+    press.reset_mock()
+    result = rounds('p12-tactical-unloaded', op.unload_next, 2)
+    assert result.is_success and result.data == {'moved': 1}
+    press.assert_not_called()
+    ctx.controller.click.assert_not_called()
