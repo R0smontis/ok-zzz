@@ -511,9 +511,11 @@ def compendium_tab(op, screen, target):
         return None
     if not isinstance(screen,np.ndarray):
         return op.round_retry('快捷手册画面无效，未操作',wait=.5)
-    rows=ocr_rows(op, screen, Rect(690,105,1660,210))
+    # On taller clients the centered handbook shrinks inward from both ends.
+    # Include whole glyphs during OCR, even when their centers still pass the gate.
+    rows=ocr_rows(op, screen, Rect(690,105,1660,235))
     positions={norm_text(row.data):row.center for row in rows
-               if norm_text(row.data) in TABS and 105<row.center.y<210}
+               if norm_text(row.data) in TABS and 105<row.center.y<220}
     if len(positions)!=len(TABS):
         return op.round_retry('快捷手册页签不完整，未操作',wait=.5)
     active=[]
@@ -526,10 +528,10 @@ def compendium_tab(op, screen, target):
     current=active[0]
     if returning:
         # 这里保留原始读取：空页脚（键盘提示）与读取失败（None）后续动作不同，不能合并。
-        footer=op.ctx.ocr_service.get_ocr_result_list(image=screen,rect=Rect(750,970,1230,1060))
+        footer=op.ctx.ocr_service.get_ocr_result_list(image=screen,rect=Rect(750,940,1230,1060))
         if not isinstance(footer,(tuple,list)):
             return op.round_retry('快捷手册返回提示未显示，未操作',wait=.5)
-        words=[str(row.data).strip() for row in footer if 970<row.center.y<1060]
+        words=[str(row.data).strip() for row in footer if 940<row.center.y<1060]
         # OCR may merge the button glyph into the label ("B返回"). An empty footer means the game shows
         # keyboard prompts; the first controller press only switches it to controller prompts.
         if words and not any(word.endswith('返回') for word in words):

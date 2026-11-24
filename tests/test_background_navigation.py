@@ -50,6 +50,26 @@ def test_real_tab_switch_requires_complete_header_and_unique_selected_tab(missin
         op.ctx.controller.btn_press.assert_not_called()
 
 
+def test_tall_client_training_tab_moves_to_combat():
+    op = operation(Transport)
+    path = Path(__file__).parent / 'fixtures/bagel/handbook-letterboxed.png'
+    screen = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
+    ocr = json.loads(path.with_suffix('.json').read_text(encoding='utf-8'))['result']['ocr']
+
+    def read_whole_glyphs(image, rect):
+        rows = []
+        for row in ocr:
+            x, y, w, h = row['rect']
+            if rect.x1 <= x and x + w <= rect.x2 and rect.y1 <= y and y + h <= rect.y2:
+                rows.append(SimpleNamespace(data=row['text'], center=Rect(x, y, x + w, y + h).center))
+        return rows
+
+    op.ctx.ocr_service = SimpleNamespace(get_ocr_result_list=read_whole_glyphs)
+    result = compendium_tab(op, screen, '快捷手册-作战')
+    assert result.result == R.WAIT
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_rb', press_time=.12)
+
+
 def test_unchanged_tab_does_not_generate_infinite_waits():
     op,_=compendium_fixture()
     for _ in range(3):assert compendium_tab(op,op.last_screenshot,'快捷手册-日常').result==R.WAIT
