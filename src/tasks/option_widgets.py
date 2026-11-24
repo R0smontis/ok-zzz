@@ -7,18 +7,45 @@ from qfluentwidgets import ComboBox
 from ok.ui.qt.tasks.ConfigLabelAndWidget import ConfigLabelAndWidget
 
 
+class _RefreshingComboBox(ComboBox):
+    def __init__(self, refresh):
+        super().__init__()
+        self.refresh = refresh
+
+    def _showComboMenu(self):
+        self.refresh()
+        super()._showComboMenu()
+
+
 class AppChoiceWidget(ConfigLabelAndWidget):
-    def __init__(self, description, config, key, schema):
+    def __init__(self, description, config, key, schema, refresh_schema=None):
         super().__init__(description, config, key)
-        self.options = schema['options']
-        labels = schema.get('option_labels', {})
-        self.combo_box = ComboBox()
-        self.combo_box.addItems([str(labels.get(value, value)) for value in self.options])
+        self.refresh_schema = refresh_schema
+        self.combo_box = _RefreshingComboBox(self._refresh) if refresh_schema else ComboBox()
+        self._set_choices(schema)
         self.combo_box.setMinimumWidth(180)
         self.add_widget(self.combo_box, stretch=0)
         self.update_value()
         # 先写配置，ConfigCard 随后订阅同一个信号才能读到最新值。
         self.combo_box.currentTextChanged.connect(self._text_changed)
+
+    def _set_choices(self, schema):
+        current = self.config.get(self.key)
+        self.options = list(schema['options'])
+        labels = dict(schema.get('option_labels', {}))
+        if current is not None and current not in self.options:
+            self.options.append(current)
+            labels[current] = f'已有配置：{current}'
+        self.combo_box.blockSignals(True)
+        try:
+            self.combo_box.clear()
+            self.combo_box.addItems([str(labels.get(value, value)) for value in self.options])
+        finally:
+            self.combo_box.blockSignals(False)
+
+    def _refresh(self):
+        self._set_choices(self.refresh_schema())
+        self.update_value()
 
     def _text_changed(self, _text):
         self._changed(self.combo_box.currentIndex())
@@ -126,7 +153,11 @@ def install_option_widgets():
         elif isinstance(schema, dict) and schema.get('type') == 'ordered_choices':
             widget = AppPriorityWidget(description, config, key, schema)
         elif isinstance(schema, dict) and schema.get('localized_choices'):
-            widget = AppChoiceWidget(description, config, key, schema)
+            refresh = None
+            if key == 'route_override' and getattr(task, 'app_id', None) == 'bagel':
+                from src.tasks.app_option_ui import option_schema
+                refresh = lambda: option_schema('bagel', key)
+            widget = AppChoiceWidget(description, config, key, schema, refresh_schema=refresh)
         else:
             widget = original(config_type, description, config, key, value, task)
         if isinstance(schema, dict) and schema.get('label'):

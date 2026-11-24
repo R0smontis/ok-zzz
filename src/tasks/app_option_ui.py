@@ -45,6 +45,13 @@ OPTION_LABELS = {
     'matrix_team_mode': '矩阵行动编队方式',
     'matrix_agent_1': '主战角色一', 'matrix_agent_2': '主战角色二',
     'matrix_agent_3': '主战角色三',
+    'mode': '运行模式', 'map': '地图', 'difficulty': '难度',
+    'max_success_rounds': '成功局数上限', 'max_consecutive_failures': '连续失败上限',
+    'blueprint_priority': '图纸优先', 'auto_clean_warehouse': '自动出售',
+    'sell_interval': '出售间隔局数', 'clean_mode': '出售规则',
+    'keycard_room': '房卡房间', 'keycard_reserve': '房卡保留数',
+    'auto_buy_keycard': '自动购买房卡', 'buy_keycard_count': '每次购买房卡数',
+    'route_override': '指定路线',
     'Dodge Key': '闪避按键', 'Normal Attack Key': '普通攻击按键',
     'Special Attack Key': '特殊技按键', 'Ultimate Key': '终结技按键',
     'Switch Agent Key': '切换角色按键',
@@ -90,6 +97,32 @@ def option_schema(app_id, key):
         schema = choice_schema(['沿用挑战配置', '自定义编队'])
         schema['sub_configs'] = {'自定义编队': ['matrix_agent_1', 'matrix_agent_2', 'matrix_agent_3']}
         return schema
+    if app_id == 'bagel':
+        from zzz_od.application.bagel import bagel_config as bagel
+        enum = {'mode': bagel.BagelMode, 'clean_mode': bagel.BagelCleanMode}.get(key)
+        if enum is not None:
+            return choice_schema([member.value.value for member in enum],
+                                 {member.value.value: member.value.label for member in enum})
+        if key == 'route_override':
+            from zzz_od.application.bagel.route.route_store import BagelRouteConfigError, BagelRouteStore
+            try:
+                routes, _ = BagelRouteStore(None).load_routes()
+            except (OSError, BagelRouteConfigError):
+                routes = ()
+            labels = {str(route.ref): route.name for route in routes if route.keycard is None}
+            return choice_schema(['', *labels], {'': '按出生点开启路线', **labels})
+        if key == 'keycard_room':
+            import yaml
+            from pathlib import Path
+            from onedragon.utils import os_utils
+            path = Path(os_utils.get_path_under_work_dir('assets', 'game_data', 'bagel')) / 'keycard_rooms.yml'
+            try:
+                rooms = yaml.safe_load(path.read_text(encoding='utf-8')).get('rooms', [])
+            except (OSError, AttributeError, yaml.YAMLError):
+                rooms = []
+            labels = {room['id']: room['name'] for room in rooms
+                      if isinstance(room, dict) and isinstance(room.get('id'), str) and isinstance(room.get('name'), str)}
+            return choice_schema(['', *labels], {'': '未选择', **labels})
     if key in ('agent_name_1', 'agent_name_2', 'matrix_agent_1', 'matrix_agent_2', 'matrix_agent_3'):
         from zzz_od.game_data.agent import AgentEnum
         matrix = key.startswith('matrix_')

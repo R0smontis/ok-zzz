@@ -1,0 +1,113 @@
+# -*- coding: utf-8 -*-
+# 移植自 zzz-bagel-plugin (GPL-3.0)
+# 来源: https://github.com/Cora093/zzz-bagel-plugin (commit e49672b)
+# 路径: bagel/defs.py
+# 本文件随 ok-zzz 以 GPL-3.0 继续分发。
+"""贝果计划的路径基准与业务常量。
+
+应用元数据（``APP_ID``、``APP_NAME``、``PLUGIN_*``）在 ``bagel_const``。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from onedragon.utils import os_utils
+
+from .bagel_const import APP_ID
+
+if TYPE_CHECKING:
+    from zzz_od.context.zzz_context import ZContext
+
+RESOURCE_ROOT: Path = Path(os_utils.get_work_dir())
+"""自带资源的根目录（工作目录）；模板、出生点、地图底图都在其下的 ``assets/``。"""
+
+
+def pad_driven(ctx: ZContext) -> bool:
+    """ok-zzz 后台模式：按键走虚拟手柄，点击与拖拽走窗口消息，不动前台窗口和系统光标。
+
+    只认控制器上真正的 True：缺这个属性的控制器按前台处理。
+    """
+    return getattr(ctx.controller, 'background_mode', False) is True
+
+
+def get_plugin_data_dir(ctx: ZContext) -> Path:
+    """插件运行期数据目录，存放自定义路线、开启选择、路线记录与现场截图。
+
+    放在插件目录之外，插件更新替换整个目录时用户数据不会被删掉。
+    路径由主程序按 ``APP_ID`` 分配（当前是 ``plugin_data/<APP_ID>``），插件不自己拼，
+    主程序改了目录规则，插件跟着走。
+
+    主程序 v2.6.1 才提供 ``get_plugin_data_dir``。更早的版本没有这个接口，
+    这时按同一规则自己拼 ``plugin_data/<APP_ID>``，路径与新版一致，数据不会分家。
+
+    Args:
+        ctx: 运行上下文，用它提供的接口取目录。
+
+    Returns:
+        主程序分配的插件数据目录；旧版主程序下为工作目录里的 ``plugin_data/<APP_ID>``。
+    """
+    getter = getattr(ctx, 'get_plugin_data_dir', None)
+    if callable(getter):
+        return Path(getter(APP_ID))
+    return Path(os_utils.get_path_under_work_dir('plugin_data', APP_ID))
+
+DIFFICULTY_NORMAL: str = '常规'
+DIFFICULTY_HARD: str = '困难'
+DIFFICULTY_HAZARD: str = '高危'
+DIFFICULTIES: tuple[str, ...] = (DIFFICULTY_NORMAL, DIFFICULTY_HARD, DIFFICULTY_HAZARD)
+DEFAULT_DIFFICULTY: str = DIFFICULTY_HAZARD
+
+# 各难度推荐装备价值：常规 12000，困难 72100，高危 258000。雅努斯幻境与城郊幻境共用；
+# 城郊高危取自录屏的备战页，城郊困难、常规按与雅努斯相同处理，尚未实机核对。
+DIFFICULTY_RECOMMENDED_VALUES: dict[str, str] = {
+    DIFFICULTY_NORMAL: '12000',
+    DIFFICULTY_HARD: '72100',
+    DIFFICULTY_HAZARD: '258000',
+}
+
+RECOMMENDED_VALUE: str = DIFFICULTY_RECOMMENDED_VALUES[DIFFICULTY_HAZARD]
+
+# 电子保险箱界面显示的点按参考次数，只写进日志，不决定解锁是否完成（以进度条满为准）。
+SAFE_UNLOCK_HITS: int = 4
+
+# 仓库清理：default 按下面的两步出售；custom 按 clean_steps 顺序出售。
+CLEAN_MODE_DEFAULT: str = 'default'
+CLEAN_MODE_CUSTOM: str = 'custom'
+CLEAN_TYPES: tuple[str, ...] = ('贵重物品', '战术棱镜', '其他', '装备', '战术道具', '门禁卡')
+CLEAN_QUALITIES: tuple[str, ...] = ('C', 'B', 'A', 'S', 'Z')
+# 每步分别保存类型和品质，不能合并成一组，否则会卖掉 S 品质其他物品。
+DEFAULT_CLEAN_STEPS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (('贵重物品', '战术棱镜'), ('C', 'B', 'A', 'S')),
+    (('其他',), ('C', 'B', 'A')),
+)
+DEFAULT_CLEAN_FILTER_GROUPS: tuple[tuple[str, ...], ...] = tuple(
+    tuple(f'筛选-{name}' for name in (*types, *qualities))
+    for types, qualities in DEFAULT_CLEAN_STEPS
+)
+
+# 运行模式：跑刀零携带进雅努斯幻境；开房卡带 1 张门禁卡进城郊幻境高危，只搜一个房间。
+MODE_RUN: str = 'run'
+MODE_KEYCARD: str = 'keycard'
+MODE_RECORD: str = 'record'
+MODES: tuple[str, ...] = (MODE_RUN, MODE_KEYCARD, MODE_RECORD)
+DEFAULT_MODE: str = MODE_RUN
+
+MAP_JANUS: str = '雅努斯幻境'
+MAP_OUTSKIRTS: str = '城郊幻境'
+MAPS: tuple[str, ...] = (MAP_JANUS, MAP_OUTSKIRTS)
+#: 开房卡模式固定的难度。
+KEYCARD_DIFFICULTY: str = DIFFICULTY_HAZARD
+#: 每种模式的默认地图：配置缺 ``map`` 时用。跑刀两张图都能选；开房卡的地图跟着房间走，
+#: 只能选登记了房间的地图，由启动检查和设置页对照房间清单确认。
+MODE_DEFAULT_MAPS: dict[str, str] = {MODE_RUN: MAP_JANUS, MODE_KEYCARD: MAP_OUTSKIRTS, MODE_RECORD: MAP_JANUS}
+#: 每种模式当前可选的难度。
+MODE_DIFFICULTIES: dict[str, tuple[str, ...]] = {
+    MODE_RUN: DIFFICULTIES, MODE_KEYCARD: (KEYCARD_DIFFICULTY,), MODE_RECORD: DIFFICULTIES,
+}
+#: 点按交互键 F 的按住时长（秒）：拾取、普通箱、门、全部拾取、电子保险箱都用它。
+#: 点按期间输入通道忙，按得越短越早能做下一个动作；碎步前进短按 0.08 秒也能被识别。
+INTERACT_TAP_SECONDS: float = 0.05
+#: 开房卡模式出售时一律跳过的类型，防止卖掉要用的卡。
+KEYCARD_KEEP_TYPES: tuple[str, ...] = ('门禁卡',)

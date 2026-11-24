@@ -1,0 +1,262 @@
+{
+  "id": "371b0c88bb4b46a6a71f9d1cc0fbc4b8",
+  "state": "done",
+  "submitted_at": 1795509372.7642012,
+  "result": {
+    "frame": {
+      "id": 472,
+      "hwnd": 1445424,
+      "captured_at": 1795509372.5209434,
+      "source_size": [
+        3024,
+        1898
+      ],
+      "geometry": [
+        0,
+        0,
+        3024,
+        1898
+      ],
+      "age_seconds": 0.351,
+      "coordinate_size": [
+        1920,
+        1080
+      ]
+    },
+    "attack_hud_visible": false,
+    "enemy_detection_skipped": true,
+    "enemy_panel": null,
+    "enemy_arrow": null,
+    "chain_timer_visible": false,
+    "normal_world": false,
+    "capture_ready": true,
+    "interaction_class": "BackgroundGamepad",
+    "controller_frame_geometry": {
+      "source": [
+        3024,
+        1898
+      ],
+      "recognition": [
+        1920,
+        1080
+      ],
+      "scale": [
+        1.575,
+        1.7574074074074073
+      ]
+    },
+    "ocr": [
+      {
+        "text": "RT",
+        "confidence": 0.9961456060409546,
+        "rect": [
+          1874,
+          89,
+          32,
+          22
+        ]
+      },
+      {
+        "text": "LB",
+        "confidence": 0.9938675165176392,
+        "rect": [
+          1070,
+          167,
+          32,
+          22
+        ]
+      },
+      {
+        "text": "RB",
+        "confidence": 0.9920142292976379,
+        "rect": [
+          1714,
+          167,
+          36,
+          22
+        ]
+      },
+      {
+        "text": "常规",
+        "confidence": 0.9999616146087646,
+        "rect": [
+          1186,
+          177,
+          62,
+          35
+        ]
+      },
+      {
+        "text": "QUIEY",
+        "confidence": 0.8148069381713867,
+        "rect": [
+          218,
+          214,
+          276,
+          122
+        ]
+      },
+      {
+        "text": "周常",
+        "confidence": 0.9995946884155273,
+        "rect": [
+          460,
+          220,
+          52,
+          30
+        ]
+      },
+      {
+        "text": "雅努斯幻境",
+        "confidence": 0.999804675579071,
+        "rect": [
+          652,
+          242,
+          132,
+          28
+        ]
+      },
+      {
+        "text": "mission",
+        "confidence": 0.9738718271255493,
+        "rect": [
+          1778,
+          278,
+          34,
+          111
+        ]
+      },
+      {
+        "text": "当前排名：50%+",
+        "confidence": 0.9197142720222473,
+        "rect": [
+          252,
+          319,
+          214,
+          45
+        ]
+      },
+      {
+        "text": "推荐等级：Lv.60",
+        "confidence": 0.984481155872345,
+        "rect": [
+          654,
+          316,
+          186,
+          25
+        ]
+      },
+      {
+        "text": "行动时限25分钟",
+        "confidence": 0.9967547655105591,
+        "rect": [
+          862,
+          316,
+          168,
+          25
+        ]
+      },
+      {
+        "text": "城郊幻境",
+        "confidence": 0.9936267733573914,
+        "rect": [
+          294,
+          377,
+          110,
+          34
+        ]
+      },
+      {
+        "text": "首要",
+        "confidence": 0.9982501268386841,
+        "rect": [
+          468,
+          484,
+          42,
+          24
+        ]
+      },
+      {
+        "text": "BLOCKED",
+        "confidence": 0.8429160118103027,
+        "rect": [
+          954,
+          562,
+          448,
+          107
+        ]
+      },
+      {
+        "text": "雅努斯幻境",
+        "confidence": 0.9994087219238281,
+        "rect": [
+          286,
+          643,
+          132,
+          28
+        ]
+      },
+      {
+        "text": "推进后续[首要委托]解锁",
+        "confidence": 0.9838975071907043,
+        "rect": [
+          1028,
+          689,
+          292,
+          26
+        ]
+      },
+      {
+        "text": "UNCHARTED",
+        "confidence": 0.9899626970291138,
+        "rect": [
+          205,
+          777,
+          292,
+          74
+        ]
+      },
+      {
+        "text": "?？？",
+        "confidence": 0.6266427636146545,
+        "rect": [
+          308,
+          905,
+          78,
+          28
+        ]
+      },
+      {
+        "text": "B",
+        "confidence": 0.9426498413085938,
+        "rect": [
+          1770,
+          971,
+          42,
+          32
+        ]
+      },
+      {
+        "text": "返回",
+        "confidence": 0.9896034002304077,
+        "rect": [
+          1820,
+          977,
+          42,
+          22
+        ]
+      },
+      {
+        "text": "UID",
+        "confidence": 0.9900538325309753,
+        "rect": [
+          1786,
+          1062,
+          28,
+          14
+        ]
+      }
+    ]
+  },
+  "finished_at": 1795509372.8721893
+}

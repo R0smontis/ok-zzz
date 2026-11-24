@@ -1,0 +1,52 @@
+{
+ "version": 2,
+ "route_id": "录像店-默认",
+ "name": "录像店-默认",
+ "spawn_id": "janus_video_store",
+ "started_at": "2026-11-03T09:05:44-08:00",
+ "ended_at": "2026-11-03T09:07:25-08:00",
+ "points": [
+  {
+   "x": 825,
+   "y": 351,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 861,
+   "y": 331,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 843,
+   "y": 331,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 837,
+   "y": 331,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "box"
+  },
+  {
+   "x": 906,
+   "y": 331,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 934,
+   "y": 357,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 947,
+   "y": 358,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "electronic_safe"
+  }
+ ]
+}

@@ -35,7 +35,7 @@ def test_generated_task_module():
     import src.tasks.app_tasks as app_tasks
     classes = [v for k, v in vars(app_tasks).items()
                if isinstance(v, type) and v.__module__ == app_tasks.__name__]
-    assert len(classes) == 29
+    assert len(classes) == 30
     ids = {c.app_id for c in classes}
     assert {'email', 'coffee', 'charge_plan', 'withered_domain', 'world_patrol'} <= ids
     # 队列本身不生成任务类（由 OneDragonTask 承担）

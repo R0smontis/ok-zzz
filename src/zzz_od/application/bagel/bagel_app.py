@@ -1,0 +1,1024 @@
+# -*- coding: utf-8 -*-
+# 移植自 zzz-bagel-plugin (GPL-3.0)
+# 来源: https://github.com/Cora093/zzz-bagel-plugin (commit e49672b)
+# 路径: bagel/app.py
+# 本文件随 ok-zzz 以 GPL-3.0 继续分发。
+from __future__ import annotations
+
+import gc
+import time
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+from onedragon.base.config.notify_config import NotifyDetailMode
+from onedragon.base.operation.operation_edge import node_from
+from onedragon.base.operation.operation_node import operation_node
+from onedragon.utils import cv2_utils
+from onedragon.utils.i18_utils import gt
+from onedragon.utils.log_utils import log
+from zzz_od.application.zzz_application import ZApplication
+
+from . import bagel_const as const, screenshot, stats, usage
+from .operation.buy_keycard import BagelBuyKeycard, buy_count_for_capacity
+from .operation.deposit import BagelDeposit
+from .operation.enter import BagelEnter
+from .operation.exit import BagelExit
+from .operation.go_back import BagelReturn
+from .operation.operation import (
+    BagelOperation,
+    BagelRecoverableFailure,
+    bagel_run_events,
+    execute_bagel_round,
+    is_bagel_result,
+    release_flow_inputs,
+)
+from .operation.organize_backpack import BagelOrganizeBackpack
+from .operation.pick_keycard import BagelPickKeycard
+from .operation.settle import BagelSettleWarehouse
+from .route import route_stats
+from .route.input_worker import TurnRatioMemory
+from .route.route_model import BagelRouteRef, check_route_start, check_run_points, now_iso
+from .route.route_recorder import BagelPointRecorder
+from .route.route_stats import (
+    BagelRouteRecord,
+    BagelRouteRecorder,
+)
+from .route.route_store import (
+    BagelRouteCatalog,
+    BagelRouteConfigError,
+    BagelRouteStore,
+)
+from .route.route_walker import BagelRouteWalker
+from .route.spawn import SPAWN_HIT, match_spawn
+from .stats import BagelRunStats, BagelSafeLedger
+from .vision import screen
+from .vision.map_locator import MapLocator, MultiMapLocator, load_map_locators
+from .vision.slots import safe_occupied_indices
+from .vision.template import template_exists
+
+if TYPE_CHECKING:
+    from onedragon.base.operation.operation_base import OperationResult
+    from onedragon.base.operation.operation_round_result import OperationRoundResult
+    from zzz_od.context.zzz_context import ZContext
+
+    from .bagel_config import BagelConfig
+    from .route.route_model import BagelRoute, BagelSpawnPoint
+    from .bagel_run_record import BagelRunRecord
+    from .stats import BagelRound
+
+
+def collect_round_garbage() -> None:
+    """局间做一次完整垃圾回收，释放上一局留在循环引用里的截图和操作。
+
+    框架的操作对象普遍自引用（如「检测游戏窗口」节点的闭包），引用计数归不了零，
+    只能等完整垃圾回收。完整回收按对象数量触发，不看内存，长时间运行时
+    每个操作留下的 1080p 截图会持续累积。这里放在局与局之间，不在路线执行循环内。
+    """
+    started = time.perf_counter()
+    collected = gc.collect()
+    log.info('贝果局间垃圾回收：回收 %s 个对象，用时 %.0f ms', collected, (time.perf_counter() - started) * 1000)
+
+
+class BagelApp(ZApplication):
+    """支持出生点收集并按成功入仓局数循环。"""
+
+    STATUS_ANCHOR_SKIP: str = '出生点没有可执行路线，退出重开'
+    STATUS_A: str = '已进入局内，开始识别出生点'
+    STATUS_RECORD = '开始录制路线'
+    STATUS_RECORD_END = '录制已结束'
+    STATUS_KEYCARD_MISSING: str = '刷卡处显示没有该房间的门禁卡'
+    STATUS_CARD_KEPT: str = '安全箱只剩门禁卡，留到下一局'
+    STATUS_CARDS_OUT: str = '仓库没有可用的该房间门禁卡'
+    """仓库已没有该房间的卡，或只剩保留张数。"""
+
+    def __init__(
+        self, ctx: ZContext, config: BagelConfig, record: BagelRunRecord,
+    ) -> None:
+        """注入工厂对应账号、分组的配置。"""
+        super().__init__(
+            ctx,
+            app_id=const.APP_ID,
+            op_name=const.APP_NAME,
+            need_check_game_win=True,
+            run_record=record,
+        )
+        self.config: BagelConfig = config
+        self.attempts: int = 0
+        self.success_rounds: int = 0
+        self.rounds_since_sell: int = 0
+        self.empty_rounds: int = 0
+        self.defeat_rounds: int = 0
+        self.consecutive_failures: int = 0
+        """全局连续失败局数；任一局成功入仓后清零。"""
+        self.route_failures: dict[str, int] = {}
+        """各路线的连续失败局数，键为路线引用；只有该路线成功入仓才清零。"""
+        self.failure_retry_pending: bool = False
+        self.failure_reason: str | None = None
+        self.failure_history: list[dict[str, object]] = []
+        self._spawn_hud_misses: int = 0
+        self.initial_clear_pending: bool = True
+        self.last_return_status: str | None = None
+        self._stats: BagelRunStats = BagelRunStats()
+        """每局收益、红色物品与用时统计；写日志，任务结束推送摘要。"""
+        self._round_ledger: BagelSafeLedger | None = None
+        """本局路线执行器的安全箱账本；本局没跑路线时为 None。"""
+        self._turn_memory: TurnRatioMemory = TurnRatioMemory()
+        """跨局转向校准记忆：上一局学到的校准值作下一局起步值，只放内存，不写 turn_dx。"""
+        self._round_survey: int = 0
+        """本局调查收益的最后一次读数；零携带入场后为 0，路线执行器读到后更新。"""
+        self._map_layers: list[MapLocator] | None = None
+        """本次运行共用的只读地图层；首次执行路线时加载，运行结束时释放。"""
+        self._route_recorder: BagelRouteRecorder = BagelRouteRecorder(self.ctx)
+        """路线数据记录：每局写一行，任务结束输出按出生点的汇总表。"""
+        self._selected_route: BagelRouteRef | None = None
+        self._round_map_id: str | None = None
+        self._round_spawn: BagelSpawnPoint | None = None
+        self._round_route: BagelRoute | None = None
+        """本局的地图、出生点和执行的路线；没定位或没跑路线时为 None。"""
+        self._route_rounds: int = 0
+        """本次任务写入的路线数据记录局数；为 0 时不输出汇总表。"""
+        self._route_reported: bool = False
+        self._card_in_safe: bool = False
+        """开房卡模式：安全箱里是否还有没用掉的门禁卡。入场核对到 1 件时置真，刷开门或入仓后置假。"""
+        self._round_card_swiped: bool = False
+        """开房卡模式：本局是否已刷开房卡门。"""
+        self._round_pickup_presses: int = 0
+        """本局为拾取点按 F 的次数（含地面拾取与容器全部拾取）。"""
+        self._round_needs_organize: bool = False
+        """本局是否存在尚未整理进安全箱的新拾取；为 False 时退出前不打开背包。"""
+        self._cards_out: bool = False
+        """开房卡模式：挑卡时仓库已没有该房间的卡；本局收尾后结束任务。"""
+        self._buy_card_attempted: bool = False
+        """开房卡模式：当前轮次是否已尝试过自动购买房卡，防止循环购买。"""
+        self._warehouse_capacity: tuple[int, int] | None = None
+        """开房卡模式：最近一次挑卡发现没卡时读到的仓库 (占用, 容量)，读不到为 None；自动买卡按它定张数。"""
+        self._keycard_room_name: str = ''
+        """开房卡模式：目标房间的显示名称，启动检查时读出。"""
+
+    def execute(self) -> OperationResult:
+        """正式应用返回前完成本次运行的事件收尾。"""
+        with bagel_run_events(self):
+            try:
+                result = super().execute()
+                if self.run_record is not None:
+                    self.run_record.update('retry_summary', {
+                        'consecutive_failures': self.consecutive_failures,
+                        'route_failures': self.route_failures,
+                        'limit': self.config.max_consecutive_failures,
+                        'failures': self.failure_history,
+                        'success_rounds': self.success_rounds,
+                        'stop_reason': result.status,
+                        'stop_detail': str(result.data) if result.data is not None else None,
+                    })
+                log.info(
+                    '贝果任务结束：%s；入场=%s，成功=%s，失败结算=%s，连续空箱=%s；'
+                    '连续失败=%s/%s；最近正常结算返回=%s；耗时=%.1f秒',
+                    result.status, self.attempts, self.success_rounds, self.defeat_rounds,
+                    self.empty_rounds, self.consecutive_failures, self.config.max_consecutive_failures,
+                    self.last_return_status or '未记录', self.operation_usage_time,
+                )
+                return result
+            finally:
+                release_flow_inputs(self.ctx)
+                try:
+                    self._stats.finish_task()
+                except Exception:
+                    log.error('输出贝果统计总表失败', exc_info=True)
+                self._report_routes()
+
+    def after_operation_done(self, result: OperationResult) -> None:
+        """正式任务停止也保存现场，程序错误或收尾失败不能只留下旧的局内截图。"""
+        try:
+            if not result.success and self.last_screenshot is not None:
+                self.screenshot()
+                path = screenshot.save_screenshot(self.ctx, self.last_screenshot, 'BagelApp')
+                usage.log_screenshot(path)
+            elif not result.success:
+                log.warning('没有可保存的现场截图。请查看相关日志。')
+        except Exception:
+            log.error('保存贝果任务停止截图时发生异常', exc_info=True)
+            log.warning('本次未确认保存现场截图。请查看相关日志。')
+        finally:
+            if not result.success:
+                log.error('停止原因：%s；详情：%s', result.status, result.data)
+                log.info(usage.stop_guidance(result.status))
+                usage.log_feedback()
+            self._finish_stats(result)
+            self._map_layers = None
+            self._recording_locator = None
+            super().after_operation_done(result)
+
+    def _finish_stats(self, result: OperationResult) -> None:
+        """输出统计总表并推送摘要；只写统计，出错不影响停止流程。"""
+        try:
+            self._stats.finish_task()
+        except Exception:
+            log.error('输出贝果统计总表失败', exc_info=True)
+        self._report_routes()
+        try:
+            self._push_summary(result)
+        except Exception:
+            log.error('推送贝果收益摘要失败', exc_info=True)
+
+    def _record_route(self, finished: BagelRound | None) -> None:
+        """把收尾的这一局写入路线数据记录；未完成的局不写。只写记录，出错不影响流程。
+
+        Args:
+            finished: ``BagelRunStats.finish_round`` 返回的这一局。
+        """
+        if finished is None or finished.outcome == stats.OUTCOME_UNFINISHED:
+            return
+        try:
+            route = self._round_route
+            self._route_recorder.append(BagelRouteRecord(
+                ended_at=now_iso(),
+                instance=self.ctx.current_instance_idx,
+                map_id=self._round_map_id,
+                spawn_id=self._round_spawn.spawn_id if self._round_spawn is not None else None,
+                route_source=route.source if route is not None else None,
+                route_id=route.route_id if route is not None else None,
+                route_name=route.name if route is not None else None,
+                route_version=route_stats.route_version(route) if route is not None else None,
+                outcome=finished.outcome,
+                seconds=round(finished.seconds, 1),
+                income=finished.income,
+                red=stats.red_counts(finished.items),
+            ))
+            self._route_rounds += 1
+        except Exception:
+            log.error('记录贝果路线数据失败', exc_info=True)
+
+    def _report_routes(self) -> None:
+        """任务结束输出路线数据汇总表；本次任务没写入记录时不输出，重复调用只输出一次。"""
+        if self._route_reported or self._route_rounds == 0:
+            return
+        self._route_reported = True
+        try:
+            catalog = BagelRouteStore(self.ctx).load_catalog()
+            for line in route_stats.report_lines(self._route_recorder.load(), catalog):
+                log.info('贝果路线数据：%s', line)
+        except Exception:
+            log.error('输出贝果路线数据汇总失败', exc_info=True)
+
+    def _push_summary(self, result: OperationResult) -> None:
+        """任务结束推送收益摘要，按本应用的节点通知设置发送；用户手动停止不推送。
+
+        正常结束和异常停止都可能发生在任一节点，不能只靠单个节点的 ``@node_notify``，
+        所以在这里按节点通知的同一套规则发送：关闭不发，仅失败时只在异常停止时发，
+        合并时放进通知池，由框架在应用结束时一起发出。
+        """
+        if self.ctx.run_context.is_context_stop:
+            return
+        if not self.ctx.notify_config.enable_notify or not self.ctx.run_context.is_app_need_notify(self.app_id):
+            return
+        mode = self.ctx.notify_config.get_app_detail_mode(self.app_id)
+        if mode == NotifyDetailMode.OFF.value.value:
+            return
+        if mode == NotifyDetailMode.ERROR_ONLY.value.value and result.success:
+            return
+        # 失败原因常带「；」后的细节，推送只取第一段。
+        stop_reason = None if result.success else str(result.status).split('；')[0]
+        summary = self._stats.summary(stop_reason)
+        if summary is None:
+            return
+        title = f'{gt("任务")}「{gt(const.APP_NAME)}」{gt("收益统计")}'
+        content = f'{title}\n{summary}'
+        if mode == NotifyDetailMode.MERGE.value.value:
+            self.ctx.run_context.notify_pool.add(content=content)
+        else:
+            self.ctx.push_service.push_async(title=self.ctx.notify_config.title, content=content)
+
+    def _execute_one_round(self) -> OperationRoundResult:
+        """初始化以外的程序异常也直接停止，不获得业务重开额度。"""
+        return execute_bagel_round(self)
+
+    def handle_pause(self) -> None:
+        """暂停释放按键，不打断当前拖拽，也不重置累计状态；暂停时长不计入统计用时。"""
+        release_flow_inputs(self.ctx, release_mouse=False)
+        self._stats.pause()
+        super().handle_pause()
+
+    def handle_resume(self) -> None:
+        """恢复后统计继续计时。"""
+        self._stats.resume()
+        super().handle_resume()
+
+    def handle_init(self) -> None:
+        """新任务重置计数；子操作切换和暂停恢复不调用此初始化。"""
+        super().handle_init()
+        self.attempts = 0
+        self.success_rounds = 0
+        self.rounds_since_sell = 0
+        self.empty_rounds = 0
+        self.defeat_rounds = 0
+        self.consecutive_failures = 0
+        self.route_failures = {}
+        self.failure_retry_pending = False
+        self.failure_reason = None
+        self.failure_history = []
+        self._spawn_hud_misses = 0
+        self.initial_clear_pending = True
+        self.last_return_status = None
+        self._stats = BagelRunStats()
+        self._round_ledger = None
+        self._round_survey = 0
+        self._reset_round_route()
+        self._route_rounds = 0
+        self._route_reported = False
+        self._card_in_safe = False
+        self._round_card_swiped = False
+        self._cards_out = False
+        self._buy_card_attempted = False
+        self._warehouse_capacity = None
+        self._keycard_room_name = ''
+        self._selected_route = None
+        self._route_recorder.prune()
+        screenshot.prune_screenshots(self.ctx)
+
+    def _reset_round_route(self) -> None:
+        """新的一局开始前清空地图、出生点和路线。"""
+        self._round_map_id = None
+        self._round_spawn = None
+        self._round_route = None
+        self._round_card_swiped = False
+        self._round_pickup_presses = 0
+        self._round_needs_organize = False
+        self._recording_locator: MultiMapLocator | None = None
+        self._recording_frame_at: float | None = None
+
+    def _count_round_failure(self) -> None:
+        """失败局计入全局连续失败；已执行路线时同时计入该路线。"""
+        self.consecutive_failures += 1
+        if self._round_route is not None:
+            key = str(self._round_route.ref)
+            self.route_failures[key] = self.route_failures.get(key, 0) + 1
+
+    def _clear_round_failures(self) -> None:
+        """成功入仓清零全局计数和本局路线的计数；其他路线的计数保留。"""
+        self.consecutive_failures = 0
+        if self._round_route is not None:
+            self.route_failures.pop(str(self._round_route.ref), None)
+
+    def _round_route_failures(self) -> int:
+        """本局路线的连续失败局数；本局没跑路线时为 0。"""
+        if self._round_route is None:
+            return 0
+        return self.route_failures.get(str(self._round_route.ref), 0)
+
+    def _failure_progress(self) -> str:
+        """连续失败进度的日志文本；本局跑了路线时带上该路线的计数。"""
+        limit = self.config.max_consecutive_failures
+        progress = f'连续失败 {self.consecutive_failures}/{limit}'
+        if self._round_route is not None:
+            progress += f'，路线「{self._round_route.name}」连续失败 {self._round_route_failures()}/{limit}'
+        return progress
+
+    def _record_round_income(self, read_hud: bool) -> None:
+        """把本局调查收益和带出物品记入统计；只写统计，出错不影响流程。
+
+        Args:
+            read_hud: 是否先截一张新图读 HUD。失败局已在结算画面，HUD 不可见。
+        """
+        try:
+            value: int | None = None
+            if read_hud:
+                self.screenshot()
+                value = stats.parse_value(screen.read_area(
+                    self.ctx, self.last_screenshot, '贝果-局内', '调查收益',
+                ))
+            if self._round_ledger is not None:
+                self._stats.set_items(self._round_ledger.report())
+            self._stats.set_income(value if value is not None else self._round_survey)
+        except Exception:
+            log.error('记录贝果本局收益失败', exc_info=True)
+
+    @operation_node(
+        name='检查贝果运行条件', is_start_node=True, screenshot_before_round=False,
+    )
+    def check_ready(self) -> OperationRoundResult:
+        """校验配置和路线选择；是否零携带由入场时的当前画面确认。
+
+        路线选择无效时拒绝开始，不自动换成其他路线。
+        """
+        try:
+            self.config.validate()
+            if self.config.is_record:
+                if not any(spawn.map_id == self.config.map for spawn in BagelRouteStore(self.ctx).load_spawns()):
+                    raise ValueError(f'{self.config.map}没有登记的出生点')
+                self._map_layers = load_map_locators()
+                return self.round_success()
+            catalog = BagelRouteStore(self.ctx).load_catalog()
+            if self.config.is_keycard:
+                room_name = self._check_keycard_ready(catalog)
+                self._keycard_room_name = room_name
+            elif self.config.route_override:
+                source, _, route_id = self.config.route_override.partition(':')
+                ref = BagelRouteRef.from_json({'source': source, 'route_id': route_id})
+                route = catalog.route(ref)
+                spawn = catalog.spawn(route.spawn_id) if route is not None else None
+                if route is None or route.keycard is not None or spawn is None or spawn.map_id != self.config.map:
+                    raise ValueError('指定路线不存在或不属于所选地图')
+                problem = check_route_start(route, spawn) or check_run_points(route)
+                if problem:
+                    raise ValueError(problem)
+                self._selected_route = ref
+                room_name = None
+            else:
+                room_name = None
+                problems = catalog.selection_problems()
+                if problems:
+                    raise ValueError('；'.join(problems))
+                map_name = self.config.map
+                if catalog.active_count(map_name) == 0:
+                    raise ValueError(f'{map_name}没有开启的跑刀路线，先在路线编辑器里为{map_name}的出生点开启路线')
+        except (OSError, ValueError, BagelRouteConfigError) as error:
+            return self.round_fail(f'贝果配置无效：{error}')
+        if not self.config.is_keycard:
+            for spawn in catalog.spawns:
+                if spawn.map_id != self.config.map:
+                    continue
+                ref = catalog.active_ref(spawn.spawn_id)
+                route = catalog.route(ref) if ref is not None else None
+                log.info('贝果出生点 %s：%s', spawn.name, f'开启「{route.name}」' if route is not None else '未开启路线')
+        usage.log_start(self.config, room_name)
+        return self.round_success()
+
+    def _check_keycard_ready(self, catalog: BagelRouteCatalog) -> str:
+        """开房卡启动检查：房间已登记且与所选地图一致、房间段与入口段有效、至少一个出生点开启了入口段。
+
+        Returns:
+            房间显示名称。
+
+        Raises:
+            ValueError: 任一条件不满足。
+        """
+        room_id = self.config.keycard_room
+        room = catalog.room(room_id)
+        if room is None:
+            raise ValueError(f'开房卡选择的房间 {room_id} 未登记')
+        if room.map_id != self.config.map:
+            raise ValueError(f'{room.name}在{room.map_id}，与所选地图{self.config.map}不一致，请在设置页重新选择')
+        problem = catalog.keycard_problem(room_id)
+        if problem is not None:
+            raise ValueError(problem)
+        selection = catalog.keycard_selection(room_id)
+        room_route = catalog.route(selection.room) if selection.room is not None else None
+        if room_route is None:
+            raise ValueError(f'{room.name}没有开启房间段，先在路线编辑器里录制并开启')
+        spawns = [spawn for spawn in catalog.spawns if selection.entries.get(spawn.spawn_id) is not None]
+        if not spawns:
+            raise ValueError(f'没有出生点开启去{room.name}的入口段，先在路线编辑器里录制并开启')
+        if self.config.keycard_reserve > 0 and not template_exists(self.config.keycard_template):
+            raise ValueError(f'{room.name}还没有门禁卡图标模板，无法按保留张数清点；把保留张数设为 0 才能启动')
+        log.info('贝果开房卡：房间 %s，房间段「%s」', room.name, room_route.name)
+        for spawn in catalog.spawns:
+            ref = selection.entries.get(spawn.spawn_id)
+            route = catalog.route(ref) if ref is not None else None
+            log.info('贝果出生点 %s：%s', spawn.name,
+                     f'入口段「{route.name}」' if route is not None else '未开启入口段，退出重开')
+        return room.name
+
+    @node_from(from_name='检查贝果运行条件')
+    @node_from(from_name='返回入口')
+    @node_from(from_name='判断成功局数', status='继续入场')
+    @node_from(from_name='自动购买房卡', status='购买房卡成功', ignore_status=False)
+    @operation_node(name='零携带入场', screenshot_before_round=False)
+    def enter(self) -> OperationRoundResult:
+        """非支持出生点可继续重开，不受尝试次数限制。"""
+        self.screenshot()
+        allow_clear_loadout = self.initial_clear_pending and not self.config.is_record
+        # 资格在调用入场前消耗，不能等出生识别增加 attempts 才关闭。
+        self.initial_clear_pending = False
+        if not allow_clear_loadout and all(
+            self.round_by_find_area(self.last_screenshot, '贝果-仓库', name).is_success
+            for name in ('放入仓库', '返回研究站')
+        ):
+            occupied = safe_occupied_indices(self.last_screenshot)
+            if occupied is None:
+                return self.round_fail('结算仓库安全箱格子状态不明，禁止开始新局')
+            # 开房卡留到下一局的门禁卡占安全箱 1 格。
+            allowed = 1 if self.config.is_keycard and self._card_in_safe else 0
+            if len(occupied) > allowed:
+                return self.round_fail('结算仓库安全箱仍有物资，先核对去向，禁止开始新局')
+        self._spawn_hud_misses = 0
+        retrying_failure = self.failure_retry_pending
+        if retrying_failure:
+            self.failure_retry_pending = False
+            log.warning('贝果失败重开：%s；%s', self.failure_reason, self._failure_progress())
+        log.info('贝果收集：准备第 %s 次入场', self.attempts + 1)
+        self._stats.start_round(self.attempts + 1)
+        self._round_ledger = None
+        self._round_survey = 0
+        self._reset_round_route()
+        keycard = self.config.is_keycard
+        result = BagelEnter(
+            self.ctx, allow_clear_loadout=allow_clear_loadout, allow_world_recovery=True,
+            prepare_shortcut_entry=allow_clear_loadout,
+            recovery_auto_clean=self.config.auto_clean_warehouse and not self.config.is_record,
+            recovery_filter_groups=self.config.clean_filter_groups(),
+            difficulty=self.config.run_difficulty,
+            map_name=self.config.map,
+            carry_card=keycard,
+            card_room_name=self._keycard_room_name if keycard else None,
+            card_template=self.config.keycard_template if keycard else None,
+            card_reserve=self.config.keycard_reserve if keycard else 0,
+        ).execute()
+        if keycard and not result.success and result.status in BagelPickKeycard.STOP_STATUSES:
+            self._warehouse_capacity = result.data
+            return self.round_success(self.STATUS_CARDS_OUT)
+        if keycard and result.success:
+            # 入场核对过安全箱正好 1 件，按带着门禁卡处理。
+            self._card_in_safe = True
+            self._buy_card_attempted = False
+        if retrying_failure and not result.success:
+            return self._finish_failed_round(result, '额外入场')
+        return self.round_by_op_result(result, wait=1)
+
+    def _pick_card_in_warehouse(self) -> None:
+        """开房卡：结算入仓后就地挑下一局的卡。仓库没卡则记下，本局收尾后结束任务。
+
+        其他失败只写日志，下一局入场在备战发现安全箱为空时再挑一次。
+        """
+        if not self.config.is_keycard or self._card_in_safe:
+            return
+        self.screenshot()
+        result = BagelPickKeycard(
+            self.ctx, self._keycard_room_name, self.config.keycard_template, from_prepare=False,
+            reserve=self.config.keycard_reserve,
+        ).execute()
+        self.screenshot()
+        if result.success:
+            self._card_in_safe = True
+            self._buy_card_attempted = False
+        elif result.status in BagelPickKeycard.STOP_STATUSES:
+            self._cards_out = True
+            self._warehouse_capacity = result.data
+        else:
+            log.warning('贝果开房卡：结算仓库挑卡未完成（%s），下一局在备战再挑', result.status)
+
+    @node_from(from_name='零携带入场', status=STATUS_CARDS_OUT, ignore_status=False)
+    @operation_node(name='门禁卡用完结束', screenshot_before_round=False)
+    def finish_cards_out(self) -> OperationRoundResult:
+        """入场挑卡时仓库已没有该房间的卡：若开启自动买卡则去商店购买，否则正常结束任务。"""
+        if self.config.auto_buy_keycard and not self._buy_card_attempted:
+            self._buy_card_attempted = True
+            log.info('贝果开房卡：门禁卡不足，准备自动前往商店买卡')
+            return self.round_success('需要自动购买房卡')
+        self._buy_card_attempted = False
+        log.info('贝果开房卡：%s，任务结束。已成功 %s 局。', self.STATUS_CARDS_OUT, self.success_rounds)
+        return self.round_success(self.STATUS_CARDS_OUT)
+
+    @node_from(from_name='门禁卡用完结束', status='需要自动购买房卡', ignore_status=False)
+    @node_from(from_name='判断成功局数', status='需要自动购买房卡', ignore_status=False)
+    @node_from(from_name='判断连续失败次数', status='需要自动购买房卡', ignore_status=False)
+    @operation_node(name='自动购买房卡', screenshot_before_round=False)
+    def auto_buy_cards(self) -> OperationRoundResult:
+        """自动前往商店购买目标房间门禁卡；张数不超过仓库空位，仓库满了就停止。"""
+        wanted = self.config.buy_keycard_count
+        capacity = self._warehouse_capacity
+        count = buy_count_for_capacity(wanted, capacity)
+        if count == 0:
+            return self.round_fail(
+                f'仓库已满（{capacity[0]}/{capacity[1]}），自动买的门禁卡会进背包导致无法入场；请先清理仓库再启动',
+            )
+        if capacity is None:
+            log.warning('贝果开房卡：没读到仓库空位，只买 1 张，以免放不下的卡进背包')
+        elif count < wanted:
+            log.info('贝果开房卡：仓库 %s/%s 只剩 %s 格，购买数量从 %s 张降为 %s 张',
+                     capacity[0], capacity[1], capacity[1] - capacity[0], wanted, count)
+        log.info('贝果开房卡：自动购买房卡，目标房间「%s」，购买数量 %s 张', self._keycard_room_name, count)
+        op = BagelBuyKeycard(self.ctx, room_name=self._keycard_room_name, count=count)
+        result = op.execute()
+        self.screenshot()
+        if not result.success:
+            log.error('贝果自动购买房卡失败：%s (%s)', result.status, result.data)
+            return self.round_fail(f'自动购买房卡失败：{result.status}')
+        self._cards_out = False
+        log.info('贝果自动购买房卡成功，继续入场')
+        return self.round_success('购买房卡成功')
+
+    @node_from(from_name='零携带入场')
+    @operation_node(name='识别出生点', timeout_seconds=10)
+    def check_spawn(self) -> OperationRoundResult:
+        """支持点进入短线收集；其余正常退出重开。"""
+        if is_bagel_result(self):
+            return self.round_fail(BagelOperation.STATUS_DEFEATED)
+        if not self.round_by_find_area(
+            self.last_screenshot, '战斗画面', '按键-普通攻击',
+        ).is_success:
+            self._spawn_hud_misses += 1
+            if self._spawn_hud_misses < 4:
+                return self.round_wait('局内 HUD 暂未识别，再看一帧', wait=0.3)
+            return self.round_fail(BagelOperation.STATUS_ROUND_FAILED, data='未识别贝果局内画面')
+        self._spawn_hud_misses = 0
+        area = self.ctx.screen_loader.get_area('贝果-局内', '定位小地图')
+        if area is None:
+            if self.config.is_record:
+                return self.round_fail(BagelOperation.STATUS_ROUND_FAILED, data='缺少贝果定位小地图区域')
+            return self.round_fail('缺少贝果定位小地图区域')
+        if self.config.is_record:
+            return self._identify_recording_spawn(area.pc_rect)
+        self.attempts += 1
+        # 出生点识别由路线执行器完成：这里只确认画面是贝果局内并可以开始。
+        log.info('第 %s 次入场成功，交给路线执行器识别出生点', self.attempts)
+        return self.round_success(self.STATUS_A)
+
+    def _identify_recording_spawn(self, rect) -> OperationRoundResult:
+        if self._recording_frame_at is not None and self.last_screenshot_time <= self._recording_frame_at:
+            return self.round_wait('等待录制出生点的新画面', wait=0.25)
+        self._recording_frame_at = self.last_screenshot_time
+        if self._map_layers is None:
+            return self.round_fail('没有可用于录制的地图底图')
+        locator = self._recording_locator
+        if locator is None:
+            locator = self._recording_locator = MultiMapLocator(self._map_layers)
+            locator.lock_map(self.config.map)
+            self._recording_spawns = BagelRouteStore(self.ctx).load_spawns()
+        located = locator.locate(cv2_utils.crop_image_only(self.last_screenshot, rect))
+        match = match_spawn(self._recording_spawns, self.config.map, located[2]) if located else None
+        spawn = match.spawn if match is not None and match.kind == SPAWN_HIT else None
+        if spawn is None or spawn != self._round_spawn:
+            self._round_spawn = spawn
+            return self.round_wait('等待核验录制出生点', wait=0.25)
+        self.attempts += 1
+        self._recording_locator = None
+        self._round_map_id = spawn.map_id
+        return self.round_success(self.STATUS_RECORD)
+
+    @node_from(from_name='识别出生点', status=STATUS_RECORD)
+    @operation_node(name='录制路线', screenshot_before_round=False)
+    def record_route(self) -> OperationRoundResult:
+        spawn = self._round_spawn
+        if spawn is None:
+            return self.round_fail('未确认录制出生点')
+        name = f'{spawn.name}-{datetime.now():%Y%m%d-%H%M%S}'
+
+        def status(message):
+            self.ctx.run_context.report_progress('录制路线', message)
+            log.info('贝果录制：%s', message)
+
+        recorder = BagelPointRecorder(self.ctx, name, spawn, on_status=status, map_layers=self._map_layers)
+        recorder.run()
+        if recorder.saved_route is None:
+            return self.round_fail(self.STATUS_RECORD_END, data=recorder.failure)
+        self._round_route = recorder.saved_route
+        return self.round_success(self.STATUS_RECORD_END, data=recorder.saved_route.route_id)
+
+    @node_from(from_name='录制路线', status=STATUS_RECORD_END)
+    @node_from(from_name='录制路线', success=False, status=STATUS_RECORD_END)
+    @operation_node(name='退出录制局', screenshot_before_round=False)
+    def finish_recording(self) -> OperationRoundResult:
+        """Leave a recording round without counting a failed route or selling items."""
+        recording = self._previous_round_result
+        if self.ctx.run_context.is_context_stop:
+            return self.round_fail('已取消录制')
+        release_flow_inputs(self.ctx)
+        exited = BagelExit(self.ctx).execute()
+        if not exited.success:
+            return self.round_fail(f'录制局退出失败：{exited.status}', data=recording.data)
+        settled = BagelSettleWarehouse(self.ctx, auto_clean=False).execute()
+        if not settled.success:
+            return self.round_fail(f'录制局入仓失败：{settled.status}', data=recording.data)
+        if not recording.is_success:
+            return self.round_fail(recording.data or recording.status or '未保存路线')
+        return self.round_success('路线已保存', data=recording.data)
+
+    @node_from(from_name='执行局内流程', status=STATUS_ANCHOR_SKIP)
+    @operation_node(name='退出非支持局', screenshot_before_round=False)
+    def exit_unsupported(self) -> OperationRoundResult:
+        """出生点没有可执行路线：空跑退出，失败时留图。
+
+        路线执行器识别到的出生点不在已登记范围内，或该出生点没有开启路线时也走这里，
+        退出去重开，不计成功，也不计入连续失败。
+        """
+        self._stats.set_outcome(stats.OUTCOME_UNSUPPORTED)
+        self._stats.set_income(0)
+        return self.round_by_op_result(BagelExit(self.ctx).execute())
+
+    @node_from(from_name='退出非支持局')
+    @node_from(from_name='判断连续失败次数', status='继续入场')
+    @operation_node(name='返回入口', screenshot_before_round=False)
+    def return_entry(self) -> OperationRoundResult:
+        """返回主页面后开下一局；大世界落点由入场操作重建入口。"""
+        result = BagelReturn(self.ctx).execute()
+        self._record_route(self._stats.finish_round())
+        return (
+            self._finish_failed_round(result, '返回入口') if self.failure_retry_pending
+            else self.round_by_op_result(result)
+        )
+
+    @node_from(from_name='识别出生点', status=STATUS_A)
+    @operation_node(name='执行局内流程', screenshot_before_round=False)
+    def run_flow(self) -> OperationRoundResult:
+        """按出生点开启的路线执行；出生点识别与推进由路线执行器负责。"""
+        collect_round_garbage()
+        try:
+            if self._map_layers is None:
+                self._map_layers = load_map_locators()
+            walker = BagelRouteWalker(
+                self.ctx, blueprint_priority=self.config.blueprint_priority,
+                keycard_room=self.config.keycard_room if self.config.is_keycard else None,
+                turn_memory=self._turn_memory,
+                organize_backpack=True,
+                map_layers=self._map_layers,
+                route_ref=self._selected_route,
+                skip_other_spawns=self._selected_route is not None,
+            )
+        except ValueError as error:
+            return self.round_fail(f'路线执行器初始化失败：{error}')
+        outcome = walker.execute()
+        walker.remember_turn_ratio()
+        self._round_ledger = walker.ledger
+        self._round_survey = walker.survey_value
+        self._round_spawn = walker.spawn
+        self._round_route = walker.routes[0] if walker.routes else None
+        self._round_map_id = walker.spawn.map_id if walker.spawn is not None else walker.last_map_id
+        self._round_card_swiped = walker.card_swiped
+        self._round_pickup_presses = walker.pickup_presses
+        self._round_needs_organize = walker.needs_backpack_organize
+        if walker.card_swiped:
+            self._card_in_safe = False
+        if walker.last_screenshot is not None:
+            self.last_screenshot = walker.last_screenshot
+            self.last_screenshot_time = walker.last_screenshot_time
+        if outcome.success:
+            if outcome.status == BagelRouteWalker.STATUS_DONE:
+                return self.round_success(BagelRouteWalker.STATUS_DONE)
+            return self.round_fail('路线执行提前结束，未确认全部路线完成', data=outcome.status)
+        if not outcome.success and outcome.status == BagelRouteWalker.STATUS_ANCHOR_MISS:
+            # 出生点不在已登记范围内或没有开启路线，属于换一局重开，
+            # 不是整体失败；走非支持出生点那条退出重开的路。
+            return self.round_success(self.STATUS_ANCHOR_SKIP)
+        if not outcome.success and outcome.status == BagelRouteWalker.STATUS_SPAWN_FAILED:
+            # 出生点识别没有稳定结论：按失败局退出，计入连续失败。
+            reason = f'{outcome.status}：{outcome.data}' if outcome.data else outcome.status
+            return self.round_fail(BagelOperation.STATUS_ROUND_FAILED, data=reason)
+        if not outcome.success and outcome.status == BagelRouteWalker.STATUS_KEYCARD_MISSING:
+            if not self.config.is_keycard:
+                # 跑刀路线的房卡门点已被路线校验拒绝；万一漏过，只按本局失败处理，不停止跑刀任务。
+                return self.round_fail(BagelOperation.STATUS_ROUND_FAILED, data=f'{outcome.status}：{outcome.data}')
+            return self.round_success(self.STATUS_KEYCARD_MISSING, data=outcome.data)
+        if not outcome.success and outcome.status == BagelRouteWalker.STATUS_CONFIG_INVALID:
+            return self.round_fail(f'贝果路线配置无效：{outcome.data}')
+        if not outcome.success and (
+            isinstance(outcome.data, BagelRecoverableFailure)
+            or outcome.status == self.STATUS_TIMEOUT
+        ):
+            reason = outcome.data.reason if isinstance(outcome.data, BagelRecoverableFailure) else outcome.status
+            return self.round_fail(BagelOperation.STATUS_ROUND_FAILED, data=reason)
+        return self.round_by_op_result(outcome)
+
+    @node_from(from_name='执行局内流程', status=STATUS_KEYCARD_MISSING)
+    @operation_node(name='没有门禁卡退出', screenshot_before_round=False)
+    def exit_keycard_missing(self) -> OperationRoundResult:
+        """刷卡处持卡计数为 0：带的不是这个房间的卡，重开也没用。退出、入仓后停止任务。"""
+        previous = self._previous_round_result
+        detail = previous.data if previous is not None else None
+        release_flow_inputs(self.ctx)
+        self._stats.set_outcome(stats.OUTCOME_FAILED)
+        self._record_round_income(read_hud=True)
+        exited = BagelExit(self.ctx).execute()
+        if not exited.success:
+            return self.round_fail(f'{self.STATUS_KEYCARD_MISSING}；退出失败：{exited.status}', data=exited.data)
+        stored = self._settle_warehouse()
+        self._card_in_safe = False
+        if not stored.success:
+            return self.round_fail(f'{self.STATUS_KEYCARD_MISSING}；入仓失败：{stored.status}', data=stored.data)
+        returned = BagelReturn(self.ctx).execute()
+        self._record_route(self._stats.finish_round())
+        suffix = '' if returned.success else f'；返回入口失败：{returned.status}'
+        return self.round_fail(
+            f'{self.STATUS_KEYCARD_MISSING}（{detail}），已退出并把安全箱入仓，停止任务。'
+            f'请确认安全箱放的是目标房间的门禁卡{suffix}',
+        )
+
+    @node_from(from_name='执行局内流程', status=BagelRouteWalker.STATUS_DONE)
+    @operation_node(name='正常局退出', screenshot_before_round=False)
+    def exit_after_success(self) -> OperationRoundResult:
+        """路线完整结束后退出到仓库；存在尚未整理的拾取时先整理背包。退出失败时不入仓或计成功。
+
+        退出只保留安全箱物资，整理把背包里更值钱的物品换进安全箱。
+        跑刀与开房卡统一处理：已在最后一个容器内整理且之后未再拾取时直接跳过；
+        若末点非容器、容器内整理未完成、或关面板后又触发了拾取，则在这里打开背包兜底整理。
+        整理失败不拦退出，安全箱里已有的物资不受影响。
+        """
+        release_flow_inputs(self.ctx)
+        if not self._round_needs_organize:
+            if self._round_pickup_presses == 0:
+                log.info('贝果本局没有点按 F 拾取，退出前不整理背包')
+            else:
+                log.info('贝果已在最后一个容器内整理背包，退出前不再打开背包')
+        else:
+            organized = BagelOrganizeBackpack(
+                self.ctx, blueprint_priority=self.config.blueprint_priority, ledger=self._round_ledger,
+            ).execute()
+            if not organized.success:
+                log.warning('贝果整理背包未完成：%s；照常退出', organized.status)
+        self._record_round_income(read_hud=True)
+        operation = BagelExit(self.ctx)
+        result = operation.execute()
+        self.last_screenshot = operation.last_screenshot
+        self.last_screenshot_time = operation.last_screenshot_time
+        return self.round_by_op_result(result)
+
+    @node_from(from_name='正常局退出')
+    @operation_node(name='结算仓库', screenshot_before_round=False)
+    def settle(self) -> OperationRoundResult:
+        """只有安全箱有物且确实入仓才计成功；空箱局仍要返回入口。"""
+        finishing = (self.config.max_success_rounds > 0
+                     and self.success_rounds + 1 >= self.config.max_success_rounds)
+        result = self._settle_warehouse(finishing=finishing)
+        if result.success:
+            # 结算会清空安全箱；万一没刷门就走完了路线，卡也随之入仓。
+            self._card_in_safe = False
+            if result.status == BagelDeposit.STATUS_DONE:
+                self.success_rounds += 1
+                self.empty_rounds = 0
+                self._clear_round_failures()
+                self._stats.set_outcome(stats.OUTCOME_SUCCESS)
+            elif result.status == BagelDeposit.STATUS_EMPTY:
+                self.empty_rounds += 1
+                self._stats.set_outcome(stats.OUTCOME_EMPTY)
+            # 本局之后要结束（达到成功上限或连续空箱上限）就不挑卡，免得把新卡留在安全箱。
+            if not finishing and self.empty_rounds < 3:
+                self._pick_card_in_warehouse()
+            log.info('贝果单局结算：第 %s 次入场，结果=%s；成功=%s，连续空箱=%s，出售累计=%s/%s',
+                     self.attempts, result.status,
+                     self.success_rounds, self.empty_rounds, self.rounds_since_sell, self.config.sell_interval)
+        return self.round_by_op_result(result)
+
+    def _settle_warehouse(self, finishing: bool = False) -> OperationResult:
+        """应用持有本任务出售计数，结算成功后再更新；失败局也复用。"""
+        due = self.rounds_since_sell + 1 >= self.config.sell_interval
+        log.info('贝果出售计划：自动清理=%s，累计入仓=%s/%s，本局非空入仓后到期=%s，正常结束补卖=%s',
+                 self.config.auto_clean_warehouse, self.rounds_since_sell,
+                 self.config.sell_interval, due, finishing)
+        result = BagelSettleWarehouse(
+            self.ctx, self.config.auto_clean_warehouse,
+            filter_groups=self.config.clean_filter_groups(),
+            sell_due=due or finishing,
+        ).execute()
+        if result.success:
+            if isinstance(result.data, dict) and result.data.get('sale_completed'):
+                self.rounds_since_sell = 0
+                self._stats.record_sale(result.data.get('sale_coins'))
+            elif result.status == BagelDeposit.STATUS_DONE:
+                self.rounds_since_sell += 1
+        return result
+
+    @node_from(from_name='结算仓库')
+    @operation_node(name='成功局返回入口', screenshot_before_round=False)
+    def return_after_success(self) -> OperationRoundResult:
+        """最后一局也返回，并记录实际到达的页面。"""
+        result = BagelReturn(self.ctx).execute()
+        self._record_route(self._stats.finish_round())
+        self.last_return_status = result.status if result.success else None
+        return self.round_by_op_result(result)
+
+    @node_from(from_name='成功局返回入口')
+    @operation_node(name='判断成功局数', screenshot_before_round=False)
+    def decide_success_rounds(self) -> OperationRoundResult:
+        """只有正常入仓的局数计入上限。"""
+        if self.config.max_success_rounds > 0 and self.success_rounds >= self.config.max_success_rounds:
+            location = {'已返回贝果入口': '贝果入口', '已返回大世界': '大世界'}.get(self.last_return_status)
+            if location is not None:
+                log.info('已达到成功次数上限。已成功入仓 %s 局。程序已完成结算检查，并返回%s。本次任务已结束。', self.success_rounds, location)
+            else:
+                log.info('已达到成功次数上限。已成功入仓 %s 局。返回结果：%s。本次任务已结束。', self.success_rounds, self.last_return_status or '位置未确认')
+            return self.round_success(f'已成功入仓 {self.success_rounds} 局')
+        if self.empty_rounds >= 3:
+            return self.round_fail('连续 3 局安全箱为空，未计成功，停止自动重开')
+        if self.config.is_keycard and self._cards_out:
+            if self.config.auto_buy_keycard and not self._buy_card_attempted:
+                self._buy_card_attempted = True
+                log.info('贝果开房卡：结算挑卡时门禁卡不足，准备自动前往商店买卡')
+                return self.round_success('需要自动购买房卡')
+            self._buy_card_attempted = False
+            log.info('贝果开房卡：%s，任务结束。已成功 %s 局。', self.STATUS_CARDS_OUT, self.success_rounds)
+            return self.round_success(self.STATUS_CARDS_OUT)
+        return self.round_success('继续入场')
+
+    @node_from(from_name='识别出生点', success=False, status=BagelOperation.STATUS_DEFEATED)
+    @node_from(from_name='识别出生点', success=False, status=BagelOperation.STATUS_ROUND_FAILED)
+    @node_from(from_name='识别出生点', success=False, status=ZApplication.STATUS_TIMEOUT)
+    @node_from(from_name='执行局内流程', success=False, status=BagelOperation.STATUS_ROUND_FAILED)
+    @node_from(from_name='执行局内流程', success=False, status=ZApplication.STATUS_TIMEOUT)
+    @node_from(from_name='执行局内流程', success=False, status=BagelOperation.STATUS_CONTAINER_FAILED)
+    @node_from(from_name='执行局内流程', success=False, status=BagelOperation.STATUS_DEFEATED)
+    @node_from(from_name='执行局内流程', success=False, status=BagelOperation.STATUS_INTERRUPTED)
+    @operation_node(name='失败局退出', screenshot_before_round=False)
+    def exit_after_defeat(self) -> OperationRoundResult:
+        """记住原始失败，释放输入并从新画面选择退出和结算路径。"""
+        if self.config.is_record:
+            return self.finish_recording()
+        previous = self._previous_round_result
+        self.failure_reason = (
+            f'{previous.status}：{previous.data}' if previous is not None and previous.data
+            else previous.status if previous is not None else '局内失败'
+        )
+        release_flow_inputs(self.ctx)
+        self._count_round_failure()
+        self._stats.set_outcome(stats.OUTCOME_FAILED)
+        self._record_round_income(read_hud=False)
+        path = screenshot.save_screenshot(self.ctx, self.last_screenshot, 'BagelApp')
+        self.failure_history.append({
+            'reason': self.failure_reason,
+            'screenshot': str(path) if path is not None else '',
+            'consecutive_failures': self.consecutive_failures,
+            'route': str(self._round_route.ref) if self._round_route is not None else None,
+            'route_failures': self._round_route_failures(),
+        })
+        log.error('本局失败：%s。程序正在退出并处理仓库结算。本局不计成功。%s。',
+                  self.failure_reason, self._failure_progress())
+        usage.log_screenshot(path)
+        return self._finish_failed_round(BagelExit(self.ctx).execute(), '退出')
+
+    def _finish_failed_round(self, result: OperationResult, phase: str) -> OperationRoundResult:
+        """收尾失败同时报告原始原因，不能继续返回或开局。"""
+        if not result.success:
+            return self.round_fail(
+                f'本局失败：{self.failure_reason}；{phase}失败：{result.status}',
+                data=result.data,
+            )
+        return self.round_by_op_result(result)
+
+    @node_from(from_name='失败局退出')
+    @operation_node(name='失败局结算仓库', screenshot_before_round=False)
+    def settle_after_defeat(self) -> OperationRoundResult:
+        """失败局同样入仓清理；清理失败则保留其错误，不改口成撤离失败。"""
+        if self.config.auto_clean_warehouse:
+            log.info('失败局有物入仓计入出售间隔，不补卖；满仓或残留允许提前出售并重试一次入仓。')
+        else:
+            log.info('清理仓库已关闭。失败局只入仓，不出售物品。')
+        if self._keep_card_after_defeat():
+            self.defeat_rounds += 1
+            log.info('贝果失败局结算：第 %s 次入场，%s，不入仓；累计失败结算=%s，不计成功',
+                     self.attempts, self.STATUS_CARD_KEPT, self.defeat_rounds)
+            return self.round_success(self.STATUS_CARD_KEPT)
+        result = self._settle_warehouse()
+        if result.success:
+            self._card_in_safe = False
+            if self._defeat_limit_subject() is None:
+                self._pick_card_in_warehouse()
+            self.defeat_rounds += 1
+            log.info('贝果失败局结算：第 %s 次入场，结果=%s；累计失败结算=%s，不计成功；出售累计=%s/%s',
+                     self.attempts, result.status, self.defeat_rounds,
+                     self.rounds_since_sell, self.config.sell_interval)
+        return self._finish_failed_round(result, '入仓或清理')
+
+    def _keep_card_after_defeat(self) -> bool:
+        """开房卡失败局：没刷门、安全箱只占 1 格（就是带进来的卡）、且不会因此停止时，卡留在安全箱。
+
+        任务要停止时不留卡，随入仓存回仓库。安全箱读不清时也按入仓处理。
+        """
+        if not self.config.is_keycard or not self._card_in_safe or self._round_card_swiped:
+            return False
+        if self._defeat_limit_subject() is not None:
+            log.info('贝果开房卡：失败次数已达上限，门禁卡随入仓存回仓库')
+            return False
+        self.screenshot()
+        occupied = safe_occupied_indices(self.last_screenshot)
+        if occupied is None or len(occupied) != 1:
+            log.info('贝果开房卡：失败局安全箱占用 %s，不只有门禁卡，全部入仓', occupied)
+            return False
+        return True
+
+    def _defeat_limit_subject(self) -> str | None:
+        """全局或本局路线的连续失败达到上限时返回说明，否则返回 None。"""
+        limit = self.config.max_consecutive_failures
+        route = self._round_route
+        if self.consecutive_failures >= limit:
+            return f'连续失败 {self.consecutive_failures} 局'
+        if route is not None and self._round_route_failures() >= limit:
+            return f'路线「{route.name}」连续失败 {self._round_route_failures()} 局'
+        return None
+
+    @node_from(from_name='失败局结算仓库')
+    @operation_node(name='判断连续失败次数', screenshot_before_round=False)
+    def decide_defeat_rounds(self) -> OperationRoundResult:
+        """结算后决定是否再开：全局或本局路线的连续失败达到上限就停止。"""
+        limit = self.config.max_consecutive_failures
+        subject = self._defeat_limit_subject()
+        if subject is None:
+            if self.config.is_keycard and self._cards_out:
+                if self.config.auto_buy_keycard and not self._buy_card_attempted:
+                    self._buy_card_attempted = True
+                    # 买完仍按失败重开入场，沿用失败局的重试记录。
+                    self.failure_retry_pending = True
+                    # 与成功局一致：先从结算仓库返回入口，买卡从主页面或大世界出发。
+                    # 返回入口会处理撤离奖励提示和落点等待，买卡操作不处理这些。
+                    returned = BagelReturn(self.ctx).execute()
+                    self._record_route(self._stats.finish_round())
+                    if not returned.success:
+                        return self._finish_failed_round(returned, '返回入口')
+                    log.info('贝果开房卡：失败局结算挑卡时门禁卡不足，准备自动前往商店买卡')
+                    return self.round_success('需要自动购买房卡')
+                self._buy_card_attempted = False
+                log.info('贝果开房卡：%s，任务结束。最后一局失败：%s', self.STATUS_CARDS_OUT, self.failure_reason)
+                return self.round_success(self.STATUS_CARDS_OUT)
+            self.failure_retry_pending = True
+            return self.round_success('继续入场')
+        return self.round_fail(
+            f'{subject}，达到上限 {limit}，已完成仓库结算，停止自动重开；'
+            f'最后一局失败：{self.failure_reason}',
+        )

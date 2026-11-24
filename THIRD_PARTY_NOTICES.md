@@ -26,6 +26,13 @@
   - `assets/` 与 `config/` ← 原仓库的画面定义 YAML、战斗 DSL 配置、模板图、闪避音频模板
   - 依据 GPL-3.0 第 5 条，本项目的整体许可为 **GPL-3.0**。
 
+- **[zzz-bagel-plugin（贝果计划插件）](https://github.com/Cora093/zzz-bagel-plugin)**（GPL-3.0，v0.6.2，commit `e49672b`）
+  本项目移植了其以下部分并继续以 GPL-3.0 分发：
+  - `src/zzz_od/application/bagel/` ← 原仓库 `bagel/` 的应用、操作、路线与识别代码（不含设置界面 `gui/`、路线网页编辑器 `web/`）
+  - `assets/template/bagel/`、`assets/game_data/bagel/`、`assets/game_data/map_locator/` ← 原仓库 `bagel/assets/` 的模板图、出生点与房间数据、样例路线、分层地图底图
+  - `assets/game_data/screen_info/bagel_*.yml` ← 原仓库 `bagel/screen_info/` 的画面定义
+  - `tests/test_bagel_*.py`、`tests/fixtures/bagel/` ← 原仓库 `tests/` 的离线测试与 `docs/materials/keycard/` 的实机裁剪图
+
 ## ok-script 署名（依其许可证附加条款要求）
 
 本项目使用了 [ok-script](https://github.com/ok-oldking/ok-script)（[ok-script.com](https://ok-script.com/)）。

@@ -6,6 +6,38 @@
 from src.tasks.app_task_base import AppTaskBase
 
 
+class App_Bagel(AppTaskBase):
+    app_id = 'bagel'
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.name = '🥯 贝果计划'
+        self.description = '运行一条龙应用：贝果计划'
+        self.default_config.update({
+            'auto_buy_keycard': False,
+            'auto_clean_warehouse': True,
+            'blueprint_priority': True,
+            'buy_keycard_count': 1,
+            'clean_mode': 'default',
+            'difficulty': '高危',
+            'keycard_reserve': 0,
+            'keycard_room': '',
+            'map': '雅努斯幻境',
+            'max_consecutive_failures': 5,
+            'max_success_rounds': 1,
+            'mode': 'run',
+            'route_override': '',
+            'sell_interval': 5,
+        })
+        self.config_type.update({
+            'clean_mode': {'type': 'drop_down', 'options': ['default', 'custom']},
+            'difficulty': {'type': 'drop_down', 'options': ['高危', '困难', '常规']},
+            'map': {'type': 'drop_down', 'options': ['雅努斯幻境', '城郊幻境']},
+            'mode': {'type': 'drop_down', 'options': ['run', 'keycard', 'record']},
+        })
+        self._option_keys = ['auto_buy_keycard', 'auto_clean_warehouse', 'blueprint_priority', 'buy_keycard_count', 'clean_mode', 'difficulty', 'keycard_reserve', 'keycard_room', 'map', 'max_consecutive_failures', 'max_success_rounds', 'mode', 'route_override', 'sell_interval']
+
+
 class App_AutoBattle(AppTaskBase):
     app_id = 'auto_battle'
 

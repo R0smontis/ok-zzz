@@ -24,6 +24,7 @@ os.chdir(ROOT)
 OPT_OUT_PROPS = {
     'plan_id', 'last_daily_reset_dt', 'skip_plan',  # charge_plan 运行态字段
     'pause_in_background',  # 由首页的前台/后台模式统一决定
+    'clean_steps',  # 贝果的嵌套出售规则；自定义规则直接改 config/<NN>/one_dragon/bagel.yml
 }
 SKIP_VALUES = (type(None),)
 
@@ -238,7 +239,7 @@ ICONS = {
     'trigrams_collection': '🔮', 'hou_hou_bakery': '🍞', 'city_fund': '🏙️',
     'ridu_weekly': '📈', 'engagement_reward': '🎁', 'redemption_code': '🎫',
     'drive_disc_dismantle': '💎', 'life_on_line': '🎮',
-    'commission_assistant': '🤝', 'notify': '📢',
+    'commission_assistant': '🤝', 'notify': '📢', 'bagel': '🥯',
     'one_dragon': '🐉',
 }
 
