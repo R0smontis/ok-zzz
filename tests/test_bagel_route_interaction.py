@@ -323,7 +323,7 @@ def test_short_step_waits_for_frame_after_rest(scene: Scene) -> None:
     scene.worker.step_forward.assert_not_called()
     scene.show(100.0 + STEP_REST_SECONDS + 0.005, None)
     assert walker._short_step().status == '短步前进'
-    scene.worker.step_forward.assert_called_once_with(route_walker.SMALL_STEP_PRESS)
+    scene.worker.step_forward.assert_called_once_with(0.10)
 
 
 def test_box_f_not_retapped_while_panel_opening(scene: Scene) -> None:
@@ -517,7 +517,7 @@ def test_slow_step_turn_dispatch_during_step_wait(
     # 8px 外 + 短按进行中 + 小偏差（10 度 <=16）：提交边走边转
     scene.worker.forward_step_active.return_value = True
     assert walker._slow_step(pt_far, (0.0, 0.0)).status == '等待本次前进短按结束'
-    scene.worker.submit_turn.assert_called_once_with(0.0, cruise_only=True, deadband=route_walker.TURN_DEADBAND)
+    scene.worker.submit_turn.assert_called_once_with(0.0, cruise_only=True, deadband=5.0)
 
     # 8px 外 + 短按进行中 + 大偏差（136 度 >16）：不抢发 15 度碎转
     scene.worker.submit_turn.reset_mock()
@@ -530,7 +530,7 @@ def test_slow_step_turn_dispatch_during_step_wait(
     scene.worker.forward_released_at = 100.0
     walker.last_screenshot_time = 100.05
     assert walker._slow_step(pt_far, (0.0, 0.0)).status == '前进停顿中'
-    scene.worker.submit_turn.assert_called_once_with(0.0, cruise_only=False, deadband=route_walker.TURN_DEADBAND)
+    scene.worker.submit_turn.assert_called_once_with(0.0, cruise_only=False, deadband=5.0)
 
     # 8px 内 + 短按进行中 + 小偏差（10 度）：不抢发微调占坑
     scene.worker.submit_turn.reset_mock()
@@ -548,7 +548,7 @@ def test_slow_step_turn_dispatch_during_step_wait(
     # 8px 内 + 已松键停顿期 + >60 度大偏差（95 度）：提前全速停车转
     angle[0] = 95.0
     assert walker._slow_step(pt_near, (0.0, 0.0)).status == '前进停顿中'
-    scene.worker.submit_turn.assert_called_once_with(0.0, cruise_only=False, deadband=route_walker.TURN_DEADBAND)
+    scene.worker.submit_turn.assert_called_once_with(0.0, cruise_only=False, deadband=5.0)
 
 
 def test_encounter_waits_for_navigation_and_resumes_same_point(scene: Scene):

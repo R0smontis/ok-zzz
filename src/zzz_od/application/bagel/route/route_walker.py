@@ -63,8 +63,6 @@ from ..vision.slots import slot_occupied
 from ..vision.template import input_template_id, load_template
 from .input_worker import (
     STEP_REST_SECONDS,
-    TURN_DEADBAND,
-    TURN_DEADBAND_FAST,
     BagelInputWorker,
     TurnRatioMemory,
 )
@@ -97,6 +95,7 @@ from .spawn import (
     BagelSpawnMatch,
     match_spawn,
 )
+from .tuning import InputTuning, tuning_for
 
 if TYPE_CHECKING:
     from cv2.typing import MatLike
@@ -225,12 +224,6 @@ WALK_STOP_TURN_ANGLE: float = 16.0
 
 行进中偏差在 16 度以内继续边走边修，超过 16 度才松键停车，停车后转回 10 度内再走，
 避免 10 度边缘因朝向读数 ±2 度抖动反复松键停顿和打断冲刺。"""
-
-SMALL_STEP_PRESS: float = 0.10
-"""碎步单次按压时长（秒）。两次短按之间的停顿由 ``STEP_REST_SECONDS`` 管。
-
-实测按 0.05、0.08 秒每步都约 0.4px，0.12 秒约 0.8px；0.10 秒落在两档之间，
-尚未单独标定，按线性推算约 0.6px。"""
 
 STEP_REST_POLL: float = 0.03
 """停顿期间主线的轮询上限（秒）：停顿结束后最多晚这么久拍到决策帧。"""
@@ -542,6 +535,7 @@ class BagelRouteWalker(BagelOperation):
         self.skip_other_spawns = skip_other_spawns
         self.combat = combat
         self._fighting = False
+        self.tuning: InputTuning = tuning_for(self.ctx)
         try:
             self.spawns: list[BagelSpawnPoint] = self.store.load_spawns()
             self.trial_route: BagelRoute | None = (
@@ -1154,7 +1148,7 @@ class BagelRouteWalker(BagelOperation):
             if angle is not None:
                 target_angle = self._target_angle(position, point)
                 angle_diff = cal_utils.angle_delta(angle % 360, target_angle)
-                self._submit_turn(target_angle, deadband=TURN_DEADBAND_FAST)
+                self._submit_turn(target_angle, deadband=self.tuning.turn_deadband_fast)
                 if abs(angle_diff) > WALK_TURN_ANGLE:
                     # 方向偏太多先停下等转，不然会走到旁边去。
                     self._release_forward()
@@ -2127,7 +2121,7 @@ class BagelRouteWalker(BagelOperation):
             self._release_forward()
             log.info(
                 '贝果电子保险箱进入短步阶段：距离 %.1fpx，半径 %.0fpx，按压 %.2fs',
-                distance, ELECTRONIC_SMALL_STEP_RADIUS, SMALL_STEP_PRESS,
+                distance, ELECTRONIC_SMALL_STEP_RADIUS, self.tuning.small_step_press,
             )
         if self.last_input_frame is not None and self.last_screenshot_time <= self.last_input_frame:
             return self.round_wait('等待动作后的新截图', wait=0.05)
@@ -2386,7 +2380,7 @@ class BagelRouteWalker(BagelOperation):
         self._diag_cruise(point, position, angle_diff, distance)
         stop_limit = WALK_TURN_ANGLE if self.turning_in_place else WALK_STOP_TURN_ANGLE
         stop_turn = abs(angle_diff) > stop_limit and not near
-        self._submit_turn(target_angle, cruise_only=not stop_turn, deadband=TURN_DEADBAND_FAST)
+        self._submit_turn(target_angle, cruise_only=not stop_turn, deadband=self.tuning.turn_deadband_fast)
         if stop_turn:
             # 大偏差：松键停车等转向线程转到位再走。
             self.turning_in_place = True
@@ -2426,7 +2420,7 @@ class BagelRouteWalker(BagelOperation):
         foot = _closest_on_segment(origin, point, position)
         return hypot(position[0] - foot[0], position[1] - foot[1])
 
-    def _submit_turn(self, target: float, cruise_only: bool = False, deadband: float = TURN_DEADBAND) -> None:
+    def _submit_turn(self, target: float, cruise_only: bool = False, deadband: float | None = None) -> None:
         """提交目标方向给转向线程；只存不定夺，不记输入。
 
         转不转、转多少、校准，全由转向线程自己采样、稳 3 帧后定。
@@ -2436,9 +2430,12 @@ class BagelRouteWalker(BagelOperation):
         Args:
             target: 目标方向（度）。
             cruise_only: 近距离只做边走边转，线程内限幅 15 度。
-            deadband: 本次目标的对准死区；快速移动传 2 度，其余用默认 5 度。
+            deadband: 本次目标的对准死区；快速移动传快速死区，其余用当前输入方式的默认死区。
         """
-        self.input_worker.submit_turn(target, cruise_only=cruise_only, deadband=deadband)
+        self.input_worker.submit_turn(
+            target, cruise_only=cruise_only,
+            deadband=self.tuning.turn_deadband if deadband is None else deadband,
+        )
 
     def remember_turn_ratio(self) -> None:
         """把本局学到的转向校准值记进跨局记忆，作下一局的起步值；不写 turn_dx。"""
@@ -2536,7 +2533,7 @@ class BagelRouteWalker(BagelOperation):
         limited = self._fail_if_action_limit()
         if limited is not None:
             return limited
-        if not self._step_forward(SMALL_STEP_PRESS):
+        if not self._step_forward(self.tuning.small_step_press):
             return self.round_wait('等待前进短按可用', wait=0.02)
         self._record_input()
         return self.round_wait('短步前进')
@@ -2589,7 +2586,7 @@ class BagelRouteWalker(BagelOperation):
         Args:
             point: 当前目标点。
             position: 当前可靠定位。
-            short_press: 是否使用 ``SMALL_STEP_PRESS`` 短步；否则使用 0.5 秒慢步。
+            short_press: 是否使用当前输入方式的碎步时长；否则使用 0.5 秒慢步。
         """
         distance = hypot(point.x - position[0], point.y - position[1])
         target_angle = self._target_angle(position, point)
@@ -2618,7 +2615,7 @@ class BagelRouteWalker(BagelOperation):
         limited = self._fail_if_action_limit()
         if limited is not None:
             return limited
-        duration = SMALL_STEP_PRESS if short_press else SLOW_STEP_PRESS
+        duration = self.tuning.small_step_press if short_press else SLOW_STEP_PRESS
         if not self._step_forward(duration):
             return self.round_wait('等待前进短按可用', wait=0.02)
         self._record_input()

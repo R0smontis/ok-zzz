@@ -193,6 +193,14 @@ def test_background_backpack_key_is_not_guessed(monkeypatch: pytest.MonkeyPatch)
     ctx.controller.btn_press.assert_not_called()
 
 
+def test_background_pad_uses_measured_turn_and_step_tuning() -> None:
+    """后台手柄的最小转角和步长比键鼠粗，死区与碎步时长按实测另取；前台仍是上游值。"""
+    from zzz_od.application.bagel.route.tuning import BACKGROUND, FOREGROUND, tuning_for
+    assert tuning_for(_ctx(True)) is BACKGROUND and tuning_for(_ctx(False)) is FOREGROUND
+    assert (FOREGROUND.turn_deadband, FOREGROUND.turn_deadband_fast, FOREGROUND.small_step_press) == (5.0, 2.0, 0.10)
+    assert BACKGROUND.turn_deadband_fast > 3.1 and BACKGROUND.small_step_press < FOREGROUND.small_step_press
+
+
 def test_background_compendium_uses_pad_navigation(monkeypatch: pytest.MonkeyPatch) -> None:
     """后台切页签和选卡片交给宿主的手柄导航，不发窗口点击和拖拽；确认后只等主页面。"""
     import src.navigation.menus as menus
