@@ -21,8 +21,10 @@ import cv2
 import numpy as np
 from cv2.typing import MatLike
 from PIL import Image
+from onedragon.utils import cv2_utils
+from src.runtime.frame_geometry import FrameGeometry
 
-from ..defs import RESOURCE_ROOT
+from ..defs import RESOURCE_ROOT, pad_driven
 
 MINIMAP_INNER_RADIUS = 88
 """小地图圆形有效区半径。圆外只可能是 UI 装饰，不参与匹配。"""
@@ -50,6 +52,20 @@ LONG_MISS_SECONDS = 1.0
 
 MIN_WINDOW_ENERGY = 1e-4
 """底图窗口方差下限。零方差窗口会返回有限的 1.0 假高分。"""
+
+
+def crop_minimap(ctx, screen: MatLike, rect) -> MatLike:
+    """Restore only the top-right anchored minimap for controller captures."""
+    geometry = getattr(ctx.controller, 'frame_geometry', None)
+    if pad_driven(ctx) and isinstance(geometry, dict) and screen.shape[:2] == (1080, 1920):
+        size = FrameGeometry(*geometry['source'])
+        sx, sy = size.ui_scale
+        if (sx, sy) != (1, 1):
+            x, y = size.ui_point(rect.x1, rect.y1, anchor=(1919, 0))
+            matrix = np.array([[sx, 0, x], [0, sy, y]], dtype=np.float32)
+            return cv2.warpAffine(screen, matrix, (rect.x2 - rect.x1, rect.y2 - rect.y1),
+                                  flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+    return cv2_utils.crop_image_only(screen, rect)
 
 
 def high_pass(gray: MatLike, kernel: int = TEXTURE_HP_KERNEL) -> MatLike:

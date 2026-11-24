@@ -18,6 +18,7 @@ from ..defs import (
     DEFAULT_CLEAN_FILTER_GROUPS,
     DEFAULT_DIFFICULTY,
     DIFFICULTY_HAZARD,
+    DIFFICULTY_NORMAL,
     DIFFICULTY_RECOMMENDED_VALUES,
     MAP_JANUS,
     MAP_OUTSKIRTS,
@@ -111,7 +112,7 @@ class BagelEnter(BagelOperation):
         self.investment_confirmed: bool = False
         self.investment_retries: int = 0
         self._investment_clicked_at: float = 0
-        self._entry_clicked_at: float = 0
+        self._entry_clicked_at: float | None = None
         self._entry_reclicked: bool = False
         self._pending_warning: str | None = None
         self._warning_started_at: float = 0
@@ -127,7 +128,7 @@ class BagelEnter(BagelOperation):
         self.investment_confirmed = False
         self.investment_retries = 0
         self._investment_clicked_at = 0
-        self._entry_clicked_at = 0
+        self._entry_clicked_at = None
         self._entry_reclicked = False
         self.clear_attempted = False
         self.loadout_misses = 0
@@ -192,7 +193,9 @@ class BagelEnter(BagelOperation):
         if self._has('搜查安全箱') and any(self._has(name) for name in ('搜查容器标题', '电子保险箱标题')):
             press_back(self.ctx)
             return self.round_retry('关闭贝果搜查面板，等待恢复局内画面', wait=0.5)
-        if self._has('按键-普通攻击', '战斗画面'):
+        if self.in_run_hud():
+            if pad_driven(self.ctx):
+                return self._exit_starting_game()
             timer = read_area(self.ctx, self.last_screenshot, '贝果-局内', '计时')
             # 七段数字截图中冒号可被 OCR 读成 1；与普通攻击共同识别局内画面。
             if re.fullmatch(r'\d{1,2}[:：1]\d{2}(?:[.:：]\d{1,2})?', timer.replace(' ', '')) is None:
@@ -298,7 +301,7 @@ class BagelEnter(BagelOperation):
             if (
                 self.allow_world_recovery and not self.world_recovery_attempted
                 and current is None
-                and not self._has('按键-普通攻击', '战斗画面')
+                and not self.in_run_hud()
             ):
                 self.world_recovery_attempted = True
                 operation = BackToNormalWorld(self.ctx)
@@ -530,8 +533,9 @@ class BagelEnter(BagelOperation):
             return self.round_fail('入场暂停后需重新核对选图与携带，请从入口重新运行')
         if not self.zero_checked:
             return self.round_fail('尚未核对携带，禁止确认入场')
-        if self._entry_clicked_at == 0:
-            result = self.round_by_find_and_click_area(self.last_screenshot, '贝果-备战', '前往空洞')
+        pad_regular = pad_driven(self.ctx) and self.difficulty == DIFFICULTY_NORMAL
+        if self._entry_clicked_at is None:
+            result = self._request_entry(pad_regular)
             if not result.is_success:
                 return result
             self._entry_clicked_at = self.operation_usage_time
@@ -545,7 +549,7 @@ class BagelEnter(BagelOperation):
             if result.is_success:
                 return self.round_wait('关闭开局大地图', wait=1)
             return self.round_retry('已识别开局大地图但未能关闭', wait=1)
-        if self.round_by_find_area(self.last_screenshot, '战斗画面', '按键-普通攻击').is_success:
+        if self.in_run_hud():
             if self.need_investment and not self.investment_confirmed:
                 return self.round_fail(f'未核对{self.difficulty}零投资，停止并保留现场')
             return self.round_success(f'已进入{self.map_name}{self.difficulty}')
@@ -581,19 +585,28 @@ class BagelEnter(BagelOperation):
             return result
         text = read_entry_warning_text(self.ctx, self.last_screenshot)
         warning = entry_warning(text, self.target_recommended_value)
+        if pad_regular and warning == '零装备价值':
+            compact = re.sub(r'\s', '', text)
+            if (re.search(r'当前装备价值为0(?![0-9])', compact) is None
+                    or re.search(r'未达到推荐价值12000(?![0-9])', compact) is None):
+                return self.round_fail('未核对常规零战备价值，停止并保留现场')
         if warning is not None:
             if warning == self._pending_warning:
                 elapsed = self.operation_usage_time - self._warning_started_at
                 if elapsed >= _ENTRY_DIALOG_TIMEOUT_SECONDS:
                     return self.round_fail('入场确认持续未消失，停止并保留现场')
-                if elapsed < _ENTRY_RECLICK_SECONDS or self._warning_reclicked:
+                if pad_regular or elapsed < _ENTRY_RECLICK_SECONDS or self._warning_reclicked:
                     return self.round_wait('等待入场确认切换', wait=0.25)
             elif warning in self.confirmed_warnings:
                 return self.round_fail('已处理的入场提示再次出现，停止并保留现场')
-            result = self.round_by_find_and_click_area(
-                self.last_screenshot, '贝果-入场确认', '确认',
-                pre_delay=0.15, retry_wait=0.25,
-            )
+            if pad_regular:
+                from src.navigation.bagel import confirm_focused_dialog
+                result = confirm_focused_dialog(self, self.last_screenshot, warning)
+            else:
+                result = self.round_by_find_and_click_area(
+                    self.last_screenshot, '贝果-入场确认', '确认',
+                    pre_delay=0.15, retry_wait=0.25,
+                )
             if result.is_success:
                 if warning == self._pending_warning:
                     self._warning_reclicked = True
@@ -613,7 +626,7 @@ class BagelEnter(BagelOperation):
                 self._pending_warning = None
                 return self.round_wait('等待贝果加载完成', wait=1)
             return self.round_wait('等待入场提示切换', wait=0.25)
-        if (not self.confirmed_warnings and not self._entry_reclicked
+        if (not pad_regular and not self.confirmed_warnings and not self._entry_reclicked
                 and self.operation_usage_time - self._entry_clicked_at >= _ENTRY_RECLICK_SECONDS
                 and self.round_by_find_area(self.last_screenshot, '贝果-备战', '预设组合').is_success):
             # 「前往空洞」点击后一直没有弹窗、仍停在备战页时，补点一次；之后只等待。
@@ -622,3 +635,9 @@ class BagelEnter(BagelOperation):
                 self._entry_reclicked = True
                 return self.round_wait('补点前往空洞', wait=1)
         return self.round_wait('等待贝果加载完成', wait=1)
+
+    def _request_entry(self, pad_regular: bool) -> OperationRoundResult:
+        if pad_regular:
+            from src.navigation.bagel import start_from_prepare
+            return start_from_prepare(self, self.last_screenshot)
+        return self.round_by_find_and_click_area(self.last_screenshot, '贝果-备战', '前往空洞')

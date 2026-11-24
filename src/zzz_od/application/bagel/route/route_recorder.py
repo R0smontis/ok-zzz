@@ -26,11 +26,10 @@ from threading import Event
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from onedragon.utils import cv2_utils
 from onedragon.utils.log_utils import log
 from pynput import keyboard
 
-from ..vision.map_locator import MultiMapLocator, load_map_locators
+from ..vision.map_locator import MultiMapLocator, crop_minimap, load_map_locators
 from ..vision.minimap_angle import analyze
 from .route_model import (
     BEACON,
@@ -479,8 +478,7 @@ class BagelPointRecorder:
                 self.on_point(point)
                 self.on_status(f'已打 {len(self.route.points)} 点 · {kind[1]}')
 
-    @staticmethod
-    def _crop(screenshot: MatLike, rect: Rect) -> MatLike | None:
+    def _crop(self, screenshot: MatLike, rect: Rect) -> MatLike | None:
         """裁出小地图并统一成三通道，定位与朝向共用同一份裁剪。
 
         Args:
@@ -490,7 +488,7 @@ class BagelPointRecorder:
         Returns:
             小地图裁剪；裁剪失败时返回 None。
         """
-        crop = cv2_utils.crop_image_only(screenshot, rect)
+        crop = crop_minimap(self.ctx, screenshot, rect)
         if crop is None or crop.size == 0:
             return None
         if crop.ndim == 2:

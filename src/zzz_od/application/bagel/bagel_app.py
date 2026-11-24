@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING
 from onedragon.base.config.notify_config import NotifyDetailMode
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
-from onedragon.utils import cv2_utils
 from onedragon.utils.i18_utils import gt
 from onedragon.utils.log_utils import log
 from zzz_od.application.zzz_application import ZApplication
@@ -29,6 +28,7 @@ from .operation.operation import (
     BagelRecoverableFailure,
     bagel_run_events,
     execute_bagel_round,
+    in_run_hud,
     is_bagel_result,
     release_flow_inputs,
 )
@@ -52,7 +52,7 @@ from .route.route_walker import BagelRouteWalker
 from .route.spawn import SPAWN_HIT, match_spawn
 from .stats import BagelRunStats, BagelSafeLedger
 from .vision import screen
-from .vision.map_locator import MapLocator, MultiMapLocator, load_map_locators
+from .vision.map_locator import MapLocator, MultiMapLocator, crop_minimap, load_map_locators
 from .vision.slots import safe_occupied_indices
 from .vision.template import template_exists
 
@@ -603,9 +603,7 @@ class BagelApp(ZApplication):
         """支持点进入短线收集；其余正常退出重开。"""
         if is_bagel_result(self):
             return self.round_fail(BagelOperation.STATUS_DEFEATED)
-        if not self.round_by_find_area(
-            self.last_screenshot, '战斗画面', '按键-普通攻击',
-        ).is_success:
+        if not in_run_hud(self):
             self._spawn_hud_misses += 1
             if self._spawn_hud_misses < 4:
                 return self.round_wait('局内 HUD 暂未识别，再看一帧', wait=0.3)
@@ -634,7 +632,7 @@ class BagelApp(ZApplication):
             locator = self._recording_locator = MultiMapLocator(self._map_layers)
             locator.lock_map(self.config.map)
             self._recording_spawns = BagelRouteStore(self.ctx).load_spawns()
-        located = locator.locate(cv2_utils.crop_image_only(self.last_screenshot, rect))
+        located = locator.locate(crop_minimap(self.ctx, self.last_screenshot, rect))
         match = match_spawn(self._recording_spawns, self.config.map, located[2]) if located else None
         spawn = match.spawn if match is not None and match.kind == SPAWN_HIT else None
         if spawn is None or spawn != self._round_spawn:

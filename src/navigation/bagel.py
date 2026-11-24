@@ -14,6 +14,23 @@ _MAP_LOCK = Rect(900, 640, 1490, 780)
 _MAPS = ('城郊幻境', '雅努斯幻境')
 _LEVELS = {5: '简易', 20: '常规', 40: '困难', 60: '高危'}
 
+_ENTRY_CANCEL = Rect(685, 585, 961, 677)
+_ENTRY_CONFIRM = Rect(974, 585, 1252, 677)
+_ENTRY_FOOTER = Rect(890, 663, 1055, 730)
+_PAUSE_TABS = Rect(1340, 60, 1910, 136)
+_PAUSE_ACTIONS = Rect(1210, 946, 1610, 1015)
+_PAUSE_EXIT = Rect(1495, 951, 1610, 1009)
+_DEFEAT = Rect(790, 85, 1135, 208)
+_RESULT_MAP = Rect(500, 635, 1020, 815)
+_RESULT_A = Rect(826, 886, 905, 954)
+_RESULT_CONTINUE = Rect(815, 883, 1100, 1000)
+_WAREHOUSE_DEPOSIT = Rect(190, 982, 445, 1060)
+_WAREHOUSE_RETURN = Rect(1600, 982, 1855, 1060)
+_WAREHOUSE_CAPACITY = Rect(1040, 184, 1280, 267)
+_HUD_HEALTH = Rect(220, 45, 355, 113)
+_HUD_PAD = Rect(1700, 1005, 1840, 1060)
+_EXIT_TEXT = Rect(650, 469, 1290, 575)
+
 _PREPARE_PRESET = Rect(995, 835, 1290, 975)
 _PREPARE_GO = Rect(1520, 835, 1850, 975)
 # Include the reference and raised capacity lines, excluding the labels above them.
@@ -109,3 +126,92 @@ def open_prepare(op, screen):
         return result
     # On this page A opens preparation from the selected map; it does not enter a run.
     return _step(op, '_bagel_prepare_steps', 'a', '手柄打开贝果备战')
+
+
+def confirm_focused_dialog(op, screen, status):
+    """Send A only when the confirm button, not cancel, is uniquely highlighted."""
+    if ('取消' not in _words(op, screen, _ENTRY_CANCEL)
+            or '确认' not in _words(op, screen, _ENTRY_CONFIRM)
+            or '选择' not in _words(op, screen, _ENTRY_FOOTER)):
+        return op.round_retry('未核验贝果入场提示，未操作', wait=.25)
+    cancel = screen[_ENTRY_CANCEL.y1:_ENTRY_CANCEL.y2, _ENTRY_CANCEL.x1:_ENTRY_CANCEL.x2]
+    confirm = screen[_ENTRY_CONFIRM.y1:_ENTRY_CONFIRM.y2, _ENTRY_CONFIRM.x1:_ENTRY_CONFIRM.x2]
+    if focus_mask(confirm).mean() < .35 or focus_mask(cancel).mean() >= .1:
+        return op.round_retry('未核验入场确认焦点，未操作', wait=.25)
+    if not press(op.ctx, 'a'):
+        return op.round_retry('手柄输入未送达', wait=.25)
+    return op.round_success(status)
+
+
+def start_from_prepare(op, screen):
+    """Start is the entry shortcut; X can cancel a selected agent instead."""
+    if not prepare_visible(op, screen):
+        return op.round_retry('未核验备战页，未操作', wait=.5)
+    if not press(op.ctx, 'start'):
+        return op.round_retry('手柄输入未送达', wait=.5)
+    return op.round_success('手柄请求入场')
+
+
+def field_visible(op, screen):
+    from zzz_od.application.bagel.vision.timer import read_remaining_seconds
+    return (read_remaining_seconds(op.ctx, screen) is not None
+            and any(_CAPACITY.fullmatch(word) for word in _words(op, screen, _HUD_HEALTH))
+            and 'RB' in _words(op, screen, _HUD_PAD))
+
+
+def pause_visible(op, screen):
+    return ({'战况', '设置'} <= set(_words(op, screen, _PAUSE_TABS))
+            and {'脱离卡死', '退出'} <= set(_words(op, screen, _PAUSE_ACTIONS)))
+
+
+def exit_prompt_visible(op, screen):
+    words = _words(op, screen, _EXIT_TEXT)
+    return (any('确认退出战斗' in word for word in words)
+            and any('仅保留安全箱内物资' in word for word in words))
+
+
+def defeat_visible(op, screen):
+    return ('DEFEAT' in _words(op, screen, _DEFEAT)
+            and '撤离点' in _words(op, screen, _RESULT_MAP))
+
+
+def result_continue_visible(op, screen):
+    return '继续' in _words(op, screen, _RESULT_CONTINUE)
+
+
+def warehouse_visible(op, screen):
+    return ('长按入库' in _words(op, screen, _WAREHOUSE_DEPOSIT)
+            and '返回研究站' in _words(op, screen, _WAREHOUSE_RETURN))
+
+
+def exit_from_pause(op, screen):
+    if not pause_visible(op, screen) or 'Y' not in _words(op, screen, _PAUSE_EXIT):
+        return op.round_retry('未核验贝果暂停菜单，未操作', wait=.5)
+    if not press(op.ctx, 'y'):
+        return op.round_retry('手柄输入未送达', wait=.5)
+    op._bagel_exit_y = 1
+    return op.round_wait('等待退出确认', wait=.6)
+
+
+def continue_result(op, screen):
+    if (not defeat_visible(op, screen) or not result_continue_visible(op, screen)
+            or 'A' not in _words(op, screen, _RESULT_A)):
+        return op.round_retry('未核验失败结算与继续键，未操作', wait=.5)
+    if not press(op.ctx, 'a'):
+        return op.round_retry('手柄输入未送达', wait=.5)
+    op._bagel_result_a = 1
+    return op.round_wait('等待结算仓库', wait=.6)
+
+
+def warehouse_capacity(op, screen):
+    words = _words(op, screen, _WAREHOUSE_CAPACITY)
+    counts = [match[1] for word in words if (match := re.fullmatch(r'全部[（(]([0-9]+/[0-9]+)[）)]', word))]
+    return counts[0] if len(counts) == 1 else ''
+
+
+def return_from_warehouse(op, screen):
+    if not warehouse_visible(op, screen):
+        return op.round_retry('未核验结算仓库，未操作', wait=.5)
+    if not press(op.ctx, 'start'):
+        return op.round_retry('手柄输入未送达', wait=.5)
+    return op.round_success('已请求返回研究站', wait=1)

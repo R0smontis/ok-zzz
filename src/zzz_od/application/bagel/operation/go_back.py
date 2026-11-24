@@ -11,6 +11,7 @@ from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from zzz_od.operation.back_to_normal_world import BackToNormalWorld
 
+from ..defs import pad_driven
 from .operation import BagelOperation, execute_foreign_operation
 
 if TYPE_CHECKING:
@@ -50,6 +51,9 @@ class BagelReturn(BagelOperation):
     @operation_node(name='返回研究站', is_start_node=True, timeout_seconds=15)
     def return_station(self) -> OperationRoundResult:
         """游戏按钮名为「返回研究站」，但实际落点由游戏的入场来源决定。"""
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import return_from_warehouse
+            return return_from_warehouse(self, self.last_screenshot)
         if not self.round_by_find_area(self.last_screenshot, '贝果-仓库', '放入仓库').is_success:
             return self.round_retry('未到结算仓库', wait=1)
         return self.round_by_find_and_click_area(

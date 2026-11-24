@@ -226,9 +226,7 @@ class BagelStoreSafe(BagelOperation):
                 and not self.round_by_find_area(
                     self.last_screenshot, '贝果-局内', '大保险解锁提示',
                 ).is_success
-                and self.round_by_find_area(
-                    self.last_screenshot, '战斗画面', '按键-普通攻击',
-                ).is_success
+                and self.in_run_hud()
             )
             if interrupted:
                 self._interrupt_rounds += 1

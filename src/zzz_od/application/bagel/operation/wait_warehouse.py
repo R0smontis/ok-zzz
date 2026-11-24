@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from onedragon.base.operation.operation_node import operation_node
 
+from ..defs import pad_driven
 from .operation import BagelOperation
 
 if TYPE_CHECKING:
@@ -59,7 +60,12 @@ class BagelWaitWarehouse(BagelOperation):
                 return clicked
             # 点击失败或按钮暂不可见时继续识别，仍受整个操作的三十秒时限约束。
             return self.round_wait('等待拟态单质提示关闭' if clicked.is_success else clicked.status)
-        if not all(self._has(area, '贝果-仓库') for area in ('放入仓库', '返回研究站')):
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import warehouse_visible
+            ready = warehouse_visible(self, self.last_screenshot)
+        else:
+            ready = all(self._has(area, '贝果-仓库') for area in ('放入仓库', '返回研究站'))
+        if not ready:
             self._reset_warehouse()
             return self.round_wait('等待结算仓库', wait=0.5)
         if self._warehouse_since is None:

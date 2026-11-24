@@ -1,0 +1,196 @@
+{
+  "frame": {
+    "id": 9334,
+    "hwnd": 1445424,
+    "captured_at": 1795514837.4865794,
+    "source_size": [
+      3024,
+      1898
+    ],
+    "geometry": [
+      0,
+      0,
+      3024,
+      1898
+    ],
+    "age_seconds": 0.578,
+    "coordinate_size": [
+      1920,
+      1080
+    ]
+  },
+  "attack_hud_visible": false,
+  "enemy_detection_skipped": true,
+  "enemy_panel": null,
+  "enemy_arrow": null,
+  "chain_timer_visible": false,
+  "normal_world": false,
+  "capture_ready": true,
+  "interaction_class": "BackgroundGamepad",
+  "controller_frame_geometry": {
+    "source": [
+      3024,
+      1898
+    ],
+    "recognition": [
+      1920,
+      1080
+    ],
+    "scale": [
+      1.575,
+      1.7574074074074073
+    ]
+  },
+  "ocr": [
+    {
+      "text": "四",
+      "confidence": 0.8704752326011658,
+      "rect": [
+        68,
+        38,
+        64,
+        57
+      ]
+    },
+    {
+      "text": "25:55.58",
+      "confidence": 0.7872205972671509,
+      "rect": [
+        1600,
+        52,
+        160,
+        39
+      ]
+    },
+    {
+      "text": "454/454",
+      "confidence": 0.9984543919563293,
+      "rect": [
+        250,
+        71,
+        72,
+        22
+      ]
+    },
+    {
+      "text": "1E1000PTS",
+      "confidence": 0.63982093334198,
+      "rect": [
+        75,
+        126,
+        348,
+        81
+      ]
+    },
+    {
+      "text": "UPROAR",
+      "confidence": 0.9968879222869873,
+      "rect": [
+        200,
+        183,
+        80,
+        19
+      ]
+    },
+    {
+      "text": "寻找携带信号探测器的敌人",
+      "confidence": 0.9855843186378479,
+      "rect": [
+        104,
+        218,
+        234,
+        26
+      ]
+    },
+    {
+      "text": "单次调查收益达到100K0/1",
+      "confidence": 0.994219958782196,
+      "rect": [
+        72,
+        246,
+        282,
+        32
+      ]
+    },
+    {
+      "text": "29.7m",
+      "confidence": 0.9985468983650208,
+      "rect": [
+        756,
+        290,
+        82,
+        28
+      ]
+    },
+    {
+      "text": "0",
+      "confidence": 0.6928063035011292,
+      "rect": [
+        1787,
+        338,
+        22,
+        23
+      ]
+    },
+    {
+      "text": "O",
+      "confidence": 0.6989092826843262,
+      "rect": [
+        38,
+        516,
+        20,
+        18
+      ]
+    },
+    {
+      "text": "RT",
+      "confidence": 0.9926990270614624,
+      "rect": [
+        1766,
+        905,
+        22,
+        14
+      ]
+    },
+    {
+      "text": "01",
+      "confidence": 0.9726982116699219,
+      "rect": [
+        180,
+        925,
+        22,
+        14
+      ]
+    },
+    {
+      "text": "隐匿",
+      "confidence": 0.9262593984603882,
+      "rect": [
+        171,
+        936,
+        42,
+        28
+      ]
+    },
+    {
+      "text": "v",
+      "confidence": 0.6091172695159912,
+      "rect": [
+        1660,
+        1030,
+        20,
+        16
+      ]
+    },
+    {
+      "text": "RB",
+      "confidence": 0.993147611618042,
+      "rect": [
+        1762,
+        1026,
+        32,
+        22
+      ]
+    }
+  ]
+}

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 
+from ..defs import pad_driven
 from .operation import BagelOperation, press_back, press_pause_menu
 from .wait_warehouse import BagelWaitWarehouse
 
@@ -31,15 +32,22 @@ class BagelExit(BagelOperation):
         """局内面板连关失败了几次，用来轮换「点搜查返回」和「按 ESC」。"""
         self.menu_esc_presses: int = 0
         """为打开暂停菜单已经按了几次 ESC。"""
+        self._bagel_exit_y = 0
+        self._bagel_result_a = 0
 
     def handle_init(self) -> None:
         """同一操作再次运行时清零面板和菜单的按键计数。"""
         super().handle_init()
         self.panel_close_tries = 0
         self.menu_esc_presses = 0
+        self._bagel_exit_y = 0
+        self._bagel_result_a = 0
 
     def _at_settle_warehouse(self) -> bool:
         """结算仓库的两个按钮都在才算到仓库，避免过渡画面误判。"""
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import warehouse_visible
+            return warehouse_visible(self, self.last_screenshot)
         return all(
             self.round_by_find_area(self.last_screenshot, '贝果-仓库', area).is_success
             for area in ('放入仓库', '返回研究站')
@@ -66,10 +74,17 @@ class BagelExit(BagelOperation):
             return self.round_success('已到拟态单质提示')
         if self._at_settle_warehouse():
             return self.round_success('已到结算仓库')
-        if self._has('提示', '贝果-退出确认'):
-            return self.round_success('已到退出确认')
-        if self._has('按钮-退出战斗', '战斗-菜单'):
-            return self.round_success('已到暂停菜单')
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import exit_prompt_visible, pause_visible
+            if exit_prompt_visible(self, self.last_screenshot):
+                return self.round_success('已到退出确认')
+            if pause_visible(self, self.last_screenshot):
+                return self.round_success('已到暂停菜单')
+        else:
+            if self._has('提示', '贝果-退出确认'):
+                return self.round_success('已到退出确认')
+            if self._has('按钮-退出战斗', '战斗-菜单'):
+                return self.round_success('已到暂停菜单')
         if self.is_bagel_result():
             return self.round_success('已到贝果结算')
         if self._panel_open():
@@ -81,7 +96,7 @@ class BagelExit(BagelOperation):
                 return self.round_wait('点击搜查返回关闭局内面板', wait=0.6)
             press_back(self.ctx)
             return self.round_wait('ESC 关闭局内面板', wait=0.6)
-        if self.round_by_find_area(self.last_screenshot, '战斗画面', '按键-普通攻击').is_success:
+        if self.in_run_hud():
             # 按完不直接进下一节点：ESC 没生效时「点击贝果退出」找不到按钮，只能等到超时。
             # 留在本节点看到「退出战斗」才算打开；间隔要长于菜单弹出动画，否则重按会把菜单关掉。
             if self.menu_esc_presses >= self.MENU_ESC_LIMIT:
@@ -97,6 +112,13 @@ class BagelExit(BagelOperation):
         """从已确认的贝果局内菜单点击退出。"""
         if self.is_bagel_result():
             return self.round_success('已到贝果结算')
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import exit_from_pause, exit_prompt_visible
+            if exit_prompt_visible(self, self.last_screenshot):
+                return self.round_success('已到退出确认')
+            if self._bagel_exit_y:
+                return self.round_wait('等待退出确认', wait=.5)
+            return exit_from_pause(self, self.last_screenshot)
         return self.round_by_find_and_click_area(
             self.last_screenshot, '战斗-菜单', '按钮-退出战斗',
             until_find_all=[('贝果-退出确认', '提示')], success_wait=1, retry_wait=1,
@@ -109,6 +131,19 @@ class BagelExit(BagelOperation):
         """必须看到仅保留安全箱的专用提示，不能确认普通战斗弹窗。"""
         if self.is_bagel_result():
             return self.round_success('已到贝果结算')
+        if pad_driven(self.ctx) and self._at_settle_warehouse():
+            return self.round_success('已继续结算')
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import confirm_focused_dialog, exit_prompt_visible
+            if self.node_clicked:
+                return self.round_wait('等待退出结果', wait=.5)
+            if not exit_prompt_visible(self, self.last_screenshot):
+                return self.round_retry('未核验安全箱退出提示，未操作', wait=.5)
+            result = confirm_focused_dialog(self, self.last_screenshot, '已确认贝果退出')
+            if result.is_success:
+                self.node_clicked = True
+                return self.round_wait('等待退出结果', wait=.5)
+            return result
         if not self.round_by_find_area(self.last_screenshot, '贝果-退出确认', '提示').is_success:
             if self.node_clicked:
                 return self.round_success('退出确认已消失')
@@ -124,6 +159,13 @@ class BagelExit(BagelOperation):
     @operation_node(name='等待贝果结算', timeout_seconds=60)
     def wait_result(self) -> OperationRoundResult:
         """失败结算要点到「继续」消失，再交给下一节点等仓库。"""
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import continue_result
+            if self._at_settle_warehouse() or self._has('标题', '贝果-拟态单质提示'):
+                return self.round_success('已继续结算')
+            if self._bagel_result_a:
+                return self.round_wait('等待结算仓库', wait=.5)
+            return continue_result(self, self.last_screenshot)
         if self.is_bagel_result():
             return self.round_by_find_and_click_area(
                 self.last_screenshot, '贝果-结算', '继续',

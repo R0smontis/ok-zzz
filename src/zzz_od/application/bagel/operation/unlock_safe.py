@@ -159,7 +159,7 @@ class BagelUnlockSafe(BagelContainerOperation):
         if self.round_by_find_area(self.last_screenshot, '贝果-局内', '大保险解锁提示').is_success:
             self.search_hud_since = None
             return self.round_wait('解锁中，等待进入搜查', wait=0.5)
-        if self.round_by_find_area(self.last_screenshot, '战斗画面', '按键-普通攻击').is_success:
+        if self.in_run_hud():
             if self.search_hud_since is None:
                 self.search_hud_since = self.last_screenshot_time
             elif self.last_screenshot_time - self.search_hud_since >= self.INTERRUPT_CONFIRM_SECONDS:

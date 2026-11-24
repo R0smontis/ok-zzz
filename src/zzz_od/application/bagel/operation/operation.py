@@ -62,8 +62,19 @@ def select_prompt_row(ctx: ZContext, down: bool) -> None:
         ctypes.windll.user32.mouse_event(0x0800, 0, 0, -120 if down else 120, 0)
 
 
+def in_run_hud(operation: Operation) -> bool:
+    """Controller HUD has different attack controls; require Bagel's own timer too."""
+    if pad_driven(operation.ctx):
+        from src.navigation.bagel import field_visible
+        return field_visible(operation, operation.last_screenshot)
+    return operation.round_by_find_area(operation.last_screenshot, '战斗画面', '按键-普通攻击').is_success
+
+
 def is_bagel_result(operation: Operation) -> bool:
     """用 DEFEAT 识别失败结算，供应用与操作复用。"""
+    if pad_driven(operation.ctx):
+        from src.navigation.bagel import defeat_visible
+        return defeat_visible(operation, operation.last_screenshot)
     return operation.round_by_find_area(operation.last_screenshot, '贝果-结算', '失败').is_success
 
 
@@ -314,6 +325,9 @@ class BagelOperation(ZOperation):
     def is_bagel_result(self) -> bool:
         """识别 DEFEAT，不以地图名称或单角色零血量判断失败结算。"""
         return is_bagel_result(self)
+
+    def in_run_hud(self) -> bool:
+        return in_run_hud(self)
 
     def is_failure_scene(self, result: OperationResult) -> bool:
         """本次结果是否算失败现场；子类可把流程内正常的未成功结果排除。"""

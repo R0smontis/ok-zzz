@@ -50,9 +50,7 @@ class BagelCloseSearch(BagelOperation):
             return self.round_fail(self.STATUS_DEFEATED)
         has_title = self._has('搜查容器标题') or self._has('电子保险箱标题')
         if not has_title:
-            if self.round_by_find_area(
-                self.last_screenshot, '战斗画面', '按键-普通攻击'
-            ).is_success:
+            if self.in_run_hud():
                 return self.round_success('已关闭搜查面板')
             return self.round_wait('等待回到局内', wait=CLOSE_POLL_SECONDS)
         now = time.monotonic()

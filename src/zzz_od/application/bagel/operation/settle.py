@@ -11,7 +11,7 @@ from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.utils.log_utils import log
 
-from ..defs import DEFAULT_CLEAN_FILTER_GROUPS
+from ..defs import DEFAULT_CLEAN_FILTER_GROUPS, pad_driven
 from ..vision import screen
 from ..vision.slots import safe_occupied_indices
 from .clean import BagelCleanWarehouse
@@ -68,6 +68,9 @@ class BagelSettleWarehouse(BagelOperation):
 
     def _warehouse_ready(self) -> bool:
         """启动可在备战仓库；正式结算必须在退出后的仓库。"""
+        if not self.starting and pad_driven(self.ctx):
+            from src.navigation.bagel import warehouse_visible
+            return warehouse_visible(self, self.last_screenshot)
         names = ('放入仓库', '批量出售' if self.starting else '返回研究站')
         return all(self.round_by_find_area(self.last_screenshot, '贝果-仓库', name).is_success for name in names)
 
@@ -155,9 +158,12 @@ class BagelSettleWarehouse(BagelOperation):
             return self.round_fail('结算后安全箱格子状态不明，停止并保留现场')
         if occupied:
             return self.round_fail('结算后安全箱仍有物资，停止并保留现场')
-        pair = screen.parse_capacity_pair(screen.read_area(
-            self.ctx, self.last_screenshot, '贝果-仓库', '仓库数量',
-        ))
+        if not self.starting and pad_driven(self.ctx):
+            from src.navigation.bagel import warehouse_capacity
+            text = warehouse_capacity(self, self.last_screenshot)
+        else:
+            text = screen.read_area(self.ctx, self.last_screenshot, '贝果-仓库', '仓库数量')
+        pair = screen.parse_capacity_pair(text)
         if pair is None:
             return self.round_retry('结算后无法核对仓库容量，停止前再看一帧', wait=0.5)
         log.info('贝果结算核验：安全箱已空，仓库 %s/%s，允许结束结算', pair[0], pair[1])

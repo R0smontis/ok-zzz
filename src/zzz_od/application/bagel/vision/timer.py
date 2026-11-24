@@ -12,11 +12,14 @@ if TYPE_CHECKING:
 
 
 _COUNTDOWN = re.compile(r'([0-9]{1,2})[:：]([0-5][0-9])(?:[.．:：][0-9]{1,2})?')
+# The seven-segment colon is sometimes read as 1. Require the fractional suffix.
+_MISREAD_COLON = re.compile(r'([0-9]{1,2})1([0-5][0-9])[.．][0-9]{2}')
 
 
 def read_remaining_seconds(ctx: ZContext, screen: MatLike) -> int | None:
     text = read_area(ctx, screen, '贝果-局内', '计时')
-    match = _COUNTDOWN.fullmatch(''.join(text.split()))
+    compact = ''.join(text.split())
+    match = _COUNTDOWN.fullmatch(compact) or _MISREAD_COLON.fullmatch(compact)
     if match is None:
         return None
     return int(match[1]) * 60 + int(match[2])

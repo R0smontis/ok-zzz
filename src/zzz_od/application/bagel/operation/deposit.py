@@ -11,6 +11,7 @@ from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.utils.log_utils import log
 
+from ..defs import pad_driven
 from ..vision.screen import parse_capacity_pair, read_area
 from ..vision.slots import safe_occupied_indices
 from .operation import BagelOperation
@@ -52,6 +53,9 @@ class BagelDeposit(BagelOperation):
 
     def _warehouse_ready(self) -> bool:
         """必须同时看到放入仓库与返回研究站。"""
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import warehouse_visible
+            return warehouse_visible(self, self.last_screenshot)
         return all(
             self.round_by_find_area(self.last_screenshot, '贝果-仓库', area).is_success
             for area in ('放入仓库', '返回研究站')
@@ -64,7 +68,11 @@ class BagelDeposit(BagelOperation):
 
     def _warehouse_pair(self) -> tuple[int, int] | None:
         """读取右侧全部占用与容量。"""
-        text = read_area(self.ctx, self.last_screenshot, '贝果-仓库', '仓库数量')
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import warehouse_capacity
+            text = warehouse_capacity(self, self.last_screenshot)
+        else:
+            text = read_area(self.ctx, self.last_screenshot, '贝果-仓库', '仓库数量')
         return parse_capacity_pair(text)
 
     def _warehouse_count(self) -> int | None:
@@ -101,6 +109,8 @@ class BagelDeposit(BagelOperation):
             return self.round_fail('无法读取仓库数量，停止并保留现场')
         if self.safe_before == 0 and not self.click_when_empty:
             return self.round_success(self.STATUS_EMPTY, data={'moved': 0})
+        if pad_driven(self.ctx):
+            return self.round_fail('后台长按入库尚未核验有物转移，停止并保留仓库')
         log.info(
             '贝果入仓：安全箱 %s 格，仓库基线 %s',
             self.safe_before, self.warehouse_before,

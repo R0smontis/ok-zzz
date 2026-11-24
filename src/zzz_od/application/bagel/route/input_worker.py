@@ -31,11 +31,12 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from onedragon.base.geometry.point import Point
-from onedragon.utils import cal_utils, cv2_utils
+from onedragon.utils import cal_utils
 from onedragon.utils.log_utils import log
 
 from ..defs import INTERACT_TAP_SECONDS, pad_driven
 from ..operation.operation import select_prompt_row
+from ..vision.map_locator import crop_minimap
 from ..vision.minimap_angle import analyze
 
 if TYPE_CHECKING:
@@ -1061,7 +1062,7 @@ class BagelInputWorker:
         if area is None:
             return None
         try:
-            crop = cv2_utils.crop_image_only(screen, area.pc_rect)
+            crop = crop_minimap(self.ctx, screen, area.pc_rect)
         except Exception:
             return None
         if crop is None or crop.size == 0:

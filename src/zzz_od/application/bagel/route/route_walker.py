@@ -54,6 +54,7 @@ from ..stats import (
 from ..vision.map_locator import (
     MapLocator,
     MultiMapLocator,
+    crop_minimap,
     load_map_locators,
 )
 from ..vision.minimap_angle import analyze
@@ -853,7 +854,7 @@ class BagelRouteWalker(BagelOperation):
         area = self.ctx.screen_loader.get_area('贝果-局内', '定位小地图')
         if area is None:
             raise ValueError('缺少贝果定位小地图区域')
-        crop = cv2_utils.crop_image_only(self.last_screenshot, area.pc_rect)
+        crop = crop_minimap(self.ctx, self.last_screenshot, area.pc_rect)
         if crop is None or crop.size == 0:
             raise ValueError('小地图裁剪为空')
         if crop.ndim == 2:
@@ -1979,7 +1980,7 @@ class BagelRouteWalker(BagelOperation):
         if self._has('搜查安全箱'):
             return self._finish_fail('搜查面板仍开着，不读底栏')
         value: int | None = None
-        if self.round_by_find_area(self.last_screenshot, '战斗画面', '按键-普通攻击').is_success:
+        if self.in_run_hud():
             value = self._read_hud_survey()
         if value is not None and value == self.fail_survey_last:
             log.info(
@@ -2873,9 +2874,13 @@ class BagelRouteWalker(BagelOperation):
             return None
         self.hud_checked_at = now
         with self.perf.measure('HUD'):
-            paused = self.round_by_find_area(
-                self.last_screenshot, '战斗-菜单', '按钮-退出战斗',
-            ).is_success
+            if pad_driven(self.ctx):
+                from src.navigation.bagel import pause_visible
+                paused = pause_visible(self, self.last_screenshot)
+            else:
+                paused = self.round_by_find_area(
+                    self.last_screenshot, '战斗-菜单', '按钮-退出战斗',
+                ).is_success
         if paused:
             self._release_forward()
             return self.round_recoverable_fail('移动中打开了暂停菜单')

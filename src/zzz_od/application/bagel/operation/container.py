@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from ..defs import INTERACT_TAP_SECONDS
+from ..defs import INTERACT_TAP_SECONDS, pad_driven
 from ..vision.prompt_list import PromptFrame, PromptSelection
 from .operation import BagelOperation, select_prompt_row
 
@@ -68,7 +68,8 @@ def container_state(operation: BagelOperation, target: str) -> str:
         return 'ready'
     if box or safe or unlocking or slots or searching:
         return 'panel'
-    if not has('按键-普通攻击', '战斗画面'):
+    field = operation.in_run_hud() if pad_driven(operation.ctx) else has('按键-普通攻击', '战斗画面')
+    if not field:
         return 'unknown'
     return 'field'
 

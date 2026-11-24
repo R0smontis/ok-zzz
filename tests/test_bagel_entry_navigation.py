@@ -10,6 +10,11 @@ import pytest
 from onedragon.base.operation import dry_run
 from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
+from zzz_od.application.bagel.operation.deposit import BagelDeposit
+from zzz_od.application.bagel.operation.exit import BagelExit
+from zzz_od.application.bagel.operation.go_back import BagelReturn
+from zzz_od.application.bagel.vision.template import has_template, input_template_id
+from zzz_od.application.bagel.vision.map_locator import MultiMapLocator, crop_minimap, load_map_locators
 from zzz_od.application.bagel.operation.enter import BagelEnter
 from zzz_od.application.bagel.operation import enter
 
@@ -18,17 +23,30 @@ FIXTURES = Path(__file__).parent / 'fixtures/bagel'
 
 
 def _show(op, name):
-    path = FIXTURES / f'entry-{name}.png'
+    prefix = '' if name.startswith(('p1-', 'p3-', 'p8-', 'p9-')) else 'entry-'
+    path = FIXTURES / f'{prefix}{name}.png'
     op.last_screenshot = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
-    ocr = json.loads(path.with_suffix('.json').read_text(encoding='utf-8'))['result']['ocr']
+    result = json.loads(path.with_suffix('.json').read_text(encoding='utf-8'))
+    ocr = result.get('result', result)['ocr']
     rows = [(row['text'], Rect(x, y, x + w, y + h))
             for row in ocr for x, y, w, h in [row['rect']]]
 
-    def read_rows(image, rect):
-        return [SimpleNamespace(data=text, center=box.center) for text, box in rows
+    def read_rows(image, rect, **_):
+        return [SimpleNamespace(data=text, center=box.center, x=box.center.x, y=box.center.y) for text, box in rows
                 if rect.x1 <= box.x1 and box.x2 <= rect.x2 and rect.y1 <= box.y1 and box.y2 <= rect.y2]
 
     op.ctx.ocr_service.get_ocr_result_list = read_rows
+    areas = {'计时': Rect(1590, 46, 1775, 110), '提示': Rect(420, 455, 1500, 590)}
+    op.ctx.screen_loader.get_area.side_effect = lambda _, name: (
+        SimpleNamespace(pc_rect=areas[name], color_range=None) if name in areas else None
+    )
+    def convert_rows(items):
+        result = {}
+        for item in items:
+            result.setdefault(item.data, []).append(item)
+        return result
+
+    op.ctx.ocr_service.convert_list_to_map = convert_rows
 
 
 def _operation(difficulty):
@@ -99,11 +117,11 @@ def test_only_entry_confirmation_node_can_send_first_input(monkeypatch, stop_bef
     op._init_network = start_on_preparation
     actions = []
 
-    def click(_, screen_name, area_name):
-        actions.append((op._current_node.cn, screen_name, area_name))
-        return op.round_success()
+    def press(key, **_):
+        actions.append((op._current_node.cn, key))
+        return True
 
-    op.round_by_find_and_click_area = click
+    op.ctx.controller.btn_press.side_effect = press
     op.last_screenshot_time = time()
     op.is_bagel_result = lambda: bool(actions)
     node = '确认入场并等待加载'
@@ -114,5 +132,107 @@ def test_only_entry_confirmation_node_can_send_first_input(monkeypatch, stop_bef
     finally:
         dry_run.set_stop_before(())
     assert result.success is not stop_before_entry
-    assert actions == ([] if stop_before_entry else [(node, '贝果-备战', '前往空洞')])
+    assert actions == ([] if stop_before_entry else [(node, 'xbox_start')])
     assert [hit['node'] for hit in hits] == ([node] if stop_before_entry else [])
+
+
+def test_nonzero_preparation_warning_is_not_auto_confirmed():
+    op = _operation('常规')
+    op.operation_start_time = time() - 2
+    op.pause_total_time = 0
+    op.zero_checked = True
+    op._entry_clicked_at = 1
+    _show(op, 'p9-entry-start')
+    result = op.confirm_entry()
+    assert result.is_fail and '未核对常规零战备价值' in result.status
+    op.ctx.controller.btn_press.assert_not_called()
+
+
+def test_regular_entry_confirms_sampled_warning_once():
+    op = _operation('常规')
+    op.operation_start_time = time() - 2
+    op.pause_total_time = 0
+    op.zero_checked = True
+    op._entry_clicked_at = 1
+    _show(op, 'p9-entry-after-weapon')
+    assert op.confirm_entry().result == R.WAIT
+    assert op.confirm_entry().result == R.WAIT
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=.12)
+    _show(op, 'p1-run-hud')
+    assert op.confirm_entry().status == '已进入雅努斯幻境常规'
+    op.ctx.controller.click.assert_not_called()
+
+
+def test_exit_requires_observed_transition_before_next_button():
+    ctx = _operation('常规').ctx
+    exit_op = BagelExit(ctx)
+    exit_op._after_round_wait = Mock()
+    exit_op.node_clicked = False
+    exit_op.round_by_find_area = Mock(return_value=exit_op.round_retry())
+    _show(exit_op, 'p1-run-hud')
+    assert exit_op.open_menu().result == R.WAIT
+    _show(exit_op, 'p8-run-pause')
+    assert not exit_op.in_run_hud()
+    assert exit_op.open_menu().status == '已到暂停菜单'
+    assert exit_op.click_exit().result == R.WAIT
+    assert exit_op.click_exit().result == R.WAIT
+    _show(exit_op, 'p8-run-exit-confirm')
+    assert exit_op.click_exit().status == '已到退出确认'
+    assert exit_op.confirm_exit().result == R.WAIT
+    assert exit_op.confirm_exit().result == R.WAIT
+    _show(exit_op, 'p9-run-result')
+    assert exit_op.confirm_exit().status == '已到贝果结算'
+    assert exit_op.wait_result().result == R.WAIT
+    assert exit_op.wait_result().result == R.WAIT
+    _show(exit_op, 'p9-run-warehouse')
+    assert exit_op.wait_result().is_success
+    assert [c.args[0] for c in ctx.controller.btn_press.call_args_list] == [
+        'xbox_start', 'xbox_y', 'xbox_a', 'xbox_a',
+    ]
+    ctx.controller.click.assert_not_called()
+
+
+def test_minimap_restores_live_geometry_without_changing_foreground_crop():
+    op = _operation('常规')
+    _show(op, 'p1-run-hud')
+    op.ctx.controller.frame_geometry = {'source': [3024, 1898]}
+    rect = Rect(1533, 206, 1734, 407)
+    locator = MultiMapLocator(load_map_locators())
+    locator.lock_map('雅努斯幻境')
+    op.ctx.controller.background_mode = False
+    assert locator.locate(crop_minimap(op.ctx, op.last_screenshot, rect)) is None
+    op.ctx.controller.background_mode = True
+    result = locator.locate(crop_minimap(op.ctx, op.last_screenshot, rect))
+    assert result is not None and result[0].name == '雅努斯幻境/Custom'
+    assert abs(result[2][0] - 602) <= 3 and abs(result[2][1] - 18) <= 3
+
+
+def test_sampled_controller_interact_glyph_is_distinct_from_plain_hud():
+    op = _operation('常规')
+    rect = Rect(1267, 430, 1323, 750)
+    template = input_template_id(op.ctx, 'interact_key_f')
+    _show(op, 'p3-run-prompt')
+    assert has_template(op.last_screenshot, rect, template, .85)
+    _show(op, 'p1-run-hud')
+    assert not has_template(op.last_screenshot, rect, template, .85)
+
+
+def test_empty_warehouse_returns_without_deposit_or_sale():
+    ctx = _operation('常规').ctx
+    deposit = BagelDeposit(ctx)
+    deposit._after_round_wait = Mock()
+    deposit.round_by_find_area = Mock(return_value=deposit.round_retry())
+    _show(deposit, 'p9-run-warehouse')
+    result = deposit.prepare_and_click()
+    assert result.is_success and result.status == deposit.STATUS_EMPTY
+    assert deposit.warehouse_before == 26
+    ctx.controller.btn_press.assert_not_called()
+    ctx.controller.click.assert_not_called()
+    back = BagelReturn(ctx)
+    back._after_round_wait = Mock()
+    back.round_by_find_area = Mock(return_value=back.round_retry())
+    _show(back, 'p9-run-warehouse')
+    assert back.return_station().is_success
+    ctx.controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
+    _show(back, 'p9-warehouse-return')
+    assert back.wait_entry().status == '已返回贝果入口'

@@ -207,7 +207,7 @@ class BagelOrganizeBackpack(BagelOperation):
             return self.round_wait('先关闭搜查面板', wait=0.5)
         if self._pressed_at is not None and time.monotonic() - self._pressed_at < _REPRESS_SECONDS:
             return self.round_wait('等待背包页', wait=_PAGE_POLL_SECONDS)
-        if self.round_by_find_area(self.last_screenshot, '战斗画面', '按键-普通攻击').is_success:
+        if self.in_run_hud():
             if pad_driven(self.ctx):
                 # 键盘 B 到不了后台的游戏；手柄上开局内背包的键位还没有实机核对过，不盲按。
                 return self.round_fail('后台手柄模式打开局内背包的按键尚未实机核验，未操作')
@@ -446,8 +446,7 @@ class BagelOrganizeBackpack(BagelOperation):
                 self.STATUS_DONE,
                 data={'moved': self.moved, 'swapped': self.swapped, 'stacked': self.stacked},
             )
-        if (self.round_by_find_area(self.last_screenshot, '战斗画面', '按键-普通攻击').is_success
-                or self._has('按钮-退出战斗', '战斗-菜单')):
+        if self.in_run_hud() or self._has('按钮-退出战斗', '战斗-菜单'):
             log.info('贝果整理背包：填入安全箱 %s 件，对换 %s 件，叠放 %s 件，跳过 %s 格',
                      self.moved, self.swapped, self.stacked, len(self._skipped))
             return self.round_success(
