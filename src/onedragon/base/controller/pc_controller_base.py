@@ -16,6 +16,7 @@ from cv2.typing import MatLike
 from pynput import keyboard
 
 from onedragon.base.controller.controller_base import ControllerBase
+from onedragon.base.controller.drag_timing import DragTiming
 from onedragon.base.controller.pc_button import pc_button_utils
 from onedragon.base.controller.pc_button.ds4_button_controller import (
     Ds4ButtonController,
@@ -446,29 +447,33 @@ class PcControllerBase(ControllerBase):
     def _background_click(self, pos, press_time=0, pc_alt=False):
         return self.window_input.click(pos, duration=press_time, alt=pc_alt)
 
-    def drag_to(self, end: Point, start: Point | None = None, duration: float = 0.5) -> None:
+    def drag_to(self, end: Point, start: Point | None = None, duration: float = 0.5,
+                *, timing: DragTiming | None = None) -> None:
         """按住拖拽。
 
         Args:
             end: 拖拽目的点
             start: 拖拽开始点
-            duration: 拖拽持续时间
+            duration: 未指定 timing 时的拖拽持续时间
+            timing: 显式三段时序；提供时忽略 duration，None 保留原行为
         """
         if not execution_input_allowed():
             return False
         if self.is_background_input:
             start = start or self.window_input.position
-            return self._background_drag(start, end, duration)
+            return self._background_drag(start, end, duration, timing=timing)
 
-        return self._foreground_drag(start, end, duration)
+        return self._foreground_drag(start, end, duration, timing=timing)
 
-    def _foreground_drag(self, start: Point | None, end: Point, duration: float = 0.5) -> None:
+    def _foreground_drag(self, start: Point | None, end: Point, duration: float = 0.5,
+                         *, timing: DragTiming | None = None) -> None:
         """前台拖拽：通过 pyautogui 按住拖动。
 
         Args:
             start: 拖拽起点（游戏坐标）；None使用当前屏幕鼠标位置
             end: 拖拽终点（游戏坐标）
-            duration: 拖拽持续时间
+            duration: 未指定 timing 时的拖拽持续时间
+            timing: 显式三段时序，None 保留原行为
         """
         from_pos = get_current_mouse_pos() if start is None else self.game_win.game2win_pos(start)
         if from_pos is None:
@@ -479,10 +484,10 @@ class PcControllerBase(ControllerBase):
         if to_pos is None:
             log.error('拖拽终点不在游戏窗口区域 (%s)', end)
             return
-        drag_mouse(from_pos, to_pos, duration=duration)
+        drag_mouse(from_pos, to_pos, duration=duration, timing=timing)
 
-    def _background_drag(self, start, end, duration=.5):
-        return self.window_input.drag(start, end, duration)
+    def _background_drag(self, start, end, duration=.5, *, timing: DragTiming | None = None):
+        return self.window_input.drag(start, end, duration, timing=timing)
 
     def scroll(self, down: int, pos: Point | None = None) -> None:
         """向下滚动。
@@ -630,13 +635,14 @@ def get_mouse_sensitivity():
     return speed.value
 
 
-def drag_mouse(start: Point, end: Point, duration: float = 0.5):
+def drag_mouse(start: Point, end: Point, duration: float = 0.5, *, timing: DragTiming | None = None):
     """按住鼠标左键进行画面拖动 (消除拖动后的惯性)。
 
     Args:
         start: 原位置
         end: 拖动位置
-        duration: 拖动鼠标到目标位置，持续秒数
+        duration: 未指定 timing 时，拖动鼠标到目标位置的持续秒数
+        timing: 显式三段时序，None 保留原行为
     """
 
     pyautogui.moveTo(start.x, start.y)
@@ -644,7 +650,11 @@ def drag_mouse(start: Point, end: Point, duration: float = 0.5):
     try:
         pyautogui.mouseDown(_pause=False)
         pressed = True
-        duration_drag = max(duration - PcControllerBase.SLEEP_BEFORE_DRAG_END, PcControllerBase.DRAG_MIN_DURATION)
+        if timing is not None and timing.press_wait > 0:
+            time.sleep(timing.press_wait)
+        release_wait = PcControllerBase.SLEEP_BEFORE_DRAG_END if timing is None else timing.release_wait
+        move_duration = duration - release_wait if timing is None else timing.move_duration
+        duration_drag = max(move_duration, PcControllerBase.DRAG_MIN_DURATION)
         steps = max(int(duration_drag / 0.02), 5)
         for i in range(1, steps + 1):
             t = i / steps
@@ -653,7 +663,7 @@ def drag_mouse(start: Point, end: Point, duration: float = 0.5):
             pyautogui.moveTo(cx, cy)
             ctypes.windll.user32.mouse_event(PcControllerBase.MOUSEEVENTF_MOVE, 0, 0, 0, 0)
             time.sleep(duration_drag / steps)
-        time.sleep(PcControllerBase.SLEEP_BEFORE_DRAG_END)
+        time.sleep(release_wait)
     finally:
         if pressed:
             _release_mouse_button()

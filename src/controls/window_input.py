@@ -143,7 +143,8 @@ class WindowMessageInput(PcButtonController):
                 'x1': (WM_XBUTTONDOWN, WM_XBUTTONUP, (1 << 16) | MK_XBUTTON1, 1 << 16),
                 'x2': (WM_XBUTTONDOWN, WM_XBUTTONUP, (2 << 16) | MK_XBUTTON2, 2 << 16)}[button]
 
-    def drag(self, start, end, duration=.5):
+    def drag(self, start, end, duration=.5, *, timing=None):
+        """timing（DragTiming）非空时按三段时序拖拽并忽略 duration；为空保持原行为。"""
         epoch = self._epoch
         hwnd = self.target()
         first, last = self._point(start), self._point(end)
@@ -159,6 +160,9 @@ class WindowMessageInput(PcButtonController):
                 return False
             self._post(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, coordinates)
             pressed = True
+            if timing is not None:
+                self._pause(timing.press_wait, epoch)
+                duration = timing.move_duration
             steps = max(1, int(max(0, duration) / .02))
             for index in range(1, steps + 1):
                 if not self._valid(hwnd, epoch):
@@ -168,6 +172,10 @@ class WindowMessageInput(PcButtonController):
                                         first[1] + (last[1] - first[1]) * ratio)
                 self._post(hwnd, win32con.WM_MOUSEMOVE, win32con.MK_LBUTTON, coordinates)
                 self._pause(max(0, duration) / steps, epoch)
+            if timing is not None:
+                self._pause(timing.release_wait, epoch)
+                if not self._valid(hwnd, epoch):
+                    return False
             return True
         except Exception:
             log.warning('后台拖拽消息发送失败', exc_info=True)
