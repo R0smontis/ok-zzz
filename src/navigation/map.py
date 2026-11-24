@@ -8,6 +8,7 @@ from onedragon.base.geometry.rectangle import Rect
 from onedragon.utils import os_utils
 from src.controls.gamepad import is_ds4, pad_key, press as pad
 from src.navigation.common import MAP_CURSOR, focus_mask, has_cjk, norm_text, ocr_rows, outlined
+from src.runtime.frame_geometry import FrameGeometry
 
 
 def _text(value):
@@ -428,6 +429,21 @@ def return_from_map(op, screen):
     return op.round_retry('手柄关闭地图，等待实际大世界画面', wait=1)
 
 
+def _quick_nav_frame(op, screen):
+    # The quick-navigation canvas is centered and keeps its aspect ratio, unlike
+    # the full client frame delivered to recognition. All its coordinates are
+    # local to the canvas; no callers use these points for mouse input.
+    geometry = getattr(op.ctx.controller, 'frame_geometry', None)
+    if not isinstance(geometry, dict) or not geometry.get('source'):
+        return screen
+    sx, sy = FrameGeometry(*geometry['source']).ui_scale
+    if sx == sy == 1:
+        return screen
+    x = round(960 * (1 - sx))
+    y = round(540 * (1 - sy))
+    return cv2.resize(screen[y:1080-y, x:1920-x], (1920, 1080), interpolation=cv2.INTER_LINEAR)
+
+
 def quick_nav_state(op, screen):
     """快捷导航 page: 3x3 region tiles above, the selected region's named points below.
 
@@ -436,6 +452,7 @@ def quick_nav_state(op, screen):
     """
     if not isinstance(screen, np.ndarray) or screen.shape[:2] != (1080, 1920):
         return None
+    screen = _quick_nav_frame(op, screen)
     rows = ocr_rows(op, screen,Rect(0, 90, 1920, 1075))
     from src.navigation.menus import label_focused
     if any('是否传送至该地点' in _text(r.data) for r in rows):

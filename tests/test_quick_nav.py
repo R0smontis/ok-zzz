@@ -6,6 +6,8 @@ import pytest
 
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
 from src.navigation.map import quick_nav, quick_nav_state
+from onedragon.base.geometry.point import Point
+from src.runtime.frame_geometry import FrameGeometry
 from zzz_od.operation.transport import Transport
 from test_background_map_navigation import fixture
 
@@ -24,6 +26,31 @@ def test_real_quick_nav_page_reads_focused_region_and_its_points():
     assert [name for name, _, lit in state['tiles'] if lit] == ['澄辉坪']
     assert [name for name, _, lit in state['points'] if lit] == ['随便观']
     assert [name for name, _, _ in state['points']][-1] == '随便观外庭'
+
+
+def test_real_letterboxed_quick_nav_reads_bottom_strip_and_moves_to_target_region():
+    op, screen = fixture('qn-letterboxed', '录像店', '房间')
+    geometry = FrameGeometry(3024, 1898)
+    op.ctx.controller.frame_geometry = geometry.snapshot()
+    ocr = op.ctx.ocr_service.get_ocr_result_list
+    _, sy = geometry.ui_scale
+
+    def read_aligned_rows(image, rect):
+        # Replay the live full-client OCR in the coordinate space of the crop.
+        from onedragon.base.geometry.rectangle import Rect
+        offset = round(540 * (1 - sy))
+        scale = (1080 - 2 * offset) / 1080
+        source_rect = Rect(rect.x1, int(offset + rect.y1 * scale),
+                           rect.x2, int(offset + rect.y2 * scale))
+        return [SimpleNamespace(data=row.data, center=Point(row.center.x, (row.center.y - offset) / scale))
+                for row in ocr(screen, source_rect)]
+
+    op.ctx.ocr_service.get_ocr_result_list = read_aligned_rows
+    state = quick_nav_state(op, screen)
+    assert '吼吼饼铺' in [name for name, _, _ in state['points']]
+    assert [name for name, _, focused in state['tiles'] if focused] == ['布亚斯特城区']
+    assert quick_nav(op, screen).result == R.WAIT
+    assert pressed(op) == ['xbox_dpad_down']
 
 
 def test_region_focus_moves_toward_target_then_selects_it():
