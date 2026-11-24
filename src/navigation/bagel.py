@@ -36,6 +36,8 @@ _PREPARE_GO = Rect(1520, 835, 1850, 975)
 # Include the reference and raised capacity lines, excluding the labels above them.
 _PREPARE_BACKPACK = Rect(1493, 768, 1618, 849)
 _PREPARE_SAFE = Rect(1670, 768, 1790, 849)
+_PREPARE_AGENT_ACTION = Rect(1440, 955, 1640, 1010)
+_PRESET_TITLE = Rect(150, 60, 420, 130)
 _CAPACITY = re.compile(r'[0-9]+/[0-9]+')
 
 
@@ -72,6 +74,26 @@ def prepare_containers(op, screen):
         lines = [word for word in _words(op, screen, rect) if _CAPACITY.fullmatch(word)]
         values[name] = lines[0] if len(lines) == 1 else ''
     return values
+
+
+def preset_panel_visible(op, screen):
+    return any(re.fullmatch(r'预设组合[(（][0-9]+/[0-9]+[)）]', word)
+               for word in _words(op, screen, _PRESET_TITLE))
+
+
+def open_presets(op, screen):
+    """Held X opens the presets; a short X on a focused agent removes that agent, so leave the agent column first."""
+    if preset_panel_visible(op, screen):
+        return op.round_success('已打开预设组合')
+    if not prepare_visible(op, screen):
+        return op.round_retry('未核验备战页，未操作', wait=.5)
+    if '取消出战' in _words(op, screen, _PREPARE_AGENT_ACTION):
+        return _step(op, '_bagel_preset_focus_steps', 'dpad_right', '手柄离开代理人槽')
+    if bump(op, '_bagel_preset_steps', 3):
+        return op.round_fail('长按 X 未打开预设组合')
+    if not press(op.ctx, 'x', 1.0):
+        return op.round_retry('手柄输入未送达', wait=.5)
+    return op.round_wait('等待预设组合', wait=.8)
 
 
 def _step(op, counter, key, status):

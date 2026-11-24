@@ -23,7 +23,7 @@ FIXTURES = Path(__file__).parent / 'fixtures/bagel'
 
 
 def _show(op, name):
-    prefix = '' if name.startswith(('p1-', 'p3-', 'p8-', 'p9-')) else 'entry-'
+    prefix = '' if name.startswith(('p1-', 'p3-', 'p8-', 'p9-', 'p12-')) else 'entry-'
     path = FIXTURES / f'{prefix}{name}.png'
     op.last_screenshot = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
     result = json.loads(path.with_suffix('.json').read_text(encoding='utf-8'))
@@ -236,3 +236,19 @@ def test_empty_warehouse_returns_without_deposit_or_sale():
     ctx.controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
     _show(back, 'p9-warehouse-return')
     assert back.wait_entry().status == '已返回贝果入口'
+
+
+def test_presets_open_by_held_x_only_outside_agent_focus():
+    from src.navigation.bagel import open_presets
+    op = _operation('常规')
+    _show(op, 'prepare')
+    assert open_presets(op, op.last_screenshot).result == R.WAIT
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_dpad_right', press_time=.12)
+    op.ctx.controller.btn_press.reset_mock()
+    _show(op, 'p12-prepare-item-focus')
+    assert open_presets(op, op.last_screenshot).result == R.WAIT
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_x', press_time=1.0)
+    op.ctx.controller.btn_press.reset_mock()
+    _show(op, 'p12-preset-panel')
+    assert open_presets(op, op.last_screenshot).is_success
+    op.ctx.controller.btn_press.assert_not_called()
