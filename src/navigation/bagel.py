@@ -274,7 +274,10 @@ def warehouse_visible(op, screen):
 
 
 def exit_from_pause(op, screen):
-    if not pause_visible(op, screen) or 'Y' not in _words(op, screen, _menu(op, _PAUSE_EXIT)):
+    # The Y keycap is a coloured glyph: 0 of 52 edge-swept crops of the only pause frame read it
+    # (the full-frame read does), so gate on 退出 from the same row instead. That band starts
+    # right of 脱离卡死, whose key is X.
+    if not pause_visible(op, screen) or '退出' not in _words(op, screen, _menu(op, _PAUSE_EXIT)):
         return op.round_retry('未核验贝果暂停菜单，未操作', wait=.5)
     if not press(op.ctx, 'y'):
         return op.round_retry('手柄输入未送达', wait=.5)
@@ -283,9 +286,9 @@ def exit_from_pause(op, screen):
 
 
 def continue_result(op, screen):
-    # The 继续 keycap is a single glyph the crop OCR reads only by luck: it is missing on
-    # the 16:10 live frame and on all third-party VICTORY frames, while the title and
-    # 继续 read everywhere. 继续 is the only control on this page, so those two decide.
+    # The 继续 keycap is a single glyph the crop OCR reads only in the 1-px-exact rectangle it
+    # was sampled with; one pixel off it is gone, and it is absent on every third-party
+    # VICTORY frame, while the title and 继续 read everywhere. Those two decide instead.
     if result_title(op, screen) is None or not result_continue_visible(op, screen):
         return op.round_retry('未核验结算页与继续键，未操作', wait=.5)
     if not press(op.ctx, 'a'):

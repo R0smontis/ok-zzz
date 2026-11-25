@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import cv2
+import numpy as np
 import pytest
 from onedragon.base.operation import dry_run
 from onedragon.base.geometry.rectangle import Rect
@@ -435,3 +436,44 @@ def test_extraction_routes_to_the_success_exit_and_keeps_the_failure_counters(mo
     assert next_node.cn == '正常局退出'
     next_node = app._get_next_node(OperationRoundResult(R.FAIL, status=BagelOperation.STATUS_DEFEATED))
     assert next_node.cn == '失败局退出'
+
+
+@pytest.fixture(scope='module')
+def real_ocr():
+    """The OCR backend main.py builds, for tests that must not stub the crop path."""
+    from ok.task.TaskExecutor import TaskExecutor
+    from onedragon.base.matcher.ocr.ok_ocr_matcher import OkOcrMatcher
+    from src.runtime.gpu_ocr import install_gpu_ocr
+    try:
+        install_gpu_ocr()
+        executor = TaskExecutor.__new__(TaskExecutor)
+        executor.config = {'ocr': {'default': {'lib': 'onnxocr', 'params': {}}}}
+        lib = executor._create_ocr_lib('default')
+        matcher = OkOcrMatcher(lambda: lib)
+        matcher.ocr(np.zeros((64, 64, 3), np.uint8))  # models load here, not mid-assertion
+    except Exception as error:  # noqa: BLE001 - any backend failure means "cannot run here"
+        pytest.skip(f'仓库 OCR 后端不可用：{error!r}')
+    return matcher
+
+
+def test_pad_pause_exit_reads_the_exit_row_through_the_real_ocr(real_ocr):
+    """Real backend, real crop path: the Y keycap is unreadable there, the 退出 label is not.
+
+    The stored-rows replay cannot cover this: it feeds the rows a whole-frame read produced,
+    while the live gate crops the band first (0 of 52 edge-swept crops of this frame read Y).
+    """
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+    from src.navigation.bagel import _PAUSE_EXIT, _menu, _words, exit_from_pause
+    ctx = _operation('常规').ctx
+    ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    op = _exit(ctx)
+    screen = cv2.cvtColor(cv2.imread(str(FIXTURES / 'p8-run-pause.png')), cv2.COLOR_BGR2RGB)
+    op.last_screenshot = screen
+    band = _menu(op, _PAUSE_EXIT)
+    words = _words(op, screen, band)
+    assert '退出' in words and '脱离卡死' not in words
+    assert exit_from_pause(op, screen).result == R.WAIT
+    ctx.controller.btn_press.assert_called_once_with('xbox_y', press_time=.12)
+    run_hud = cv2.cvtColor(cv2.imread(str(FIXTURES / 'p1-run-hud.png')), cv2.COLOR_BGR2RGB)
+    assert exit_from_pause(op, run_hud).result == R.RETRY
+    ctx.controller.btn_press.assert_called_once_with('xbox_y', press_time=.12)
