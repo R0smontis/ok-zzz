@@ -52,6 +52,7 @@ def _show(op, name):
 def _operation(difficulty):
     ctx = Mock()
     ctx.controller.background_mode = True
+    ctx.controller.frame_geometry = {'source': [3024, 1898]}  # the client the fixtures were captured from
     ctx.game_config.background_gamepad_type = 'xbox'
     op = BagelEnter(ctx, difficulty=difficulty)
     op._after_round_wait = Mock()
@@ -161,6 +162,19 @@ def test_regular_entry_confirms_sampled_warning_once():
     _show(op, 'p1-run-hud')
     assert op.confirm_entry().status == '已进入雅努斯幻境常规'
     op.ctx.controller.click.assert_not_called()
+
+
+def test_exit_opens_the_menu_when_ocr_cannot_read_the_countdown():
+    """Live 16:9 run: OCR returned no countdown row, the run was left to time out."""
+    ctx = _operation('常规').ctx
+    ctx.controller.frame_geometry = {'source': [2560, 1440]}
+    exit_op = BagelExit(ctx)
+    exit_op._after_round_wait = Mock()
+    exit_op.round_by_find_area = Mock(return_value=exit_op.round_retry())
+    _show(exit_op, 'p1-run-hud-169')
+    assert exit_op.in_run_hud()
+    assert exit_op.open_menu().result == R.WAIT
+    assert [c.args[0] for c in ctx.controller.btn_press.call_args_list] == ['xbox_start']
 
 
 def test_exit_requires_observed_transition_before_next_button():

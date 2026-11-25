@@ -125,12 +125,21 @@ def test_legacy_route_loads_but_cannot_be_used_for_extraction():
     assert check_run_points(legacy, require_extract=True) == '路线缺少撤离点'
 
 
-@pytest.mark.parametrize(('text', 'seconds'), [
-    ('25:00', 1500), (' 09：07.34 ', 547), ('00:00', 0), ('10:60', None), ('', None), ('2/15', None),
+@pytest.mark.parametrize(('frame', 'source', 'seconds'), [
+    ('p1-run-hud', (3024, 1898), 24 * 60 + 46),
+    ('p3-run-prompt', (3024, 1898), 17 * 60 + 14),
+    ('p1-run-hud-169', (2560, 1440), 11 * 60 + 22),
+    # The stretch of a 16:10 client moves the display; without the geometry it must not be guessed.
+    ('p1-run-hud', (1920, 1080), None),
+    ('p8-run-pause', (3024, 1898), None),
+    ('entry-hub', (3024, 1898), None),
 ])
-def test_countdown_never_treats_an_unreadable_frame_as_zero(monkeypatch, text, seconds):
-    monkeypatch.setattr(timer, 'read_area', lambda *_: text)
-    assert timer.read_remaining_seconds(None, None) == seconds
+def test_countdown_is_read_from_lit_segments_and_never_guessed(frame, source, seconds):
+    import cv2
+    screen = cv2.imread(f'tests/fixtures/bagel/{frame}.png')
+    ctx = SimpleNamespace(controller=SimpleNamespace(frame_geometry={'source': list(source)}))
+    assert timer.read_remaining_seconds(ctx, screen) == seconds
+    assert timer.read_remaining_seconds(ctx, None) is None
 
 
 @pytest.mark.parametrize(('stopped', 'saved'), [(False, True), (False, False), (True, False)])
