@@ -751,6 +751,9 @@ class BagelApp(ZApplication):
         if not outcome.success and outcome.status == BagelOperation.STATUS_EXTRACTED:
             # 撤离结算和失败结算版式相同、只差标题；撤离按正常局退出到仓库，不计失败。
             return self.round_by_op_result(outcome)
+        if not outcome.success and outcome.status == BagelRouteWalker.STATUS_TIME_LOW:
+            # 剩余时间不足也按正常局退出到仓库；不计失败，也不整理背包。
+            return self.round_by_op_result(outcome)
         if not outcome.success and outcome.status == BagelRouteWalker.STATUS_SPAWN_FAILED:
             # 出生点识别没有稳定结论：按失败局退出，计入连续失败。
             reason = f'{outcome.status}：{outcome.data}' if outcome.data else outcome.status
@@ -796,6 +799,7 @@ class BagelApp(ZApplication):
 
     @node_from(from_name='执行局内流程', status=BagelRouteWalker.STATUS_DONE)
     @node_from(from_name='执行局内流程', success=False, status=BagelOperation.STATUS_EXTRACTED)
+    @node_from(from_name='执行局内流程', success=False, status=BagelRouteWalker.STATUS_TIME_LOW)
     @node_from(from_name='识别出生点', success=False, status=BagelOperation.STATUS_EXTRACTED)
     @operation_node(name='正常局退出', screenshot_before_round=False)
     def exit_after_success(self) -> OperationRoundResult:
@@ -811,6 +815,8 @@ class BagelApp(ZApplication):
         previous = self._previous_round_result
         if previous is not None and previous.status == BagelOperation.STATUS_EXTRACTED:
             log.info('贝果本局已撤离结算，退出前不整理背包')
+        elif previous is not None and previous.status == BagelRouteWalker.STATUS_TIME_LOW:
+            log.info('贝果本局剩余时间不足，退出前不整理背包')
         elif not self._round_needs_organize:
             if self._round_pickup_presses == 0:
                 log.info('贝果本局没有点按 F 拾取，退出前不整理背包')

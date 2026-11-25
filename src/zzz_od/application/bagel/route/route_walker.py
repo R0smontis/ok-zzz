@@ -105,6 +105,7 @@ if TYPE_CHECKING:
     from onedragon.base.operation.operation_round_result import OperationRoundResult
     from zzz_od.context.zzz_context import ZContext
     from ..operation.combat import BagelCombatGuard
+    from ..vision.timer import ExtractionBudget
 
 ELEVATOR_OPTION_TAP_SECONDS: float = 1.0
 """电梯选项还没出现时，点一次屏幕中间推进对话的间隔（用户给定每秒一次）。"""
@@ -497,6 +498,7 @@ class BagelRouteWalker(BagelOperation):
     STATUS_DONE: str = '路线走完'
     STATUS_KEYCARD_MISSING: str = '刷卡处显示没有对应门禁卡'
     STATUS_FAIL_SURVEY: str = '失败前补读调查收益'
+    STATUS_TIME_LOW: str = '时间不足'
 
     def __init__(
         self, ctx: ZContext, blueprint_priority: bool = True,
@@ -505,6 +507,7 @@ class BagelRouteWalker(BagelOperation):
         organize_backpack: bool = False,
         map_layers: list[MapLocator] | None = None,
         *, skip_other_spawns: bool = False, combat: BagelCombatGuard | None = None,
+        budget: ExtractionBudget | None = None,
     ) -> None:
         """加载出生点清单并准备定位。
 
@@ -535,6 +538,9 @@ class BagelRouteWalker(BagelOperation):
         self.skip_other_spawns = skip_other_spawns
         self.combat = combat
         self._fighting = False
+        self.budget = budget
+        self.skip_containers = False
+        """本局是否已按时间预算把容器点全部当途径点跑过；开始后不再关掉。"""
         self.tuning: InputTuning = tuning_for(self.ctx)
         try:
             self.spawns: list[BagelSpawnPoint] = self.store.load_spawns()
@@ -977,6 +983,7 @@ class BagelRouteWalker(BagelOperation):
             route = route.copy()
             route.points[-1] = BagelRoutePoint(route.points[-1].x, route.points[-1].y, route.points[-1].layer, BEACON)
         self.routes = [route]
+        self.skip_containers = False
         self._enter_point(0, 0)
         log.info(
             '贝果出生点识别：%s，执行路线「%s」（%s），共 %s 点',
@@ -995,7 +1002,7 @@ class BagelRouteWalker(BagelOperation):
         point = self._current_point()
         if point is None:
             return self.round_success('路线走完')
-        if point.kind == BEACON:
+        if self._is_waypoint(point):
             return self.round_success('下一格是途径点')
         if point.kind == ELEVATOR:
             return self.round_success('下一格是电梯')
@@ -1852,6 +1859,36 @@ class BagelRouteWalker(BagelOperation):
         route = self.routes[self.route_index]
         return not any(item.kind in CONTAINER_KINDS for item in route.points[self.cursor + 1:])
 
+    def _is_waypoint(self, point: BagelRoutePoint) -> bool:
+        """本局按纯路点处理的点：途径点本身，以及开始跳过后所有容器点。"""
+        return point.kind == BEACON or (self.skip_containers and point.kind in CONTAINER_KINDS)
+
+    def _remaining_interactions(self) -> int:
+        """当前游标到路线末尾还有几个要停下来处理的点；途径点与撤离点不算。"""
+        point = self._current_point()
+        if point is None:
+            return 0
+        route = self.routes[self.route_index]
+        return sum(1 for item in route.points[self.cursor:]
+                   if item.kind not in (BEACON, EXTRACT))
+
+    def _check_budget(self) -> OperationRoundResult | None:
+        """按本局倒计时决定撤离或把容器点当途径点；没接入预算时什么都不做。"""
+        budget = self.budget
+        if budget is None:
+            return None
+        budget.observe(self.ctx, self.last_screenshot, self.last_screenshot_time)
+        decision = budget.decision(self.last_screenshot_time, self._remaining_interactions())
+        if decision == 'exit':
+            self._release_forward()
+            self.input_worker.submit_turn(None)
+            self.input_worker.release_all()
+            return self.round_fail(self.STATUS_TIME_LOW)
+        if decision == 'skip' and not self.skip_containers:
+            self.skip_containers = True
+            log.info('贝果剩余时间不足，后面的容器点全部当途径点跑过')
+        return None
+
     def _result_slots_empty(self) -> bool:
         """已定位的结果格是否全部为空；无坐标或非标准图时返回 False（不跳过）。"""
         screen = self.last_screenshot
@@ -2072,6 +2109,10 @@ class BagelRouteWalker(BagelOperation):
         encounter = self._check_encounter()
         if encounter is not None:
             return encounter
+        budget = self._check_budget()
+        if budget is not None:
+            return budget
+        point = self._current_point()
         timeout = self._check_timeout(point)
         if timeout is not None:
             return timeout
@@ -2136,7 +2177,7 @@ class BagelRouteWalker(BagelOperation):
             return self._retreat(position)
         if distance <= SPRINT_DISTANCE and self.sprinting:
             self._exit_sprint()
-        if point.kind == BEACON:
+        if self._is_waypoint(point):
             # 途径点是纯路点：3px 内算到点，10px 内慢步逼近。
             if distance <= ARRIVE_RADIUS:
                 self._release_forward()
@@ -3041,9 +3082,10 @@ class BagelRouteWalker(BagelOperation):
         super().handle_pause()
 
     def is_failure_scene(self, result: OperationResult) -> bool:
-        """出生点没有可执行路线是正常的退出重开，撤离结算也不是失败，都不存图不报错。"""
+        """出生点没有可执行路线是正常的退出重开，撤离结算与时间不足退出也不是失败，都不存图不报错。"""
         return (super().is_failure_scene(result)
-                and result.status not in (self.STATUS_ANCHOR_MISS, self.STATUS_EXTRACTED))
+                and result.status not in (self.STATUS_ANCHOR_MISS, self.STATUS_EXTRACTED,
+                                          self.STATUS_TIME_LOW))
 
     def execute(self) -> OperationResult:
         """初始化失败时框架不调用 ``after_operation_done``，这里兜底停掉输入线程。"""

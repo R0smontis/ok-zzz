@@ -25,7 +25,7 @@ from zzz_od.application.bagel.operation.organize_backpack import BagelOrganizeBa
 from zzz_od.application.bagel.operation.unlock_safe import BagelUnlockSafe
 from zzz_od.application.bagel.route import route_walker
 from zzz_od.application.bagel.route.input_worker import STEP_REST_SECONDS, BagelInputWorker
-from zzz_od.application.bagel.route.route_model import BEACON, KEYCARD_DOOR, BagelRoute, BagelRoutePoint
+from zzz_od.application.bagel.route.route_model import BEACON, EXTRACT, KEYCARD_DOOR, BagelRoute, BagelRoutePoint
 from zzz_od.application.bagel.route.route_walker import BagelRouteWalker
 from zzz_od.application.bagel.vision.prompt_list import PromptRow
 
@@ -621,3 +621,85 @@ def test_result_page_stops_the_walker_as_extraction_or_defeat(scene: Scene, monk
     show('p9-run-result')
     result = walker._move_toward()
     assert result.is_fail and result.status == BagelOperation.STATUS_DEFEATED
+
+
+def test_time_budget_skips_containers_as_waypoints_and_latches(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """预算返回 skip 后容器点按途径点走；预算读不到时仍然保持跳过。"""
+    walker = scene.walker
+    walker.routes = [BagelRoute('r', '测试', 's', points=[
+        BagelRoutePoint(0, 0, '测试层', 'box'),
+        BagelRoutePoint(10, 0, '测试层', 'box'),
+        BagelRoutePoint(20, 0, '测试层', EXTRACT),
+    ])]
+    walker.cursor = 0
+    walker.route_index = 0
+    walker.last_position = (0.0, 0.0)
+    budget = Mock()
+    budget.decision.return_value = 'skip'
+    walker.budget = budget
+    monkeypatch.setattr(walker, '_check_hud', Mock(return_value=None))
+    monkeypatch.setattr(walker, 'result_fail_status', lambda: None)
+    monkeypatch.setattr(walker, 'locate',
+                        lambda: (walker._current_point().x, walker._current_point().y))
+
+    scene.show(100, None)
+    result = walker._move_toward()
+    assert result.is_success and result.status == '已到点'
+    assert walker.cursor == 1
+    scene.worker.tap_interact.assert_not_called()
+    scene.worker.hold_interact.assert_not_called()
+
+    # 第二个容器：预算仍说 skip，这一轮定位丢失，游标不能推进
+    monkeypatch.setattr(walker, 'locate', lambda: None)
+    scene.show(100.2, None)
+    assert walker._move_toward().result == OperationRoundResultEnum.WAIT
+    assert walker.cursor == 1
+
+    # 预算读不到（None）也不再交互，照样当途径点走到
+    budget.decision.return_value = None
+    monkeypatch.setattr(walker, 'locate', lambda: (10.0, 0.0))
+    scene.show(100.3, None)
+    result = walker._move_toward()
+    assert result.is_success and result.status == '已到点'
+    assert walker.cursor == 2
+    assert [args.args for args in budget.decision.call_args_list] == [
+        (100, 2), (100.2, 1), (100.3, 1),
+    ]
+    budget.observe.assert_called_with(walker.ctx, walker.last_screenshot, 100.3)
+
+
+def test_time_budget_exit_stops_inputs_and_returns_time_low(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """预算判定 exit 时先松键清空输入，再返回时间不足；读不到预算时照常移动。"""
+    walker = scene.walker
+    walker.routes = [BagelRoute('r', '测试', 's', points=[
+        BagelRoutePoint(0, 0, '测试层', BEACON),
+    ])]
+    walker.cursor = 0
+    walker.route_index = 0
+    walker.last_position = (0.0, 0.0)
+    budget = Mock()
+    budget.decision.return_value = 'exit'
+    walker.budget = budget
+    monkeypatch.setattr(walker, '_check_hud', Mock(return_value=None))
+    monkeypatch.setattr(walker, 'locate', lambda: (0.0, 0.0))
+
+    scene.show(100, None)
+    result = walker._move_toward()
+    assert result.is_fail and result.status == walker.STATUS_TIME_LOW
+    assert walker.cursor == 0
+    scene.worker.stop_forward.assert_called()  # _release_forward() + _stop_sprint()
+    scene.worker.stop_backward.assert_called_once_with()
+    scene.worker.submit_turn.assert_called_with(None)
+    scene.worker.release_all.assert_called_once_with()
+    scene.worker.hold_forward.assert_not_called()
+    scene.worker.step_forward.assert_not_called()
+    scene.worker.tap_interact.assert_not_called()
+
+    budget.decision.return_value = None
+    scene.show(100.2, None)
+    result = walker._move_toward()
+    assert result.is_success and result.status == '已到点'

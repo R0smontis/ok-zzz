@@ -477,3 +477,37 @@ def test_pad_pause_exit_reads_the_exit_row_through_the_real_ocr(real_ocr):
     run_hud = cv2.cvtColor(cv2.imread(str(FIXTURES / 'p1-run-hud.png')), cv2.COLOR_BGR2RGB)
     assert exit_from_pause(op, run_hud).result == R.RETRY
     ctx.controller.btn_press.assert_called_once_with('xbox_y', press_time=.12)
+
+
+def test_time_low_routes_to_the_success_exit_without_organising_or_counting_a_failure(monkeypatch):
+    from onedragon.base.operation.operation_base import OperationResult
+    from onedragon.base.operation.operation_round_result import OperationRoundResult
+    from zzz_od.application.bagel import bagel_app
+    from zzz_od.application.bagel.operation.operation import BagelOperation
+    from zzz_od.application.bagel.route.route_walker import BagelRouteWalker
+    ctx = _operation('常规').ctx
+    app = bagel_app.BagelApp(ctx, SimpleNamespace(is_record=False, blueprint_priority=True), None)
+    app._after_round_wait = Mock()
+    app.consecutive_failures = 2
+    app.route_failures = {'custom:a': 1}
+    app._round_needs_organize = True  # a hurried exit would otherwise open the backpack first
+    app._round_pickup_presses = 4
+    app._previous_round_result = OperationRoundResult(R.FAIL, status=BagelRouteWalker.STATUS_TIME_LOW)
+    organised = Mock()
+    monkeypatch.setattr(bagel_app, 'BagelOrganizeBackpack', organised)
+    exit_game = Mock()
+    exit_game.return_value.execute.return_value = OperationResult(True, '已继续结算')
+    monkeypatch.setattr(bagel_app, 'BagelExit', exit_game)
+    monkeypatch.setattr(bagel_app, 'release_flow_inputs', Mock())
+    result = app.exit_after_success()
+    assert result.is_success
+    exit_game.assert_called_once_with(ctx)
+    exit_game.return_value.execute.assert_called_once()
+    organised.assert_not_called()
+    assert app.consecutive_failures == 2 and app.route_failures == {'custom:a': 1}
+    app._init_network()
+    app._current_node = app._node_map['执行局内流程']
+    assert app._get_next_node(
+        OperationRoundResult(R.FAIL, status=BagelRouteWalker.STATUS_TIME_LOW)).cn == '正常局退出'
+    assert app._get_next_node(
+        OperationRoundResult(R.FAIL, status=BagelOperation.STATUS_DEFEATED)).cn == '失败局退出'
