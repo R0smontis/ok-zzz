@@ -418,7 +418,7 @@ class LiveDebugService:
             item = self.frame(c.get('frame_id'))
             if time.time()-item['captured_at'] > 3 or item['hwnd'] != self.adapter.target()['hwnd']:
                 raise LiveError('画面过期，请等待新截图')
-            result = self.adapter.analyze(item['image'], c)
+            result = self.adapter.analyze(item['image'], c, item['source_size'])
             return {'frame': self.frame_metadata(item), **result}
         if op.startswith('task_'):
             if self.owned:

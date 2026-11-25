@@ -46,7 +46,7 @@ class SubstituteGame:
         self.inputs.append(dict(command))
         return not cancel.wait(command.get('duration', .01))
 
-    def analyze(self, image, command):
+    def analyze(self, image, command, source_size):
         return {'attack_hud_visible': False, 'enemy_detection_skipped': True, 'ocr': []}
 
     def task(self, name, action, app=None):

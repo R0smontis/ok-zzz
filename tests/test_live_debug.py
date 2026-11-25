@@ -616,3 +616,26 @@ def test_live_preview_rejects_frozen_capture_and_stops_inputs(monkeypatch):
     recovered = runtime.capture()
     assert recovered[0] is current[0]
     assert recorder.call_count == 2
+
+
+def test_analyze_uses_the_frames_source_size_for_hud_alignment(ctx, monkeypatch):
+    """The frame record's source size, not the 1920x1080 preview shape, drives HUD alignment."""
+    from pathlib import Path
+
+    import cv2
+    from ok import og
+    from onedragon.base.screen import screen_utils
+    from src.live import runtime as live_runtime
+
+    frame = cv2.imread(str(Path(__file__).parent/'fixtures/bagel/p1-run-hud.png'))
+    assert frame.shape == (1080, 1920, 3)
+    context = SimpleNamespace(auto_battle_context=ctx.auto_battle_context,
+                              screen_loader=ctx.screen_loader, ocr=None, controller=None)
+    monkeypatch.setattr(screen_utils, 'is_target_screen', lambda *args, **kwargs: False)
+    monkeypatch.setattr(og, 'executor', SimpleNamespace(can_capture=lambda: False))
+    monkeypatch.setattr(og, 'device_manager', SimpleNamespace(interaction=SimpleNamespace()))
+    runtime = live_runtime.GameRuntime(SimpleNamespace(context=context),
+                                       SimpleNamespace(call=lambda callback: callback()))
+    command = {'op': 'analyze', 'ocr': False}
+    assert runtime.analyze(frame, command, (3024, 1898))['attack_hud_visible'] is True
+    assert runtime.analyze(frame, command, (1920, 1080))['attack_hud_visible'] is False
