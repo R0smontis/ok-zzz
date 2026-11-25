@@ -1,8 +1,6 @@
-# 贝果计划移植：交接说明（2026-11-25）
+# 贝果计划移植：交接说明（2026-11-25 晚）
 
-目标：把 `Cora093/zzz-bagel-plugin@e49672b`（GPL-3.0）移植为 ok-zzz 一等应用「贝果计划」，在**后台手柄模式**下依次交付三种模式：`run`（零携带跑刀→安全箱→暂停退出→入仓）、`extract`（预设组合→撤离）、`combat`（遭遇战→撤离），外加前台手动打点的 `record`。前台键鼠行为保持上游不变。原始方案见本节末「方案摘要」。
-
-实机证据与按键结论统一记在 `docs/major-feature-parity.md` 的「贝果后台手柄实测」「贝果路线录制」两节；本文只写状态、约束和下一步。
+目标：把 `Cora093/zzz-bagel-plugin@e49672b`（GPL-3.0）移植为 ok-zzz 一等应用「贝果计划」，在**后台手柄模式**下依次交付三种模式：`run`（零携带跑刀→安全箱→暂停退出→入仓）、`extract`（预设组合→撤离）、`combat`（遭遇战→撤离），外加前台手动打点的 `record`。今晚的状态：`run` 的**常规零携带已经能自己跑完一整圈**——入场 → 出生点识别 → 暂停退出 → 结算 → 仓库 → 主页面，后台手柄、原生 1920×1080，19:25:58–19:45:19 连跑 16 次，没有一次卡住；但**出生点识别之后的局内流程一次都没观测到**，因为 16 次全出生在改建工程区，该出生点在这批设置下没有开启路线，每次都走「退出重开」。`extract`、`combat` 没有实现，`record` 只做了离线验证。三处挡住今晚的三处代码缺陷已修（`890d5ab` `3b46dc0` `15407e0`）。实机证据与按键结论统一记在 `docs/major-feature-parity.md` 的「贝果后台手柄实测」「贝果路线录制」两节；本文只写状态、约束、现场、操作要点、资料索引和下一步。
 
 ## 进度
 
@@ -11,8 +9,8 @@
 | S0 三段拖拽时序 | 完成 | `bef20e8`；`DragTiming` 传到前台 `drag_mouse` 与 `WindowMessageInput.drag` |
 | S1–S2 移植与注册 | 完成 | `19e2379`；代码在 `src/zzz_od/application/bagel/`，资源在 `assets/{template,game_data}/bagel/`、`assets/game_data/map_locator/`，画面合并进 `_od_merged.yml`，`App_Bagel` 已生成 |
 | S3 后台手柄适配 | 完成（离线） | 返回/暂停键、选行、输入线程串行化、`_pad` 模板选择、快捷手册手柄导航 |
-| S4 实机采样 | 部分 | 见下表 |
-| S5 `run` 实机验收 V3 | 阻塞 | 账号雅努斯困难/高危未解锁（主线「首要委托」）；不能用常规冒充 |
+| S4 实机采样 | 部分（今晚推进最大） | **2026-11-25 19:14–19:45 在原生 1920×1080 客户区、后台手柄模式下，自动化路径把 `run` 的整圈跑通 17 次**（1 次启动恢复 + 16 次入场，19:14:18.8–19:45:19.6，`logs/ok-script.log`）：入场 → 出生点识别 → 暂停退出（Start / Y / A）→ 结算（A）→ 仓库 → 主页面。修复提交 `890d5ab`（退出确认页脚 16:9）、`3b46dc0`（启动恢复后的仓库不能交给通用返回）、`15407e0`（离开仓库后的黑屏不要吃满节点重试）。P4–P7（容器、搜查面板、安全箱、整理背包）仍未采到 |
+| S5 `run` 实机验收 V3 | 阻塞 | 账号困难/高危未解锁（主线「首要委托」）。常规零携带循环已 16 连跑，但**出生点全部是改建工程区、没有开启路线**，所以局内搜刮、入仓、出售都没有观测；不能用常规冒充 V3 高危 |
 | S6 `extract` | 未开始实现 | 结算页已能区分 `VICTORY`/`DEFEAT` 并路由成 `已撤离`（`50ef240`；`VICTORY` 只有第三方录像的 OCR 行，本账号没见过）；局内计时按点亮段读，16:9 与 16:10 都有回放（`e3d8eef`）；`ExtractionBudget` 已接进 `BagelRouteWalker(budget=…)`、`时间不足` 走正常局退出（`8f2e6b0`），但没有调用方构造它；没有 `extract` 模式、预设选择或撤离交互 |
 | S7 `combat` | 骨架 | `operation/combat.py::BagelCombatGuard` 已写并接进 `BagelRouteWalker(combat=…)`，有 `tests/test_bagel_combat.py`；没有任何模式启用它。清场仍是「攻击 HUD 可见且 3 秒无敌人证据」；按宿主 10 秒租约重放也分不出优劣（见下），规则未改 |
 | S8 `record` | 离线完成 | 热键 1–6、8（撤离点）、退格、F8 保存；三点离线录制与 Qt 下拉已测；未实机录制 |
@@ -27,69 +25,299 @@
 | HUD 视为恒可读，`>= 3 s` | 11 · 8 · 0 ／ 10 · 5 · 1 | 10 · 9 · 0 ／ 8 · 7 · 1 |
 | 同上，`> 3 s`（复现原报告的 A 行） | 10 · 9 · 0 ／ 7 · 8 · 1 | 10 · 9 · 0 ／ 8 · 7 · 1 |
 
-三行都看不出宿主规则更好：差 ≤2 场，且随 1 秒边界变号；0.3 秒的缺席确认在 1 fps 下退化成 1 帧。规则未改；要定论需要真实帧率的控制器 HUD 战斗帧。
+三行都看不出宿主规则更好：差 ≤2 场，且随 1 秒边界变号；0.3 秒的缺席确认在 1 fps 下退化成 1 帧。规则未改；要定论需要真实帧率的控制器 HUD 战斗帧。完整评估见 `docs/bagel-evidence/battle-presence-eval.md`。
 
 ### S4 探针
 
 | 探针 | 结果 |
 |---|---|
 | P1 定位 | 实机 `3024×1898` 客户区 200 帧：原裁剪 0/200，按 HUD 比例还原后 200/200（仅改建工程区出生点附近）。`vision/map_locator.py::crop_minimap` |
-| P2 局内标识 | `in_run_hud()` / `field_visible`：局内计时（按点亮段读，16:9 与 16:10 都有回放）+ 队长血量 + `RB`，保持不变。宿主普攻模板其实能命中手柄画面：16:9 客户区 0.985，16:10 未还原 0.52、按真实客户区还原后 0.977；早前记的 `false` 是调试接口按 1920×1080 预览尺寸对齐所致（`48cf77b`） |
+| P2 局内标识 | `in_run_hud()` / `field_visible`：局内计时（按点亮段读，16:9 与 16:10 都有回放）+ 队长血量 + `RB`，保持不变。宿主普攻模板能命中手柄画面：16:9 客户区 0.985，16:10 还原后 0.977（`48cf77b`） |
 | P3 提示行 | 只采到「助战物资」一种提示，`interact_key_f_pad` 已建；容器、房卡、搜查面板未采 |
-| P4–P7 | 未做：需要在局内走到容器，且用户未批准改难度配置跑自动 run |
-| P8 退出 | 回放测试 + 16:10 手动调试帧：Start → Y → 仅保留安全箱 A → 结算 `继续` A → 仓库 Start。自动化路径从未走到暂停菜单、也从未按过 Y（日志里没有任何 `输入:手柄 Y`，见 parity）；`Y` 键帽在线上裁剪 OCR 里读不出（0/52），退出步改判同行 `退出` 文字（`c7b0cdf`）；结算页门是标题 + `继续`。16:9 没有暂停菜单/退出确认帧 |
-| P9 菜单 | 首页、选图、难度、备战入场、入场提示、结算页、空仓库返回都有实机帧和回放测试（`tests/test_bagel_entry_navigation.py`；16:10 全套，16:9 只有备战、局内 HUD、`DEFEAT`、空仓库四张，`tests/fixtures/bagel/*-169.*`）；有物入仓、出售未验证 |
+| P4–P7 | **未做**：需要在局内走到容器；今晚 16 次入场全部出生在改建工程区（无开启路线），一次都没进到路线 |
+| P8 退出 | **实测自动走通 17 次**（1 次启动恢复 + 16 次入场，19:14:18–19:45:19，后台手柄 1920×1080）：`输入:手柄 START` → 19:14:20.772「已到暂停菜单」→ `输入:手柄 Y` → 19:14:21.816「已到退出确认」→ `输入:手柄 A` → 19:14:22.781「已到贝果结算」→ `输入:手柄 A` → 19:14:23.936「已继续结算」→ 19:14:25.345「已到结算仓库」→ `输入:手柄 START` → 19:15:19/19:45:19「已返回贝果入口」。门依次是 `pause_visible`（战况/设置 + 脱离卡死/退出）、`exit_prompt_visible`（确认退出战斗 / 仅保留安全箱内物资）、`result_title`、`warehouse_visible`（长按入库 + 返回研究站）。`Y` 键帽在线上裁剪 OCR 里读不出（0/52），退出步改判同行 `退出` 文字（`c7b0cdf`）；**16:9 的 `A 选择` 页脚比 16:10 低约 55 px**，16:10 采样的窄 rect 会裁掉，导致 19:03 那局三次重试后停止（`890d5ab`，夹具 `p8-run-exit-confirm-169`）。结算页门是标题 + `继续` |
+| P9 菜单 | 首页、选图、难度、备战入场、入场提示、结算页、空仓库返回都有实机帧和回放测试（`tests/test_bagel_entry_navigation.py`）。今晚新增：**启动恢复退到仓库后按 Start 返回主页面**（19:14:25 到仓库，19:20:58 由 `打开贝果主页面` 自己按 Start，`3b46dc0`）与**离开仓库的黑屏等待**（`15407e0`）；1920×1080 的退出确认帧 `p8-run-exit-confirm-169`、1920×1080 的 `DEFEAT` 帧 `D:/Temp/bagel_live/run2/904-result.png`。有物入仓、出售仍未验证 |
 | P10 转向 | 右摇杆 30/50/100/200 ms 平均 3.1°/5.6°/12.4°/25.7° → 后台死区 4.7° / 7.9°（`route/tuning.py`） |
 | P11 碎步 | 左摇杆 50/100/200/500 ms 平均 0.7/1.6/2.1/6.8 px → 后台碎步 0.05 s，半径不变 |
 | P12 | 预设面板 = 焦点离开代理人槽后**长按 X 1 s**；卸装 = 焦点在已装备槽**短按 X**（Y 是出售，禁止）；撤离/VICTORY 只有他人录像证据；局内背包键、敌人 HUD 未采 |
 
-画面覆盖与菜单几何（哪些画面有 16:9 实机帧、哪些 rect 是折算值）见 `docs/major-feature-parity.md` 的「贝果后台手柄实测」。
+画面覆盖与菜单几何（哪些画面有 16:9 实机帧、哪些 rect 仍是折算值）见 `docs/major-feature-parity.md` 的「贝果后台手柄实测」。
 
 ## 用户的约束（必须遵守）
 
 - 中文回复；工作在 `D:`，临时文件放 `D:/Temp` 并清理。Git 用 `git -c safe.directory='*'`；提交用 eval 的 `commit` 草稿只提交自己的改动。
-- 用户自己启动并登录游戏。每次启动游戏、或跑会**消耗武备耐久**的局（`extract`/`combat`）前重新取得同意。
-- 不推进主线、不自动修复/重造武备、不改用抢前台的物理鼠标。
-- 不得为了测试悄悄改贝果默认难度（`config/01/one_dragon/bagel.yml` 现为 `高危`）或打开自动出售。用户 2026-11-24 的答复：不确定常规与高危内容是否一致，**常规自动采样暂缓**；允许把战术道具卸回仓库（已做）；预设应用与撤离采样「不便就暂缓」（已暂缓）；路线录制以后再做。
-- 「已送达」≠「已生效」：每步用新帧核验状态/焦点再发下一步；未知弹窗保留现场，不点确认。
+- **2026-11-25 晚的新授权（原文）**：「只要不消耗菲林，我允许你进行任何操作（不包含会被反作弊系统反制的操作），你可通过 computer use 或 okzzz 调试接口继续推进」。
+  - **放宽了什么**：不再需要每次开跑前单独征得同意——常规局、以及**消耗武备耐久的 `extract`/`combat` 局**都可以直接起（`extract`/`combat` 仍要看下面「需要用户决定」第 3 条的确认）。
+  - **没有放宽**：任何消耗菲林（原石）的操作都禁止——商店购买、兑换、充值、抽卡、用菲林补体力、月卡，一律不做；看到菲林/购买/充值/兑换/补充/确认消耗的弹窗，不点确认，按 B 退出并留图报告。
+  - **没有放宽**（沿旧约束，除非用户另行说明）：不做反作弊会反制的事（不改游戏文件、不读写游戏内存、不注入、不加速/改时间、不做封包、不挂调试器）；不悄悄出售仓库里的存货（`auto_clean_warehouse` 保持关闭）；不自动修复/重造武备；不推进主线。
+  - **难度**：默认难度仍是 `高危`（`config/01/one_dragon/bagel.yml` / `configs/App_Bagel.json`）。临时改成 `常规` 必须在结束时还原（今晚已还原）。
+  - **是否覆盖「改默认难度」**：授权原文没有提设置项，见「需要用户决定」第 4 条；在得到答复前，除临时改回常规并在收尾时还原之外，不要改默认难度。
+- 用户自己启动并登录游戏；程序不要替用户登录、不要找账号口令或验证码。每次启动游戏前重新读一遍现场，不信旧 hwnd。
+- 「已送达」≠「已生效」：每步用新帧核验状态/焦点再发下一步；未知弹窗保留现场，不点确认。手动输入一律 `acquire` → 绑帧 → `action` → 新帧确认 → `release`（脚本里放 `trap`）。
 - 不要把常规局成功当成 V3 高危验收。
+- 不要同时起两个调试实例；`ZenlessZoneZero.exe` 不要动（只关 ok-zzz 自己的窗口）。
 
 ## 当前现场
 
-- 2026-11-25 18:16 复核：`tools/live_debug.py status` 返回「没有运行中的实时调试接口」（`bagel-live-entry` 实例已退出），`ZenlessZoneZero.exe` 未运行。任何实机步骤前先由用户启动并登录游戏、重开调试实例，再 `status` 读最新 hwnd/PID，别信旧值；不要同时起两个实例。
-- 日志最后一条是 2026-11-25 13:38:07 的窗口消失（`connected:0`、`exists:0`）；之后没有运行记录，游戏与调试实例的状态只能按上一条重新读。
-- 16:9 客户区（2560×1440）在 11-25 采到四张实机帧：`entry-prepare-169`（11:34:37）、`p1-run-hud-169`（11:59:57）、`p9-run-result-169`（12:26:29）、`p9-run-warehouse-169`（12:34:19）。`entry-prepare-169` 里武备/装备/道具槽全空，与 16:10 的 `p12-tactical-unloaded`（焦点槽按 X 后页脚「已放入仓储枢纽」）一致：那次卸回之后没有重新装备。
-- 全量离线套件在 `8f2e6b0` 上 `2244 passed, 2 skipped`（195 s）；`tools/gen_app_tasks.py --check` 与生成器一致。
-- 命令（仓库根，Git Bash）：
+- **游戏**：`ZenlessZoneZero.exe` PID 23740（`绝区零`）仍在运行，是用户今晚之前自己启动的。最后一次看到的画面是**贝果主页面**（「迷宫诡域：古怪试炼」，右下 `前往空洞`、`B 返回`），帧 `D:/Temp/bagel_live/run2/907-final-hub.png`（2026-11-25 20:02 前后）。不在局内，没有挂着的弹窗；控制已释放（`lease_seconds: 0`），任务已停（`人工结束`，最后一次统计「入场=16」）。
+- **调试实例**：已按「关 ok-zzz 主窗口」的方式关闭（`CloseMainWindow()` 返回 True），`tools/live_debug.py status` 现在报「没有运行中的实时调试接口」，`debug/live/session.json` 已删除；`Get-CimInstance` 检查后没有 `main.py` 进程残留（只剩本机工具用的 python）。
+- **配置**：早已还原并与 `D:/Temp/bagel_live/backup2/` 逐字节一致（md5 相同）——
+  - `configs/App_Bagel.json`（**实际生效的那份**，`difficulty: 高危`、`auto_clean_warehouse: true`、`max_consecutive_failures: 5`）
+  - `config/01/one_dragon/bagel.yml`（同三项；程序每次起任务会从上面那份覆盖写，所以两份要一起看）
+  - `plugin_data/bagel/route_settings.yml`（`janus_video_store → 录像店-默认`、`janus_worksite_station → 白鸽工地站-默认`、`janus_south_station → 六昏街南站-默认`，其余 null）
+  - `configs/devices.json` 没有还原：程序自己把 `preferred`/`selected_hwnd` 从 `pc_134524` 改成 `pc_1183260`（当前在跑的那个窗口），还原会指回一个已经不存在的 hwnd。
+- **证据**：`D:/Temp/bagel_live/run2/`（1801 个文件、415 MB，含 `r4-*` 逐帧 jpg 与 `*_timeline.txt`）、`D:/Temp/bagel_live/run1/`（104 个文件、26 MB）、`backup/`、`backup2/`、`plugin_data/bagel/screenshots/`（今晚的失败现场与 16:9 备战图）。全部是仓库外路径，见下一节表格。
+- **代码**：功能代码停在 `15407e0`，其上只有一次文档提交（本文档），`git log --oneline -1` 与空白的 `git status --porcelain` 就是干净状态。
+- **全量套件**（2026-11-25 20:09，Python 3.12 / `.venv`）：`2247 passed, 2 skipped, 1 warning in 219.78s (0:03:39)`；`tools/gen_app_tasks.py --check` 输出「生成文件与生成器一致」。
+- 今晚没有花任何菲林、没有买卖、没有修造装备、没有推主线、没有改画质或分辨率。
+
+## 操作要点（今天踩过的坑）
+
+1. **实时配置的源头是 `configs/App_Bagel.json`**，不是 `config/01/one_dragon/bagel.yml`。程序在每次 `task_start` 时把 JSON 里的值写进 yml（日志「🥯 贝果计划：配置已应用」，19:48 那次 yml 被改写并多出 `route_override: ''`）。**只改 yml 不起作用**；要改就两份都改，收尾再一起还原。
+2. **路线开关在 `plugin_data/bagel/route_settings.yml`**，键是出生点 id：`janus_video_store`（录像店）、`janus_worksite_station`（白鸽工地站）、`janus_south_station`（六昏街南站）、`janus_construction`（改建工程区）、`janus_worksite_depths`（工地深处），门口那条地图另有一组 `windworn_*`、`bahamut_*`、`bunless_*`。值形如 `{source: default, route_id: 录像店-非高危}`，`null` 表示关闭。改之前先 `cp` 到 `D:/Temp/bagel_live/backup*/`。原生默认是三个「-默认」路线，见上一节。
+3. **`ANCHOR_MISS` 的重开没有次数上限**（`usage.py` 里也写着「重选次数不限；如需结束请手动停止」）。出生点没有开启路线时，任务会在「入场 → 识别出生点 → 退出 → 仓库 → 主页面 → 再入场」里无限循环，每圈约 65–71 秒。**必须自己数入场次数，到 N 次就 `task_stop`**；今晚就是因为没数，16 次入场把预算跑干了。
+4. **改代码后要换实例**：现在没有热重载。关 ok-zzz 主窗口（`(Get-Process -Id <pid>).CloseMainWindow()`，返回 True 后 `session.json` 会消失）→ 确认 `status` 报「没有运行中的实时调试接口」→ 重新 `main.py --live-debug`。绝不要杀 `ZenlessZoneZero.exe`。
+5. **静态画面会被判「画面冻结」**：任何页面 15 秒完全不变，截图通道会拒绝发布，任务报「无法取得可用的游戏画面」并停止（18:54 在选图页遇到）。开任务前把游戏放到会动的画面上（大世界），或者开机即点，别让它在备战/选图页干等。
+6. **`analyze` 的整帧 OCR 与线上「先裁 rect 再 OCR」不是一条路径**：键帽（`Y`、`A`）在裁剪路径里经常读不出，整帧能读到。判门要么走真实 OCR 后端写测试，要么改判同行文字。
+7. **调试接口的坑**：`@文件` 必须写 `D:/Temp/...`（写 `/d/Temp/...` 会被拼成 `D:\d\Temp`）；`cmd //c` 在这个 shell 里会把 `/c` 吃掉，查进程用 PowerShell `Get-CimInstance Win32_Process`；`op: "key"` 走的是窗口消息，游戏一旦显示手柄键帽就忽略它——**按手柄键用 `op:"action"`**（`pad_y`、`pad_a`、`confirm`、`menu`、`back`、`dpad_*`、`tab_prev/tab_next`）。接管（`acquire`）空闲 60 秒自动释放，隔一会儿不发指令会收到「请先接管控制」。
+
+常用命令（Git Bash，仓库根；`export PYTHONIOENCODING=utf-8 TMP=D:/Temp TEMP=D:/Temp` 先做一次）：
 
 ```bash
-export PYTHONIOENCODING=utf-8 TMP=D:/Temp TEMP=D:/Temp
+# 启动（会开一个 ok-zzz 窗口；stdout 留档）
+nohup .venv/Scripts/python.exe main.py --live-debug > D:/Temp/bagel_live/app-stdout.log 2>&1 &
 .venv/Scripts/python.exe tools/live_debug.py status
-.venv/Scripts/python.exe tools/live_debug.py command '{"op":"analyze"}'
-.venv/Scripts/python.exe tools/live_debug.py command '{"op":"acquire","mode":"gamepad"}'
+# 起任务（不带演练）：        {"op":"task_start","task":"App_Bagel"}
+# 起任务（演练停在节点前）：  {"op":"task_start","task":"App_Bagel","stop_before":["确认入场并等待加载"]}
+.venv/Scripts/python.exe tools/live_debug.py command "@D:/Temp/bagel_live/c7.json"
+.venv/Scripts/python.exe tools/live_debug.py command "@D:/Temp/bagel_live/c4.json"
+# 停任务 / 释放控制 / 抓帧
+.venv/Scripts/python.exe tools/live_debug.py command "@D:/Temp/bagel_live/c8.json"   # {"op":"task_stop","task":"App_Bagel"}
 .venv/Scripts/python.exe tools/live_debug.py release
+.venv/Scripts/python.exe tools/live_debug.py frame "D:/Temp/bagel_live/run2/x.png"
+# 干净关闭实例（先拿到 main.py --live-debug 的 PID）
+powershell -NoProfile -Command "(Get-Process -Id <pid>).CloseMainWindow()"
 ```
 
-  输入命令必须带新帧的 `frame_id` 与 `hwnd`（3 秒内）；接管空闲 60 秒自动释放。当前模型看不了图，证据靠 OCR `rect`、OpenCV 焦点色（`common.focus_mask`）和日志。
+## 后续工作用到的文件与资料
+
+### 计划与状态
+
+| 路径 | 是什么 / 什么时候用 |
+|---|---|
+| `docs/bagel-handoff.md` | 本文。接手先读这一份 |
+| `docs/major-feature-parity.md` | 「贝果后台手柄实测」「贝果路线录制」两节 + 功能表里的贝果行；实机按键与画面覆盖以它为准 |
+| `docs/live-debug.md` | 实时调试接口的完整说明（`status`/`frame`/`command`/`stop_before`/泄漏与冻结保护），开实例前必读 |
+| `docs/technical-notes.md` | 全库技术札记；**目前没有贝果或快捷手册相关内容**（`grep -c '贝果\|Bagel'` = 0），不用去翻 |
+| `THIRD_PARTY_NOTICES.md` | 第 29–34 行是 zzz-bagel-plugin（GPL-3.0，`e49672b`）的移植声明与文件范围；新增贝果文件时照抄这一条 |
+| `docs/bagel-automation-plan.md` | 已经过用户批准的执行方案（S0–S8 全部要求与验收口径）。**原件在仓库外** `D:/Temp/BAGEL_AUTOMATION_PLAN.md`（16 KB，可能被清理），这份是 2026-11-25 复制进仓库的副本 |
+| `docs/bagel-evidence/hud-attack-template.md` | 正常攻击 HUD 模板在实机贝果帧上的命中率测量（16:9 0.985、16:10 还原后 0.977）→ `48cf77b`。改 `in_run_hud`/战斗门时看 |
+| `docs/bagel-evidence/walker-audit.md` | `BagelRouteWalker` 15 个节点、每帧截图时序、游标与跳过机制、STATUS 出口与 app 映射的只读审计。动 walker 前必读 |
+| `docs/bagel-evidence/video-ui-catalog.md` | 两段键鼠录像（430/436）的结算页、备战、仓库、搜查面板 UI/OCR 目录；`VICTORY` 版式的唯一来源 |
+| `docs/bagel-evidence/video-pad-controls.md` | 三段公开手柄录像的键帽（glyph）与点按/长按证据；局内背包键、容器交互提示要在这里找线索 |
+| `docs/bagel-evidence/battle-presence-eval.md` | `combat` 交权给宿主战斗引擎的离线评估（线程归属、清场判据、1 fps 回放结果） |
+
+### 代码地图
+
+| 路径 | 是什么 / 什么时候用 |
+|---|---|
+| `src/zzz_od/application/bagel/bagel_app.py`（1038 行） | 应用节点图：`check_ready` → `enter` → `check_spawn` → `run_flow` → `exit_after_success`/`exit_unsupported` → `settle`/`settle_after_defeat` → `return_after_success` → `decide_success_rounds`。改流程先看它 |
+| `.../bagel_config.py`（476） | `BagelConfig`：mode/map/difficulty/rounds/clean 的读写与 `validate()` |
+| `.../defs.py`（113） | `pad_driven()`、模式/难度/地图常量、清理方案默认值、`INTERACT_TAP_SECONDS` |
+| `.../operation/enter.py`（653） | 入场：启动恢复、仓库、快捷手册、选图、难度、备战、零携带核对、入场确认 |
+| `.../operation/exit.py`（191） | 局内退出到仓库：暂停菜单 → Y → 确认 → 结算 → 仓库 |
+| `.../operation/settle.py`（172） | 结算仓库：入仓判断、成功/空箱计数 |
+| `.../operation/clear_loadout.py`（307） | 备战卸装（短按 X，绝不按 Y） |
+| `.../operation/combat.py`（93） | `BagelCombatGuard`：把输入交给宿主自动战斗并判清场 |
+| `.../operation/operation.py`（376） | 贝果操作基类：`press_back`/`press_pause_menu`/`in_run_hud`/`release_flow_inputs` |
+| `.../operation/organize_backpack.py`（509） | 局内整理背包（**后台仍明确报「按键未核验」**） |
+| `.../operation/container.py`（165） | 容器交互（打开/拾取） |
+| `.../operation/open_compendium.py`（226） | 从快捷手册进贝果入口 |
+| `.../route/route_walker.py`（3102） | 局内路线执行器：15 个节点、定位、转向、卡死、战斗、整理 |
+| `.../route/input_worker.py`（1165） | 手柄输入线程（串行化、脉冲、松键） |
+| `.../route/route_model.py`（656） | `BagelRoute`/点位/`check_run_points`/`check_route_start` |
+| `.../route/route_store.py`（915） | 路线目录、开启选择读写、损坏文件处理 |
+| `.../route/route_recorder.py`（546） | 前台录制（热键 1–6/8、退格、F8） |
+| `.../route/route_stats.py`（304） | 路线统计与收益 |
+| `.../route/tuning.py`（39） | 后台死区/碎步/到点半径（实测值都在这里） |
+| `.../vision/timer.py` | 局内倒计时读数（点亮段）与 `ExtractionBudget` |
+| `.../vision/map_locator.py` | 小地图裁剪与分层底图定位 |
+| `.../vision/prompt_list.py` | 交互提示行识别 |
+| `.../vision/template.py` | 模板 id 与 `has_template` |
+| `.../vision/screen.py` | 贝果画面判定小工具 |
+| `src/navigation/bagel.py`（314） | **后台手柄的菜单导航层**：所有 rect（`_ENTRY_*`、`_PAUSE_*`、`_RESULT_*`、`_WAREHOUSE_*`、`_PREPARE_*`、`_PRESET_TITLE`）与 `_menu()` 折算都在这里。16:9 问题全在这一层 |
+| `src/navigation/common.py` | `ocr_rows`/`norm_text`/`focus_mask`/`bump`/`lit`（判门公用件） |
+| `src/navigation/menus.py`、`map.py` | 其他应用的菜单/地图导航，贝果复用的部分 |
+| `src/controls/gamepad.py` | `press(ctx, button, duration)`：所有后台手柄按键的唯一入口 |
+| `src/controls/window_input.py` | `WindowMessageInput`：后台点击/拖拽/按键 |
+| `src/live/runtime.py` | 调试接口的运行时桥：`acquire/release/analyze/action/task_*`、坐标映射、手柄切换 |
+| `src/live/service.py` | HTTP 端口、鉴权、指令队列、`pad_combo` |
+| `src/live/check.py` | 会话自检 |
+| `tools/live_debug.py` | 本机客户端（`status/enable/release/events/frame/command/bundle/watch`） |
+| `tools/gen_app_tasks.py` | 生成 `src/tasks/app_tasks.py`；改应用注册后跑 `--check` |
+| `tools/sync_option_i18n.py` | 选项文案 i18n 同步 |
+| `src/tasks/app_tasks.py` | 自动生成的 `App_Bagel` 入口（不要手改） |
+| `src/tasks/app_option_ui.py` | 应用设置页（贝果的面板、路线编辑器、录制选项都挂这里） |
+| `src/tasks/task_presentation.py` | 任务名/图标/展示信息 |
+| `src/config.py` | 运行目录、`config_folder`、迁移钩子（`main.py` 先读它） |
+
+### 资源
+
+| 路径 | 是什么 |
+|---|---|
+| `assets/template/bagel/`（17 个子目录） | 键帽与图标模板：`interact_key_f`（键鼠 F）、`interact_key_f_pad`（手柄 A）、`card_key_icon`、`searched_icon`、`safe_slot_locked`、10 个门禁卡图标目录 |
+| `assets/game_data/bagel/routes/`（16 个 `*.sample.route.json`） | 默认路线。按出生点：`录像店-默认`(7 点, box+电子保险箱)、`录像店-非高危`(6 点)、`白鸽工地站-默认`(13 点)、`白鸽工地站-非高危`(4 点, 3 路点+1 箱)、`改建工程区-默认`(13 点)、`六昏街南站-默认`(10 点)、`工地深处-默认`(14 点，含 door+机械保险箱)；按房间段/入口段（开房卡用）：`仓储中心二层板房-房间段-默认`、`汽车旅馆二层-房间段-默认`、`芝邦邦餐厅-房间段-默认`、`野人镇_{东,西}-{仓储中心二层板房,芝邦邦餐厅}-入口段-默认`（4 条）、`风蚀公路_{低,高}-汽车旅馆二层-入口段-默认`（2 条） |
+| `assets/game_data/bagel/spawn_points.yml` | 11 个出生点（坐标/层/半径/首次默认路线） |
+| `assets/game_data/bagel/keycard_rooms.yml` | 开房卡的房间清单 |
+| `assets/game_data/bagel/item_badges/` | 物品角标 |
+| `assets/game_data/map_locator/layers/{janus,suburb}/` + `layers.json` | 分层小地图底图（雅努斯、城郊），定位与录制共用 |
+| `assets/game_data/screen_info/bagel_*.yml`（10 个） | 贝果画面定义：`bagel_{hub,map,prepare,enter_confirm,exit_confirm,warehouse,result,hud,mimic_notice,shop}.yml`；改区域前先看它和 `_od_merged.yml` 的合并结果 |
+
+### 测试与夹具
+
+| 路径 | 覆盖什么 |
+|---|---|
+| `tests/test_bagel_entry_navigation.py`（564） | 入场/选图/难度/备战/零携带/暂停退出/结算/仓库的键串与回放；**新增三条**：16:9 退出确认页脚（真实 OCR）、启动恢复后从仓库回主页面、黑屏时等待而不是吃重试 |
+| `tests/test_bagel_route_interaction.py`（705） | 局内交互：提示、容器、保险箱、拾取 |
+| `tests/test_bagel_route_recording.py`（196） | 录制、保存、v2/v3 路线校验 |
+| `tests/test_bagel_background_input.py`（253） | 后台手柄输入线程与串行化 |
+| `tests/test_bagel_input_worker.py`（215） | `input_worker` 的脉冲/空闲/松键 |
+| `tests/test_bagel_combat.py`（112） | `BagelCombatGuard` 判据与交权 |
+| `tests/test_bagel_prompt_list.py`（128） | 交互提示行解析 |
+| `tests/test_bagel_memory_release.py`（160） | 局间垃圾回收与内存 |
+| `tests/test_bagel_round_perf.py`（43） | 单局耗时统计 |
+| `tests/test_bagel_unlock_safe.py`（94） | 电子保险箱解锁 |
+| `tests/test_bagel_buy_keycard.py`（38） | 开房卡自动买卡的门 |
+| `tests/test_live_debug.py`（641） | 调试接口：端口、鉴权、指令、帧、`stop_before` |
+| `tests/test_quick_nav.py`（208） | 快捷手册导航（贝果入口复用它） |
+| `tests/test_background_navigation.py`（228） | 后台窗口消息导航 |
+| `tests/test_drag_timing.py`（90） | 三段拖拽时序 |
+| `tests/bagel_prompt_frames.py`（25） | 提示帧样例的辅助脚本 |
+| `tests/fixtures/bagel/`（58 个文件：25 png + 26 json + 7 webp） | 见下表 |
+
+夹具表（`tests/fixtures/bagel/`；json 是同一帧的整帧 OCR 行，webp 只有图）：
+
+| 夹具 | 客户区 | 画面 | 采集方式 |
+|---|---|---|---|
+| `entry-hub` | 16:10 `3024×1898` | 贝果主页面（迷宫诡域） | 实机调试接口 analyze |
+| `entry-map-{locked,normal,outskirts}` | 16:10 | 选图页（锁定 / 常规可进 / 城郊） | 实机调试接口 analyze |
+| `entry-prepare`、`p9-entry-start`、`p9-entry-after-weapon` | 16:10 | 备战页 / 按 Start 后 / 入场弹窗 | 实机调试接口 analyze |
+| `p1-run-hud`、`p3-run-prompt` | 16:10 | 局内 HUD / 「助战物资」提示 | 实机调试接口 analyze |
+| `p8-run-pause`、`p8-run-exit-confirm` | 16:10 | 暂停菜单 / 退出确认 | 手动按键后抓帧（`runtime.log` 的 acquire→action→analyze） |
+| `p9-run-result`、`p9-run-warehouse`、`p9-warehouse-return` | 16:10 | `DEFEAT` 结算 / 仓库 / 返回 | 实机调试接口 analyze |
+| `p12-preset-panel`、`p12-prepare-item-focus`、`p12-tactical-focus`、`p12-tactical-unloaded` | 16:10 | 预设面板 / 备战焦点槽 / 卸装前后 | 实机调试接口 analyze |
+| `handbook-bagel-focus`、`handbook-letterboxed` | 16:10 | 快捷手册（贝果焦点 / 黑边） | 实机调试接口 analyze |
+| `entry-prepare-169`、`p1-run-hud-169` | 16:9 `2560×1440` | 备战 / 局内 HUD | 自动运行截图（11-25 11:34、11:59） |
+| `p9-run-result-169`、`p9-run-warehouse-169` | 16:9 `2560×1440` | `DEFEAT` 结算（时限耗尽）/ 仓库 | 自动运行截图（12:26、12:34） |
+| `p8-run-exit-confirm-169` | **16:9 `1920×1080`** | 退出确认（`取消`/`确认` 高亮/`A 选择`） | 自动运行失败现场（19:03，程序自己存），2026-11-25 新加，配 `890d5ab` |
+| `prompt_{aligned,done_zero,holding,pickup_above,pickup_over_box,pickup_over_safe,searched}.webp` | 第三方 720p | 容器提示的键帽/点按/长按/已搜 | 他人录像抽帧（非本账号） |
+| `result-victory-pad.json` | 第三方 720p | `VICTORY` 结算页的 OCR 行（**只有 json，没有 png**） | 他人手柄录像放大帧 |
+
+### 运行时数据与配置
+
+| 路径 | 是什么 |
+|---|---|
+| `configs/App_Bagel.json` | **实际生效的贝果设置**（程序启动/起任务时读它并写进下面的 yml） |
+| `config/01/one_dragon/bagel.yml` | 一条龙组里的贝果设置副本；每次起任务被上面那份覆盖 |
+| `plugin_data/bagel/route_settings.yml` | 路线开启选择（出生点 → 路线引用，`null` 为关闭）+ 开房卡房间段选择 |
+| `plugin_data/bagel/routes/` | 自定义录制路线 `custom_*.route.json`。**现在不存在**——还没录过，录第一条后才会创建 |
+| `plugin_data/bagel/route_records.jsonl` | 每局路线结果（今晚 16 局写进去了，4.7 KB） |
+| `plugin_data/bagel/screenshots/` | 失败现场与关键帧（`Bagel{Enter,Exit,App,OpenCompendium}_<ms>.png`） |
+| `configs/devices.json` | 启动页选择：截图方式 `WGC`、交互方式 `BackgroundGamepad`、当前窗口 hwnd |
+| `logs/ok-script.log`（+ `.2026-1x-xx.log` 归档） | 任务日志（节点、返回状态、输入、失败现场路径）；交接时 614 KB |
+| `logs/runtime.log` | 调试接口与窗口事件日志（acquire/action/analyze、窗口尺寸变化） |
+
+### 仓库外的证据（可能被清理）
+
+| 路径 | 大小 | 是什么 / 什么时候需要 |
+|---|---|---|
+| `D:/Temp/bagel_live/run2/` | 1801 文件 / 415 MB | 今晚逐帧 jpg（`r1-*`…`r4-*`）+ `*_timeline.txt`（每帧 OCR 摘要）+ `000`–`907` 关键帧（`902-pause`、`903-exit-confirm`、`904-result`、`905-warehouse`、`906-hub`、`907-final-hub`）。查今晚任何画面都从这里找 |
+| `D:/Temp/bagel_live/run1/` | 104 文件 / 26 MB | 11-25 上午 11:27–12:44 的帧与 json |
+| `D:/Temp/bagel_live/backup/` | 2.4 KB | 11-25 上午改配置前的三份原件（`App_Bagel.json`、`one_dragon-bagel.yml`、`route_settings.yml`） |
+| `D:/Temp/bagel_live/backup2/` | 2.6 KB | **今晚的备份，收尾还原用的就是它**（`config_01_one_dragon_bagel.yml`、`configs_App_Bagel.json`、`configs_devices.json`、`plugin_data_bagel_route_settings.yml`） |
+| `D:/Temp/bagel_live/hudeval/` | 371 KB | `REPORT.md`（已抄进仓库）+ `results.json` + `crops/` |
+| `D:/Temp/bagel_live/walker-audit.md` | 31 KB | 已抄进仓库 `docs/bagel-evidence/walker-audit.md` |
+| `D:/Temp/bagel_live/*.png|json` | — | 更早的探针帧：`prep0`、`hub1/hub2`、`wh1`、`now1`、`s0`、`keep-169-defeat`、`keep-169-warehouse-empty`、`run1-now`、`run1-end`、`tz-{169,1610a,1610b}`、`timer-montage`、`timer-zoom` |
+| `D:/Temp/bagel_live/{lv,roi,watch}.py`、`sample.py`、`diag_exit.py`、`probe_footer*.py`、`make_fixture.py` | 小脚本 | 今晚的取证/采样/夹具生成脚本；要复现某个测量就看它们 |
+| `D:/Temp/bagel_video/PadVideoHunt/` | 19 MB | 手柄录像键帽证据：`REPORT.md`（已抄进仓库）+ `frames/` + `harness.py`。要认新键帽先来这里 |
+| `D:/Temp/bagel_video/LocalVideoUiCatalog/` | 9.2 MB | 键鼠录像 UI/OCR 目录：`REPORT.md`（已抄进仓库）+ `harness.py` + `out/`。做 `extract` 的撤离/VICTORY 版式时看 |
+| `D:/Temp/bagel_video/BattlePresenceEval/` | 79 MB | 战斗交权离线评估：`REPORT.md`（已抄进仓库）+ `harness.py` + 回放脚本。做 `combat` 前看 |
+| `D:/Temp/ref/zzz-bagel-plugin` | 59 MB | 上游 checkout（`e49672b`），含它自己的 `docs/`（`entry.md`、`container.md`、`editor.md`、`heading.md`…）。移植语义有疑义时对照 |
+| `D:/Documents/Codex/2026-11-24/ch-c-k/outputs/43072818430-1-192-视频描述.md`、`43675223072-1-192-视频描述.md` | — | 两段键鼠录像的逐帧描述（高危 1 局 / 困难 2 局），做 `extract` 时的人类可读参考 |
+| `D:/Temp/bagel_work/` | — | **不存在**（本次会话没有建过） |
+
+### 外部参考
+
+- 上游：`https://github.com/Cora093/zzz-bagel-plugin`，commit `e49672b`，GPL-3.0，插件版本 v0.6.2。
+- OneDragon 的 `drag_timing.py`（S0 三段拖拽的来源）。
+- 撤离点位图：`https://dukezzz.com/research/janus-source-locations.json`。
+- 视频来源（只写报告里出现过的，不要自己编）：
+  - `bilibili BV1xSti6XERt` —「低血压的进来治疗，来看鼠鼠第一次体验手柄是啥样的【绝区零搜打撤】」，柒神皮蛋怪，33:59，Xbox 键帽（V1）。
+  - `bilibili BV1Hppz6gEEu` —「【绝区零搜打撤-雅努斯】手柄吃饭好难」，锤子草，20:01，PlayStation 键帽（V2）。
+  - `youtube wZo8VO4UNjg` —「PS5 ZZZ New Mode (Enigma of the Labyrinth Operation Bagel (Hard Mode)」，Game Rattapol，6:20，PS（V3，困难）。
+  - 键鼠两段：`43072818430-1-192`（1280×720，高危，1 局 VICTORY）、`43675223072-1-192`（1152×720，困难，2 局均 VICTORY）——见 `D:/Documents/Codex/2026-11-24/ch-c-k/outputs/`。
+- 仓库：origin `R0smontis/ok-zzz`，基线发布 `1c7b4e5 v0.2.17`。
+
+### 提交清单（`git -c safe.directory='*' log --oneline 1c7b4e5..15407e0`，18 条；本文档这次提交在它之后）
+
+```
+15407e0 Bagel: wait for the hub instead of spending the three retries on a loading screen   ← 今晚
+3b46dc0 Bagel: leave the settlement warehouse from the hub step after a startup recovery    ← 今晚
+890d5ab Bagel: read the 16:9 exit-confirm footer and name the retry after the dialog         ← 今晚
+fda4685 docs(bagel): record the result/exit gates, HUD measurement and remaining live blockers
+8f2e6b0 feat(bagel): stop or skip on the extraction time budget
+c7b0cdf fix(bagel): gate the pause exit on its 退出 row instead of the unreadable Y keycap
+48cf77b fix(live): align the analysed HUD with the client size, not the preview size
+50ef240 fix(bagel): map the 16:9 menu rects and report a VICTORY result as 已撤离
+e3d8eef fix(bagel): read the run countdown from its lit segments
+b1888ff docs(bagel): add handoff notes; fix Qt teardown crash in Bagel panel test
+27ad32b fix(bagel): use measured turn deadbands and step length for the background pad
+01ddac6 feat(bagel): unload equipped slots with the controller before entry
+7ff1658 feat(bagel): open the loadout preset panel with a held X
+1251c08 fix(bagel): calibrate controller HUD, entry and exit from live frames
+19e2379 feat(bagel): port routes, recording and controller entry
+bef20e8 feat(input): support three-stage drag timing
+dc07d33 fix: read complete compendium tab labels
+0d0707b fix: align letterboxed quick navigation frames
+```
+
+分组：S0 = `bef20e8`；S1–S2 = `19e2379`；S3 与实机校准 = `1251c08` `7ff1658` `01ddac6` `27ad32b`；画面/HUD = `48cf77b` `e3d8eef` `50ef240`；退出/结算门 = `c7b0cdf` `fda4685`；预算 = `8f2e6b0`；宿主快捷手册 = `0d0707b` `dc07d33`；今晚的实机修复 = `890d5ab` `3b46dc0` `15407e0`。
 
 ## 已知问题
 
-- `tests/test_option_controls.py::test_bagel_panel_selects_recording_and_saved_route` 在全量套件中偶发 Qt 退出访问冲突（单独运行不复现）。原因推测为下拉菜单 `WA_DeleteOnClose` 的延迟删除晚于卡片删除；已在测试末尾先关闭菜单并冲刷 `DeferredDelete`。如再出现，按此方向查。
+- **16:9 与 16:10 的小 rect 不是同一套像素**：`_ENTRY_FOOTER` 今晚就是这么坏的（16:10 采样 y 663–730，在 16:9 上把 `A 选择` 裁掉，`890d5ab` 加宽到 880,640,1120,770）。同类仍在 16:10 采样的还有 `_PREPARE_AGENT_ACTION`（备战代理人动作）、`_PREPARE_UNLOAD`（卸下页脚）、`_PREPARE_SLOTS`（备战槽位框）、`_PRESET_TITLE`（预设标题）。暂停页签/操作/退出键三条今晚在 1920×1080 上 17/17 命中，暂可放心。
+- **常规雅努斯的出生点观察**：本账号 17/17 都在改建工程区（11:46 一局 + 19:27–19:45 十六局）。**这是观察，不是规则**；如果它成立，录像店／白鸽工地站那两条「非高危」路线在常规永远走不到。
+- **`ANCHOR_MISS` 重开没有上限**：出生点没有开启路线时任务会一直「入场→退出→重开」，每圈 65–71 秒，只有手动 `task_stop` 能停（`usage.py` 的提示也是这么写的）。
+- **后台备战仓库转存（背包/安全箱有物时的清空）没有手柄方案**，`BagelClearLoadout` 会明确失败停止。
+- **武备、装备列的焦点移动是按已见布局推算的**，只实测过道具列。
+- **`BagelOrganizeBackpack` 后台仍明确报「打开局内背包的按键尚未实机核验」**并不操作。
+- **回放测试喂的是录制好的整帧 OCR 行**（`tests/test_bagel_entry_navigation.py::_rows`），不经过线上「先裁 rect 再 OCR」的路径；单个键帽字形（A/Y）在那条路径里读不出（`c7b0cdf` 实测 0/52）。所以回放全绿**不能**证明某个字形门：门的判定要么接真实 OCR 后端（同文件 `test_pad_pause_exit_reads_the_exit_row_through_the_real_ocr`、今晚新增的 `test_pad_exit_confirm_presses_a_on_a_native_16_9_client_through_the_real_ocr`），要么改用同行文字（`退出`、`继续`）。
+- **静态画面 15 秒不动会被判冻结**，截图通道拒绝发布，任务报「无法取得可用的游戏画面」并停止（18:54 在选图页遇到）。
+- **`extract` / `combat` 在拿到实机帧之前无法注册**。缺的四类帧：应用预设的确认与耐久提示、撤离提示与长按、本账号的 `VICTORY` 结算页、控制器 HUD 的战斗帧。
+- **没有入口次数上限**（见上），也没有「本局失败自动重开 N 次后停」之外的节流。
+- `tests/test_option_controls.py::test_bagel_panel_selects_recording_and_saved_route` 曾在全量套件里偶发 Qt 退出访问冲突（单独运行不复现）；2026-11-25 20:09 的全量套件通过，未复现。
 - Python LSP 在此盘对 `.py` 报「No language server」，不代表没有引用。
-- 后台备战仓库转存（背包/安全箱有物时的清空）没有手柄方案，`BagelClearLoadout` 会明确失败停止。
-- 武备、装备列的焦点移动是按已见布局推算的，只实测过道具列。
-- `BagelOrganizeBackpack` 后台仍明确报「打开局内背包的按键尚未实机核验」并不操作。
-- 回放测试喂的是录制好的整帧 OCR 行（`tests/test_bagel_entry_navigation.py::_rows`），不经过线上「先裁 rect 再 OCR」的路径；单个键帽字形（A/Y）在那条路径里读不出（`c7b0cdf` 实测 0/52）。所以回放全绿**不能**证明某个字形门：门的判定要么接真实 OCR 后端（同文件 `test_pad_pause_exit_reads_the_exit_row_through_the_real_ocr`），要么改用同行文字（`退出`、`继续`）。
-- `extract` / `combat` 在拿到实机帧之前无法注册。缺的四类帧：应用预设的确认与耐久提示、撤离提示与长按、本账号的 `VICTORY` 结算页、控制器 HUD 的战斗帧。
 
-## 下一步（按优先级）
+## 下一步
 
-1. **常规零携带实机一局（需用户同意）**：确认自动暂停退出（`打开贝果暂停菜单` → Y → 仅保留安全箱 A → 结算 `继续` → 仓库 Start）与 P3–P7 的容器/保险箱/搜查面板流程。困难、高危仍未解锁，常规局不能当 V3 高危验收。
-2. **耐久局同意后采样 `extract`**：应用预设的确认/耐久提示、撤离锚点提示与长按、本账号的 `VICTORY` 结算；之后实现预设选择与 `extract` 模式（`STATUS_EXTRACTED` 与 `时间不足` 的路由已在 `50ef240` / `8f2e6b0` 接好，`ExtractionBudget` 还缺构造方）。预设卡片实测（`tests/fixtures/bagel/p12-preset-panel.json`）：面板 `预设组合(2/5)`，两张卡的价值是 `6600` 与 `29500`，卡面只有 `×`、`详情` 和右卡一行默认名 `未命名方案`，页脚是 `覆盖预设`/`应用预设` —— 没有可区分的自定义名称；`loadout_preset` 按名称匹配还是按价值/序号选，先问用户，不要拿 `未命名方案` 当标识。
-3. **困难解锁后采 `combat`**：录一段真实帧率的控制器 HUD 战斗，验证 `BagelCombatGuard` 的开启与清场判据（3 秒规则在 1 fps 重放里分不出优劣，未改；`in_run_hud()` 已是手柄局内门，不需要换判据）。
-4. S8/V6：用户切前台手动录一条三点路线，核对 `version: 3`、`load_catalog()`、设置可选、退出入仓不计失败。
-5. S5 `run` 验收 V3 仍阻塞在高危解锁。
+前置条件写在每条的括号里。
+
+1. **先拿到一个能走路的出生点**（前置：用户回答「需要用户决定」第 1 条）。两条路：把 `janus_construction`（改建工程区）也开一条路线——`assets/game_data/bagel/routes/改建工程区-默认.sample.route.json` 是现成的 13 点路线（11 路点 + 1 箱 + 1 电子保险箱），但它属于「-默认」一族、上游只保证高危；或者用别的方式换出生点。开跑前 `cp plugin_data/bagel/route_settings.yml` 到备份，跑完还原。**入场次数自己数，4 次为限**（见「操作要点」第 3 条）。
+2. **拿到路线后按顺序观测**（前置：第 1 条成功）——`导航移动`/转向/到点 → `容器提示` → 打开（点按/长按）→ 搜查面板 → `全部拾取` → 安全箱放入 → 电子/机械保险箱 → 整理背包 → 有物入仓。每一步存帧 + 记日志时间戳；失败就按「已送达≠已生效」的原则留现场。
+3. **`extract`**（前置：用户对「预设按价值还是序号选」给出答复 + 愿意消耗耐久）。要采的帧：应用预设的确认与耐久提示、撤离锚点提示（长按）与倒计时、本账号的 `VICTORY` 结算页。事实已在文档里：两张预设卡价值 `6600`/`29500`、右卡名 `未命名方案`、页脚 `覆盖预设`/`应用预设`；`ExtractionBudget` 还没有构造方。
+4. **`combat`**（前置：困难解锁 + 用户同意消耗耐久）。需要一段真实帧率的控制器 HUD 战斗录像，验证 `BagelCombatGuard` 的开启与清场判据；1 fps 回放分不出优劣（见 S7 表）。
+5. **V6 录制**（前置：用户切前台手动打点）。录一条三点路线，核对 `version: 3`、`load_catalog()`、设置里可选、退出入仓不计失败。
+6. **V3 `run` 验收**（前置：主线推进到解锁困难/高危）。常规局不能替代。
+
+## 需要用户决定
+
+1. **常规能不能换出生点**：本账号常规 17/17 都是改建工程区，而它没有开启路线。允许把 `改建工程区-默认` 给常规零携带局用吗？还是另有换出生点的办法？
+2. **16:9 的其余小 rect**：`_PREPARE_AGENT_ACTION`、`_PREPARE_UNLOAD`、`_PREPARE_SLOTS`、`_PRESET_TITLE` 仍只有 16:10 帧核对。要不要逐个在 16:9 上重拍，还是测试期间固定用 16:10 客户区？
+3. **授权范围**：`extract`/`combat` 会消耗武备耐久（不是菲林），按今晚的原话应当允许；但**是否还要求在第一次耐久局之前单独确认一次**？另外「改默认难度」不在授权文字里——是否允许在测试期间临时改（每次还原），还是必须用别的方式？
+4. **预设选择口径**：`loadout_preset` 按名称、按价值还是按序号选？现在两张卡没有可区分的自定义名称（只有 `未命名方案` 与两个价值）。
+5. **要不要给 `ANCHOR_MISS` 重开加一个上限**（比如 `max_entries`），避免测试时无声地跑掉预算？
+6. **`config/01/one_dragon/bagel.yml` 与 `configs/App_Bagel.json` 的重复**要不要合并成一份？
 
 ## 方案摘要
 
-完整方案的耐久副本：会话 artifact `local://bagel-automation-plan.md`（交接包内 `plan/bagel-automation-plan.md`）。要点：S0 拖拽时序 → S1/S2 移植注册 → S3 后台手柄适配 → S4 十二个实机探针 → S5 `run` 验收（高危、3 局、7 条样例各 ≥3 局）→ S6 `extract`（常规 10 局 ≥8 次撤离、余量不足时暂停退出）→ S7 `combat`（困难、守卫路线打完续走、全灭回入口）→ S8 录制。
+完整方案的**仓库内副本**在 `docs/bagel-automation-plan.md`（2026-11-25 从 `D:/Temp/BAGEL_AUTOMATION_PLAN.md` 抄入，原文 16 KB）。要点：S0 拖拽时序 → S1/S2 移植注册 → S3 后台手柄适配 → S4 十二个实机探针 → S5 `run` 验收（高危、3 局、7 条样例各 ≥3 局）→ S6 `extract`（常规 10 局 ≥8 次撤离、余量不足时暂停退出）→ S7 `combat`（困难、守卫路线打完续走、全灭回入口）→ S8 录制。
