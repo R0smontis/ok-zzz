@@ -18,7 +18,10 @@ _LEVELS = {5: '简易', 20: '常规', 40: '困难', 60: '高危'}
 
 _ENTRY_CANCEL = Rect(685, 585, 961, 677)
 _ENTRY_CONFIRM = Rect(974, 585, 1252, 677)
-_ENTRY_FOOTER = Rect(890, 663, 1055, 730)
+# The `A 选择` footer sits ~55 px lower on a native 16:9 client than on the 16:10 frame it was
+# sampled from; the 16:10 band (663-730) clipped the row, so the crop read nothing and 确认 was
+# never pressed (2026-11-25 19:03 live exit). This band holds the row on both clients.
+_ENTRY_FOOTER = Rect(880, 640, 1120, 770)
 # Wide title band: the pad recording shows `×VICTORY×` from x=784, the live frames from x=822.
 _RESULT_TITLE = Rect(778, 85, 1135, 208)
 _RESULT_TITLES = ('VICTORY', 'DEFEAT')
@@ -208,12 +211,12 @@ def open_prepare(op, screen):
     return _step(op, '_bagel_prepare_steps', 'a', '手柄打开贝果备战')
 
 
-def confirm_focused_dialog(op, screen, status):
+def confirm_focused_dialog(op, screen, status, retry_status='未核验贝果入场提示，未操作'):
     """Send A only when the confirm button, not cancel, is uniquely highlighted."""
     if ('取消' not in _words(op, screen, _ENTRY_CANCEL)
             or '确认' not in _words(op, screen, _ENTRY_CONFIRM)
             or '选择' not in _words(op, screen, _ENTRY_FOOTER)):
-        return op.round_retry('未核验贝果入场提示，未操作', wait=.25)
+        return op.round_retry(retry_status, wait=.25)
     cancel = screen[_ENTRY_CANCEL.y1:_ENTRY_CANCEL.y2, _ENTRY_CANCEL.x1:_ENTRY_CANCEL.x2]
     confirm = screen[_ENTRY_CONFIRM.y1:_ENTRY_CONFIRM.y2, _ENTRY_CONFIRM.x1:_ENTRY_CONFIRM.x2]
     if focus_mask(confirm).mean() < .35 or focus_mask(cancel).mean() >= .1:

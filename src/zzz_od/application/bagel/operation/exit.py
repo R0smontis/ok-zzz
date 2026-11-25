@@ -139,7 +139,9 @@ class BagelExit(BagelOperation):
                 return self.round_wait('等待退出结果', wait=.5)
             if not exit_prompt_visible(self, self.last_screenshot):
                 return self.round_retry('未核验安全箱退出提示，未操作', wait=.5)
-            result = confirm_focused_dialog(self, self.last_screenshot, '已确认贝果退出')
+            result = confirm_focused_dialog(
+                self, self.last_screenshot, '已确认贝果退出',
+                retry_status='未核验安全箱退出提示，未操作')
             if result.is_success:
                 self.node_clicked = True
                 return self.round_wait('等待退出结果', wait=.5)

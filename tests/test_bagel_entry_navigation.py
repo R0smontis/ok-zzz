@@ -479,6 +479,30 @@ def test_pad_pause_exit_reads_the_exit_row_through_the_real_ocr(real_ocr):
     ctx.controller.btn_press.assert_called_once_with('xbox_y', press_time=.12)
 
 
+def test_pad_exit_confirm_presses_a_on_a_native_16_9_client_through_the_real_ocr(real_ocr):
+    """The `A 选择` footer sits lower on a 16:9 client; the 16:10 band clipped it.
+
+    2026-11-25 19:03 live exit at 1920x1080: Start -> pause -> Y -> dialog shown, confirm
+    already highlighted (focus 0.66, cancel 0.00), yet three retries of
+    「未核验安全箱退出提示」 because the footer crop read nothing and A was never sent.
+    """
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+    from src.navigation.bagel import _ENTRY_FOOTER, _words, confirm_focused_dialog
+    ctx = _operation('常规').ctx
+    ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    op = _exit(ctx)
+    screen = cv2.cvtColor(cv2.imread(str(FIXTURES / 'p8-run-exit-confirm-169.png')), cv2.COLOR_BGR2RGB)
+    op.last_screenshot = screen
+    assert '选择' in _words(op, screen, _ENTRY_FOOTER)
+    result = confirm_focused_dialog(op, screen, '已确认贝果退出')
+    assert result.is_success and result.status == '已确认贝果退出'
+    ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=.12)
+    # The 16:10 sample and the entry dialog keep reading through the same band.
+    for name in ('p8-run-exit-confirm', 'p9-entry-after-weapon'):
+        older = cv2.cvtColor(cv2.imread(str(FIXTURES / f'{name}.png')), cv2.COLOR_BGR2RGB)
+        assert '选择' in _words(op, older, _ENTRY_FOOTER), name
+
+
 def test_time_low_routes_to_the_success_exit_without_organising_or_counting_a_failure(monkeypatch):
     from onedragon.base.operation.operation_base import OperationResult
     from onedragon.base.operation.operation_round_result import OperationRoundResult
