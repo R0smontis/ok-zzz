@@ -49,7 +49,8 @@
 - **2026-11-25 晚的新授权（原文）**：「只要不消耗菲林，我允许你进行任何操作（不包含会被反作弊系统反制的操作），你可通过 computer use 或 okzzz 调试接口继续推进」。
   - **放宽了什么**：不再需要每次开跑前单独征得同意——常规局、以及**消耗武备耐久的 `extract`/`combat` 局**都可以直接起（`extract`/`combat` 仍要看下面「需要用户决定」第 3 条的确认）。
   - **没有放宽**：任何消耗菲林（原石）的操作都禁止——商店购买、兑换、充值、抽卡、用菲林补体力、月卡，一律不做；看到菲林/购买/充值/兑换/补充/确认消耗的弹窗，不点确认，按 B 退出并留图报告。
-  - **没有放宽**（沿旧约束，除非用户另行说明）：不做反作弊会反制的事（不改游戏文件、不读写游戏内存、不注入、不加速/改时间、不做封包、不挂调试器）；不悄悄出售仓库里的存货（`auto_clean_warehouse` 保持关闭）；不自动修复/重造武备；不推进主线。
+  - **没有放宽**（沿旧约束，除非用户另行说明）：不做反作弊会反制的事（不改游戏文件、不读写游戏内存、不注入、不加速/改时间、不做封包、不挂调试器）；不自动修复/重造武备；不推进主线。
+  - **自动出售：用户存着的设置是开着的**——`configs/App_Bagel.json` 是 `auto_clean_warehouse: true`、`sell_interval: 5`，`config/01/one_dragon/bagel.yml` 同值，两份都等于 `D:/Temp/bagel_live/backup2/` 与上午的 `backup/App_Bagel.json`。**不要永久改它**，也不要让它在测试里悄悄生效：**每次测试运行前都必须在两份文件里临时改成 `false`**（连同难度、失败上限一起改，见「操作要点」第 1 条），跑完从新备份还原并做 md5 核对。今晚日志里的「清理仓库已关闭」只是临时关掉的结果，不是用户的常态；直接拿还原后的文件 `task_start`，日志会写「自动出售已开启，使用默认方案，共 2 步」（18:48:06、18:51:46 原文）。
   - **难度**：默认难度仍是 `高危`（`config/01/one_dragon/bagel.yml` / `configs/App_Bagel.json`）。临时改成 `常规` 必须在结束时还原（今晚已还原）。
   - **是否覆盖「改默认难度」**：授权原文没有提设置项，见「需要用户决定」第 4 条；在得到答复前，除临时改回常规并在收尾时还原之外，不要改默认难度。
 - 用户自己启动并登录游戏；程序不要替用户登录、不要找账号口令或验证码。每次启动游戏前重新读一遍现场，不信旧 hwnd。
@@ -73,13 +74,20 @@
 
 ## 操作要点（今天踩过的坑）
 
-1. **实时配置的源头是 `configs/App_Bagel.json`**，不是 `config/01/one_dragon/bagel.yml`。程序在每次 `task_start` 时把 JSON 里的值写进 yml（日志「🥯 贝果计划：配置已应用」，19:48 那次 yml 被改写并多出 `route_override: ''`）。**只改 yml 不起作用**；要改就两份都改，收尾再一起还原。
-2. **路线开关在 `plugin_data/bagel/route_settings.yml`**，键是出生点 id：`janus_video_store`（录像店）、`janus_worksite_station`（白鸽工地站）、`janus_south_station`（六昏街南站）、`janus_construction`（改建工程区）、`janus_worksite_depths`（工地深处），门口那条地图另有一组 `windworn_*`、`bahamut_*`、`bunless_*`。值形如 `{source: default, route_id: 录像店-非高危}`，`null` 表示关闭。改之前先 `cp` 到 `D:/Temp/bagel_live/backup*/`。原生默认是三个「-默认」路线，见上一节。
-3. **`ANCHOR_MISS` 的重开没有次数上限**（`usage.py` 里也写着「重选次数不限；如需结束请手动停止」）。出生点没有开启路线时，任务会在「入场 → 识别出生点 → 退出 → 仓库 → 主页面 → 再入场」里无限循环，每圈约 65–71 秒。**必须自己数入场次数，到 N 次就 `task_stop`**；今晚就是因为没数，16 次入场把预算跑干了。
-4. **改代码后要换实例**：现在没有热重载。关 ok-zzz 主窗口（`(Get-Process -Id <pid>).CloseMainWindow()`，返回 True 后 `session.json` 会消失）→ 确认 `status` 报「没有运行中的实时调试接口」→ 重新 `main.py --live-debug`。绝不要杀 `ZenlessZoneZero.exe`。
-5. **静态画面会被判「画面冻结」**：任何页面 15 秒完全不变，截图通道会拒绝发布，任务报「无法取得可用的游戏画面」并停止（18:54 在选图页遇到）。开任务前把游戏放到会动的画面上（大世界），或者开机即点，别让它在备战/选图页干等。
-6. **`analyze` 的整帧 OCR 与线上「先裁 rect 再 OCR」不是一条路径**：键帽（`Y`、`A`）在裁剪路径里经常读不出，整帧能读到。判门要么走真实 OCR 后端写测试，要么改判同行文字。
-7. **调试接口的坑**：`@文件` 必须写 `D:/Temp/...`（写 `/d/Temp/...` 会被拼成 `D:\d\Temp`）；`cmd //c` 在这个 shell 里会把 `/c` 吃掉，查进程用 PowerShell `Get-CimInstance Win32_Process`；`op: "key"` 走的是窗口消息，游戏一旦显示手柄键帽就忽略它——**按手柄键用 `op:"action"`**（`pad_y`、`pad_a`、`confirm`、`menu`、`back`、`dpad_*`、`tab_prev/tab_next`）。接管（`acquire`）空闲 60 秒自动释放，隔一会儿不发指令会收到「请先接管控制」。
+1. **跑测前的配置四步（今晚就是这么改的，别省）**：
+   1. **备份**：`mkdir -p D:/Temp/bagel_live/backup<N>`，把 `configs/App_Bagel.json`、`config/01/one_dragon/bagel.yml`、`plugin_data/bagel/route_settings.yml`（可再加 `configs/devices.json`）按 `<目录>_<文件名>` 复制进去。
+   2. **`configs/App_Bagel.json`**（实际生效的那份）改三项：`difficulty` `高危`→`常规`、`auto_clean_warehouse` `true`→`false`、`max_consecutive_failures` `5`→`1`；`mode: run`、`map: 雅努斯幻境`、`max_success_rounds: 1`、`sell_interval: 5`、`buy_keycard_count: 1`、`keycard_reserve: 0`、`keycard_room: ''`、`clean_mode: default`、`blueprint_priority: true`、`auto_buy_keycard: false` 全部保持原值。
+   3. **`config/01/one_dragon/bagel.yml`** 改同样三项（它会在起任务时被上面那份覆盖，两份必须一致；程序还会顺手加一行 `route_override: ''`，还原时按备份原样盖回去）。
+   4. **`plugin_data/bagel/route_settings.yml`** 改三项：`janus_video_store` `录像店-默认`→`录像店-非高危`、`janus_worksite_station` `白鸽工地站-默认`→`白鸽工地站-非高危`、`janus_south_station` `六昏街南站-默认`→`null`（其余出生点本来就是 `null`）。
+   验证生效：`task_start` 后日志应出现「即将进入雅努斯常规。成功次数上限：1。连续失败上限：1。」与「清理仓库已关闭。程序只入仓，不出售物品。」（今晚 19:25:58.112 / .113 两条）。**不改就跑会怎样**：18:48:06 与 18:51:46 的日志原文是「即将进入雅努斯高危」「连续失败上限：5」「自动出售已开启，使用默认方案，共 2 步」——也就是会进高危并开自动出售。
+   还原：三份 `cp` 回去后 `md5sum` 两侧一致才算收工（今晚还原后的值：`e38b1abaeee16182618e4d82ecea5e21` = `config/01/one_dragon/bagel.yml`、`8f2c30051db614039e3568a549f2d2ee` = `configs/App_Bagel.json`、`f899e1babea087022a160b2ee579c406` = `plugin_data/bagel/route_settings.yml`）。
+2. **实时配置的源头是 `configs/App_Bagel.json`**，不是 `config/01/one_dragon/bagel.yml`。程序在每次 `task_start` 时把 JSON 里的值写进 yml（日志「🥯 贝果计划：配置已应用」，19:48 那次 yml 被改写并多出 `route_override: ''`）。**只改 yml 不起作用**；要改就两份都改，收尾再一起还原。
+3. **路线开关在 `plugin_data/bagel/route_settings.yml`**，键是出生点 id：`janus_video_store`（录像店）、`janus_worksite_station`（白鸽工地站）、`janus_south_station`（六昏街南站）、`janus_construction`（改建工程区）、`janus_worksite_depths`（工地深处），门口那条地图另有一组 `windworn_*`、`bahamut_*`、`bunless_*`。值形如 `{source: default, route_id: 录像店-非高危}`，`null` 表示关闭。改之前先 `cp` 到 `D:/Temp/bagel_live/backup*/`。原生默认是三个「-默认」路线，见上一节。
+4. **`ANCHOR_MISS` 的重开没有次数上限**（`usage.py` 里也写着「重选次数不限；如需结束请手动停止」）。出生点没有开启路线时，任务会在「入场 → 识别出生点 → 退出 → 仓库 → 主页面 → 再入场」里无限循环，每圈约 65–71 秒。**必须自己数入场次数，到 N 次就 `task_stop`**；今晚就是因为没数，16 次入场把预算跑干了。
+5. **改代码后要换实例**：现在没有热重载。关 ok-zzz 主窗口（`(Get-Process -Id <pid>).CloseMainWindow()`，返回 True 后 `session.json` 会消失）→ 确认 `status` 报「没有运行中的实时调试接口」→ 重新 `main.py --live-debug`。绝不要杀 `ZenlessZoneZero.exe`。
+6. **静态画面会被判「画面冻结」**：任何页面 15 秒完全不变，截图通道会拒绝发布，任务报「无法取得可用的游戏画面」并停止（18:54 在选图页遇到）。开任务前把游戏放到会动的画面上（大世界），或者开机即点，别让它在备战/选图页干等。
+7. **`analyze` 的整帧 OCR 与线上「先裁 rect 再 OCR」不是一条路径**：键帽（`Y`、`A`）在裁剪路径里经常读不出，整帧能读到。判门要么走真实 OCR 后端写测试，要么改判同行文字。
+8. **调试接口的坑**：`@文件` 必须写 `D:/Temp/...`（写 `/d/Temp/...` 会被拼成 `D:\d\Temp`）；`cmd //c` 在这个 shell 里会把 `/c` 吃掉，查进程用 PowerShell `Get-CimInstance Win32_Process`；`op: "key"` 走的是窗口消息，游戏一旦显示手柄键帽就忽略它——**按手柄键用 `op:"action"`**（`pad_y`、`pad_a`、`confirm`、`menu`、`back`、`dpad_*`、`tab_prev/tab_next`）。接管（`acquire`）空闲 60 秒自动释放，隔一会儿不发指令会收到「请先接管控制」。
 
 常用命令（Git Bash，仓库根；`export PYTHONIOENCODING=utf-8 TMP=D:/Temp TEMP=D:/Temp` 先做一次）：
 
@@ -302,7 +310,7 @@ dc07d33 fix: read complete compendium tab labels
 
 前置条件写在每条的括号里。
 
-1. **先拿到一个能走路的出生点**（前置：用户回答「需要用户决定」第 1 条）。两条路：把 `janus_construction`（改建工程区）也开一条路线——`assets/game_data/bagel/routes/改建工程区-默认.sample.route.json` 是现成的 13 点路线（11 路点 + 1 箱 + 1 电子保险箱），但它属于「-默认」一族、上游只保证高危；或者用别的方式换出生点。开跑前 `cp plugin_data/bagel/route_settings.yml` 到备份，跑完还原。**入场次数自己数，4 次为限**（见「操作要点」第 3 条）。
+1. **先拿到一个能走路的出生点**（前置：用户回答「需要用户决定」第 1 条）。两条路：把 `janus_construction`（改建工程区）也开一条路线——`assets/game_data/bagel/routes/改建工程区-默认.sample.route.json` 是现成的 13 点路线（11 路点 + 1 箱 + 1 电子保险箱），但它属于「-默认」一族、上游只保证高危；或者用别的方式换出生点。开跑前按「操作要点」第 1 条做整套配置改动（三份文件 + 备份 + 验证生效），跑完按同一条还原并做 md5 核对。**入场次数自己数，4 次为限**（见「操作要点」第 4 条）。
 2. **拿到路线后按顺序观测**（前置：第 1 条成功）——`导航移动`/转向/到点 → `容器提示` → 打开（点按/长按）→ 搜查面板 → `全部拾取` → 安全箱放入 → 电子/机械保险箱 → 整理背包 → 有物入仓。每一步存帧 + 记日志时间戳；失败就按「已送达≠已生效」的原则留现场。
 3. **`extract`**（前置：用户对「预设按价值还是序号选」给出答复 + 愿意消耗耐久）。要采的帧：应用预设的确认与耐久提示、撤离锚点提示（长按）与倒计时、本账号的 `VICTORY` 结算页。事实已在文档里：两张预设卡价值 `6600`/`29500`、右卡名 `未命名方案`、页脚 `覆盖预设`/`应用预设`；`ExtractionBudget` 还没有构造方。
 4. **`combat`**（前置：困难解锁 + 用户同意消耗耐久）。需要一段真实帧率的控制器 HUD 战斗录像，验证 `BagelCombatGuard` 的开启与清场判据；1 fps 回放分不出优劣（见 S7 表）。
