@@ -169,7 +169,10 @@ def open_map(op, screen):
     if map_selection(op, screen) is not None:
         return op.round_success('已到贝果选图')
     if not hub_visible(op, screen):
-        return op.round_retry('未核验贝果主页面，未操作', wait=.5)
+        # Leaving the settlement warehouse fades through a black loading screen for ~8 s;
+        # burning the node's three retries there killed a live entry (2026-11-25 19:21).
+        # Wait for the hub instead, still pressing nothing.
+        return op.round_wait('等待贝果主页面加载', wait=.5)
     area = screen[_HUB_GO.y1:_HUB_GO.y2, _HUB_GO.x1:_HUB_GO.x2]
     _, _, stats, _ = cv2.connectedComponentsWithStats(focus_mask(area).astype('uint8'))
     if not any(275 < w < 400 and 95 < h < 160 and area > 1400 for _, _, w, h, area in stats[1:]):

@@ -517,6 +517,19 @@ def test_open_hub_leaves_the_settlement_warehouse_the_startup_recovery_stopped_a
     op.ctx.controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
 
 
+def test_open_map_waits_for_the_hub_instead_of_burning_the_three_retries():
+    """2026-11-25 19:21 live: the warehouse Start fades through a black screen for ~8 s.
+
+    The node keeps three retries, so returning RETRY for the unknown screen ended the entry
+    before the hub ever appeared. Waiting keeps the node's own timeout in charge.
+    """
+    op = _operation('常规')
+    _show(op, 'p1-run-hud-169')
+    for _ in range(4):
+        assert op.open_map().result == R.WAIT
+    op.ctx.controller.btn_press.assert_not_called()
+
+
 def test_time_low_routes_to_the_success_exit_without_organising_or_counting_a_failure(monkeypatch):
     from onedragon.base.operation.operation_base import OperationResult
     from onedragon.base.operation.operation_round_result import OperationRoundResult
