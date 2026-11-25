@@ -66,8 +66,9 @@ class BagelCombatGuard:
                     time.sleep(0.02)
                     continue
                 last_stamp = stamp
-                if op.is_bagel_result():
-                    return 'defeated'
+                title = op.bagel_result()
+                if title is not None:
+                    return 'extracted' if title == 'VICTORY' else 'defeated'
                 if not self.ctx.run_context.is_context_running:
                     continue
                 if not input_allowed():

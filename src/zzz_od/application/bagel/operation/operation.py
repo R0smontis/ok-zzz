@@ -70,12 +70,30 @@ def in_run_hud(operation: Operation) -> bool:
     return operation.round_by_find_area(operation.last_screenshot, '战斗画面', '按键-普通攻击').is_success
 
 
-def is_bagel_result(operation: Operation) -> bool:
-    """用 DEFEAT 识别失败结算，供应用与操作复用。"""
+def bagel_result(operation: Operation) -> str | None:
+    """当前结算页的种类：`VICTORY` 撤离、`DEFEAT` 失败，未出现结算页时为 None。"""
     if pad_driven(operation.ctx):
-        from src.navigation.bagel import defeat_visible
-        return defeat_visible(operation, operation.last_screenshot)
-    return operation.round_by_find_area(operation.last_screenshot, '贝果-结算', '失败').is_success
+        from src.navigation.bagel import result_title
+        return result_title(operation, operation.last_screenshot)
+    if operation.round_by_find_area(operation.last_screenshot, '贝果-结算', '失败').is_success:
+        return 'DEFEAT'
+    return None
+
+
+def is_bagel_result(operation: Operation) -> bool:
+    """结算页已经出现，局内流程必须停下；是哪一种看 `bagel_result`。
+
+    撤离结算（VICTORY）与失败结算（DEFEAT）版式相同，标题是唯一的判据。
+    """
+    return bagel_result(operation) is not None
+
+
+def bagel_result_status(operation: Operation) -> str | None:
+    """结算页对应的失败状态：撤离记 `已撤离`，只有 DEFEAT 才是撤离失败。"""
+    title = bagel_result(operation)
+    if title is None:
+        return None
+    return BagelOperation.STATUS_EXTRACTED if title == 'VICTORY' else BagelOperation.STATUS_DEFEATED
 
 
 def release_flow_inputs(ctx: ZContext, *, release_mouse: bool = True) -> None:
@@ -245,6 +263,7 @@ class BagelOperation(ZOperation):
     """贝果操作失败时保存最后画面，便于核对停在哪一步。"""
 
     STATUS_DEFEATED: str = '贝果撤离失败'
+    STATUS_EXTRACTED: str = '已撤离'
     STATUS_INTERRUPTED: str = '贝果搜查或解锁被打断'
     STATUS_ROUND_FAILED: str = '贝果局内流程失败'
     STATUS_CONTAINER_FAILED: str = '贝果容器靠近或开箱恢复失败'
@@ -322,9 +341,17 @@ class BagelOperation(ZOperation):
         with bagel_run_events(self):
             return super().execute()
 
+    def bagel_result(self) -> str | None:
+        """当前结算页的种类：`VICTORY` 撤离、`DEFEAT` 失败，未出现结算页时为 None。"""
+        return bagel_result(self)
+
     def is_bagel_result(self) -> bool:
-        """识别 DEFEAT，不以地图名称或单角色零血量判断失败结算。"""
+        """结算页已经出现，局内流程必须停下；不以地图名称或单角色零血量判断。"""
         return is_bagel_result(self)
+
+    def result_fail_status(self) -> str | None:
+        """结算页对应的本操作失败状态：撤离记 `STATUS_EXTRACTED`，只有失败才是撤离失败。"""
+        return bagel_result_status(self)
 
     def in_run_hud(self) -> bool:
         return in_run_hud(self)

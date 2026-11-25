@@ -158,7 +158,7 @@ class BagelExit(BagelOperation):
     @node_from(from_name='点击贝果退出', status='已到贝果结算')
     @operation_node(name='等待贝果结算', timeout_seconds=60)
     def wait_result(self) -> OperationRoundResult:
-        """失败结算要点到「继续」消失，再交给下一节点等仓库。"""
+        """撤离和失败结算都点到「继续」消失，再交给下一节点等仓库。"""
         if pad_driven(self.ctx):
             from src.navigation.bagel import continue_result
             if self._at_settle_warehouse() or self._has('标题', '贝果-拟态单质提示'):

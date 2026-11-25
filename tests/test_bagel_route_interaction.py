@@ -6,17 +6,20 @@
 """逐帧驱动真实路线节点，检查鼠标和 F 的顺序、次数与停止条件。"""
 
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
 from onedragon.base.geometry.point import Point
+from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_base import OperationResult
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum
 
 from zzz_od.application.bagel.defs import INTERACT_TAP_SECONDS
 from zzz_od.application.bagel.operation import container, organize_backpack
 from zzz_od.application.bagel.operation.container import ContainerRecovery
+from zzz_od.application.bagel.operation import operation as bagel_operation
 from zzz_od.application.bagel.operation.operation import BagelOperation
 from zzz_od.application.bagel.operation.organize_backpack import BagelOrganizeBackpack
 from zzz_od.application.bagel.operation.unlock_safe import BagelUnlockSafe
@@ -205,7 +208,7 @@ def test_electronic_safe_spends_budget_only_on_confirmed_f_and_rechecks_after_ti
     walker = scene.walker
     budget = ContainerRecovery(scene.monotonic)
     op = BagelUnlockSafe(walker.ctx, recovery=budget, prepare_open=walker._prepare_safe_open)
-    monkeypatch.setattr(op, 'is_bagel_result', lambda: False)
+    monkeypatch.setattr(bagel_operation, 'bagel_result', lambda *_: None)
     monkeypatch.setattr(op, '_has', lambda area, *_: area == '按键-普通攻击')
 
     def open_frame(stamp: float, selected: PromptRow, other: PromptRow) -> None:
@@ -303,7 +306,7 @@ def test_pause_menu_found_on_locate_fail_round(scene: Scene, monkeypatch: pytest
     paused = Mock(is_success=True)
     find = Mock(return_value=paused)
     monkeypatch.setattr(walker, 'round_by_find_area', find)
-    monkeypatch.setattr(walker, 'is_bagel_result', Mock(return_value=False))
+    monkeypatch.setattr(bagel_operation, 'bagel_result', lambda *_: None)
     monkeypatch.setattr(walker, 'locate', Mock(return_value=None))
     scene.show(100.1, None)
     assert walker._move_toward().status == '移动中打开了暂停菜单'
@@ -436,7 +439,7 @@ def test_organize_backpack_in_search_panel_and_empty_recheck(
     monkeypatch.setattr(organize_backpack.time, 'monotonic', lambda: clock[0])
     op = BagelOrganizeBackpack(ctx, in_search_panel=True, pickup_at=99.9)
     op.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
-    monkeypatch.setattr(op, 'is_bagel_result', lambda: False)
+    monkeypatch.setattr(bagel_operation, 'bagel_result', lambda *_: None)
 
     # 面板已关闭：直接失败、不按 B/esc，关闭节点透传失败
     monkeypatch.setattr(op, '_has', lambda *_: False)
@@ -585,3 +588,36 @@ def test_encounter_waits_for_navigation_and_resumes_same_point(scene: Scene):
     assert walker.locator is not old_locator and walker.locator.map_id == layer.map_id
     assert walker.locator.current is None
     worker.hold_forward.assert_not_called()
+
+
+def test_result_page_stops_the_walker_as_extraction_or_defeat(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A VICTORY page is an extraction, not a defeat; only the title tells them apart."""
+    import json
+    from pathlib import Path
+
+    walker = scene.walker
+    walker.ctx.controller.background_mode = True
+    scene.target('pickup')
+    walker.last_position = (0.0, 0.0)
+    monkeypatch.setattr(walker, 'locate', lambda: None)
+    monkeypatch.setattr(walker, '_pickup_fast_round', lambda point: None)
+    monkeypatch.setattr(walker, '_recover_pickup_panel', lambda: None)
+
+    def show(name: str) -> None:
+        path = Path(__file__).parent / 'fixtures/bagel' / f'{name}.json'
+        data = json.loads(path.read_text(encoding='utf-8'))
+        rows = [(row['text'], Rect(x, y, x + w, y + h))
+                for row in data.get('result', data)['ocr'] for x, y, w, h in [row['rect']]]
+
+        def read_rows(image, rect, **_):
+            return [SimpleNamespace(data=text, center=box.center) for text, box in rows
+                    if rect.x1 <= box.x1 and box.x2 <= rect.x2 and rect.y1 <= box.y1 and box.y2 <= rect.y2]
+
+        walker.ctx.ocr_service.get_ocr_result_list = read_rows
+
+    show('result-victory-pad')
+    result = walker._move_toward()
+    assert result.is_fail and result.status == BagelOperation.STATUS_EXTRACTED
+    show('p9-run-result')
+    result = walker._move_toward()
+    assert result.is_fail and result.status == BagelOperation.STATUS_DEFEATED

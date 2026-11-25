@@ -12,7 +12,7 @@ import pytest
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum
 
 from zzz_od.application.bagel.defs import INTERACT_TAP_SECONDS
-from zzz_od.application.bagel.operation import unlock_safe
+from zzz_od.application.bagel.operation import operation as bagel_operation, unlock_safe
 from zzz_od.application.bagel.operation.unlock_safe import BagelUnlockSafe
 
 
@@ -22,7 +22,7 @@ def op(monkeypatch: pytest.MonkeyPatch) -> BagelUnlockSafe:
     result = BagelUnlockSafe(ctx)
     result.last_screenshot = np.zeros((1, 1, 3), np.uint8)
     result.areas = set()
-    monkeypatch.setattr(result, 'is_bagel_result', lambda: False)
+    monkeypatch.setattr(bagel_operation, 'bagel_result', lambda *_: None)
     monkeypatch.setattr(
         result, 'round_by_find_area',
         lambda _screen, _screen_name, area: Mock(is_success=area in result.areas),

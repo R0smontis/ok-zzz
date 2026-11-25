@@ -213,9 +213,10 @@ class BagelStoreSafe(BagelOperation):
         等面板铺开的时间会被一直记着，拖完一件后再等一会就累积越过上限，
         在画面完全正常的情况下误报「搜查面板状态持续不明」。
         """
-        if self.is_bagel_result():
+        status = self.result_fail_status()
+        if status is not None:
             self._clear_pending()
-            return self.round_fail(self.STATUS_DEFEATED)
+            return self.round_fail(status)
         deadline = self._check_collection_deadline()
         if deadline is not None:
             return deadline

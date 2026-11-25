@@ -26,10 +26,10 @@ from .operation.go_back import BagelReturn
 from .operation.operation import (
     BagelOperation,
     BagelRecoverableFailure,
+    bagel_result_status,
     bagel_run_events,
     execute_bagel_round,
     in_run_hud,
-    is_bagel_result,
     release_flow_inputs,
 )
 from .operation.organize_backpack import BagelOrganizeBackpack
@@ -601,8 +601,9 @@ class BagelApp(ZApplication):
     @operation_node(name='识别出生点', timeout_seconds=10)
     def check_spawn(self) -> OperationRoundResult:
         """支持点进入短线收集；其余正常退出重开。"""
-        if is_bagel_result(self):
-            return self.round_fail(BagelOperation.STATUS_DEFEATED)
+        status = bagel_result_status(self)
+        if status is not None:
+            return self.round_fail(status)
         if not in_run_hud(self):
             self._spawn_hud_misses += 1
             if self._spawn_hud_misses < 4:
@@ -747,6 +748,9 @@ class BagelApp(ZApplication):
             # 出生点不在已登记范围内或没有开启路线，属于换一局重开，
             # 不是整体失败；走非支持出生点那条退出重开的路。
             return self.round_success(self.STATUS_ANCHOR_SKIP)
+        if not outcome.success and outcome.status == BagelOperation.STATUS_EXTRACTED:
+            # 撤离结算和失败结算版式相同、只差标题；撤离按正常局退出到仓库，不计失败。
+            return self.round_by_op_result(outcome)
         if not outcome.success and outcome.status == BagelRouteWalker.STATUS_SPAWN_FAILED:
             # 出生点识别没有稳定结论：按失败局退出，计入连续失败。
             reason = f'{outcome.status}：{outcome.data}' if outcome.data else outcome.status
@@ -791,6 +795,8 @@ class BagelApp(ZApplication):
         )
 
     @node_from(from_name='执行局内流程', status=BagelRouteWalker.STATUS_DONE)
+    @node_from(from_name='执行局内流程', success=False, status=BagelOperation.STATUS_EXTRACTED)
+    @node_from(from_name='识别出生点', success=False, status=BagelOperation.STATUS_EXTRACTED)
     @operation_node(name='正常局退出', screenshot_before_round=False)
     def exit_after_success(self) -> OperationRoundResult:
         """路线完整结束后退出到仓库；存在尚未整理的拾取时先整理背包。退出失败时不入仓或计成功。
@@ -799,9 +805,13 @@ class BagelApp(ZApplication):
         跑刀与开房卡统一处理：已在最后一个容器内整理且之后未再拾取时直接跳过；
         若末点非容器、容器内整理未完成、或关面板后又触发了拾取，则在这里打开背包兜底整理。
         整理失败不拦退出，安全箱里已有的物资不受影响。
+        撤离结算已在结算页上，局内输入一律不补发：不整理背包，直接走「继续」进仓库。
         """
         release_flow_inputs(self.ctx)
-        if not self._round_needs_organize:
+        previous = self._previous_round_result
+        if previous is not None and previous.status == BagelOperation.STATUS_EXTRACTED:
+            log.info('贝果本局已撤离结算，退出前不整理背包')
+        elif not self._round_needs_organize:
             if self._round_pickup_presses == 0:
                 log.info('贝果本局没有点按 F 拾取，退出前不整理背包')
             else:

@@ -1921,8 +1921,8 @@ class BagelRouteWalker(BagelOperation):
         )
         result = op.execute()
         self._adopt_screenshot(op)
-        if result.status == self.STATUS_DEFEATED:
-            return self.round_fail(self.STATUS_DEFEATED)
+        if result.status in (self.STATUS_EXTRACTED, self.STATUS_DEFEATED):
+            return self.round_fail(result.status)
         if result.success:
             self.organized_at_presses = self.pickup_presses
             return self.round_success('容器内背包整理完成')
@@ -2043,8 +2043,8 @@ class BagelRouteWalker(BagelOperation):
             outcome = combat.fight(self, self._game_in_foreground)
         finally:
             self._fighting = False
-        if outcome == 'defeated':
-            return self.round_fail(self.STATUS_DEFEATED)
+        if outcome in ('defeated', 'extracted'):
+            return self.round_fail(self.STATUS_EXTRACTED if outcome == 'extracted' else self.STATUS_DEFEATED)
         if outcome == 'stopped':
             return self.round_fail('人工结束')
         if outcome == 'window-lost':
@@ -2089,8 +2089,9 @@ class BagelRouteWalker(BagelOperation):
             # 定位丢失立刻停步：继续按着前进会走到不知道哪里去，
             # 恢复定位后再接着走。判失败要等满 10 秒，给降级搜索留时间。
             self._release_forward()
-            if self.is_bagel_result():
-                return self.round_fail(self.STATUS_DEFEATED)
+            status = self.result_fail_status()
+            if status is not None:
+                return self.round_fail(status)
             hud = self._check_hud(force=True)
             if hud is not None:
                 return hud
@@ -3040,8 +3041,9 @@ class BagelRouteWalker(BagelOperation):
         super().handle_pause()
 
     def is_failure_scene(self, result: OperationResult) -> bool:
-        """出生点没有可执行路线是正常的退出重开，不存图也不报错。"""
-        return super().is_failure_scene(result) and result.status != self.STATUS_ANCHOR_MISS
+        """出生点没有可执行路线是正常的退出重开，撤离结算也不是失败，都不存图不报错。"""
+        return (super().is_failure_scene(result)
+                and result.status not in (self.STATUS_ANCHOR_MISS, self.STATUS_EXTRACTED))
 
     def execute(self) -> OperationResult:
         """初始化失败时框架不调用 ``after_operation_done``，这里兜底停掉输入线程。"""

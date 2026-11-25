@@ -34,7 +34,7 @@ def test_clear_requires_three_seconds_of_fresh_visible_attack_hud(encounter):
     guard, battle, _ = encounter
     frames = iter([(1.1, 'enemy'), (2.0, 'clear'), (2.0, 'clear'), (5.0, 'menu'),
                    (5.1, 'clear'), (8.0, 'clear'), (8.1, 'clear')])
-    op = SimpleNamespace(last_screenshot_time=1.0, is_bagel_result=lambda: False)
+    op = SimpleNamespace(last_screenshot_time=1.0, bagel_result=lambda: None)
 
     def screenshot():
         op.last_screenshot_time, op.last_screenshot = next(frames)
@@ -47,7 +47,7 @@ def test_clear_requires_three_seconds_of_fresh_visible_attack_hud(encounter):
 
 def test_combat_pause_releases_before_waiting_and_cancellation_does_not_restart(encounter, monkeypatch):
     guard, battle, state = encounter
-    op = SimpleNamespace(last_screenshot_time=1.0, is_bagel_result=lambda: False)
+    op = SimpleNamespace(last_screenshot_time=1.0, bagel_result=lambda: None)
 
     def screenshot():
         op.last_screenshot_time = 1.1
@@ -69,7 +69,7 @@ def test_combat_pause_releases_before_waiting_and_cancellation_does_not_restart(
 
 def test_exception_during_battle_releases_inputs(encounter):
     guard, battle, _ = encounter
-    op = SimpleNamespace(last_screenshot_time=1.0, is_bagel_result=lambda: False)
+    op = SimpleNamespace(last_screenshot_time=1.0, bagel_result=lambda: None)
 
     def screenshot():
         op.last_screenshot_time = 1.1
@@ -85,7 +85,7 @@ def test_exception_during_battle_releases_inputs(encounter):
 def test_captured_frame_cannot_start_combat_after_focus_moves(encounter):
     guard, battle, _ = encounter
     focused = True
-    op = SimpleNamespace(last_screenshot_time=1.0, is_bagel_result=lambda: False)
+    op = SimpleNamespace(last_screenshot_time=1.0, bagel_result=lambda: None)
 
     def screenshot():
         nonlocal focused
@@ -97,3 +97,16 @@ def test_captured_frame_cannot_start_combat_after_focus_moves(encounter):
     assert guard.fight(op, lambda: focused) == 'window-lost'
     battle.start_auto_battle.assert_not_called()
     battle.stop_auto_battle.assert_called_once()
+
+
+def test_result_page_ends_the_fight_with_its_outcome(encounter):
+    """VICTORY and DEFEAT share one layout: the title decides the outcome the walker reports."""
+    guard, _, _ = encounter
+    for title, outcome in (('VICTORY', 'extracted'), ('DEFEAT', 'defeated')):
+        op = SimpleNamespace(last_screenshot_time=1.0, bagel_result=lambda t=title: t)
+
+        def screenshot(op=op):
+            op.last_screenshot_time, op.last_screenshot = 1.1, 'result'
+
+        op.screenshot = screenshot
+        assert guard.fight(op, lambda: True) == outcome

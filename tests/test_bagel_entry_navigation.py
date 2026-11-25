@@ -22,12 +22,8 @@ from zzz_od.application.bagel.operation import enter
 FIXTURES = Path(__file__).parent / 'fixtures/bagel'
 
 
-def _show(op, name):
-    prefix = '' if name.startswith(('p1-', 'p3-', 'p8-', 'p9-', 'p12-')) else 'entry-'
-    path = FIXTURES / f'{prefix}{name}.png'
-    op.last_screenshot = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
-    result = json.loads(path.with_suffix('.json').read_text(encoding='utf-8'))
-    ocr = result.get('result', result)['ocr']
+def _rows(op, ocr):
+    """Feed recorded OCR rows through the area filter the game code applies."""
     rows = [(row['text'], Rect(x, y, x + w, y + h))
             for row in ocr for x, y, w, h in [row['rect']]]
 
@@ -36,10 +32,7 @@ def _show(op, name):
                 if rect.x1 <= box.x1 and box.x2 <= rect.x2 and rect.y1 <= box.y1 and box.y2 <= rect.y2]
 
     op.ctx.ocr_service.get_ocr_result_list = read_rows
-    areas = {'计时': Rect(1590, 46, 1775, 110), '提示': Rect(420, 455, 1500, 590)}
-    op.ctx.screen_loader.get_area.side_effect = lambda _, name: (
-        SimpleNamespace(pc_rect=areas[name], color_range=None) if name in areas else None
-    )
+
     def convert_rows(items):
         result = {}
         for item in items:
@@ -47,6 +40,18 @@ def _show(op, name):
         return result
 
     op.ctx.ocr_service.convert_list_to_map = convert_rows
+    areas = {'计时': Rect(1590, 46, 1775, 110), '提示': Rect(420, 455, 1500, 590)}
+    op.ctx.screen_loader.get_area.side_effect = lambda _, name: (
+        SimpleNamespace(pc_rect=areas[name], color_range=None) if name in areas else None
+    )
+
+
+def _show(op, name):
+    prefix = '' if name.startswith(('p1-', 'p3-', 'p8-', 'p9-', 'p12-')) else 'entry-'
+    path = FIXTURES / f'{prefix}{name}.png'
+    op.last_screenshot = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
+    result = json.loads(path.with_suffix('.json').read_text(encoding='utf-8'))
+    _rows(op, result.get('result', result)['ocr'])
 
 
 def _operation(difficulty):
@@ -294,3 +299,139 @@ def test_pad_unloads_only_the_focused_occupied_slot_with_x():
     assert result.is_success and result.data == {'moved': 1}
     press.assert_not_called()
     ctx.controller.click.assert_not_called()
+
+
+def _exit(ctx):
+    op = BagelExit(ctx)
+    op._after_round_wait = Mock()
+    op.round_by_find_area = Mock(return_value=op.round_retry())
+    return op
+
+
+def test_169_exit_continues_the_result_page_once_then_reaches_the_warehouse():
+    """Live 2560x1440 exit: the result page and its 继续 button sit lower than on 16:10."""
+    ctx = _operation('常规').ctx
+    ctx.controller.frame_geometry = {'source': [2560, 1440]}
+    op = _exit(ctx)
+    _show(op, 'p9-run-result-169')
+    assert op.open_menu().status == '已到贝果结算'
+    assert op.wait_result().result == R.WAIT
+    assert ctx.controller.btn_press.call_args_list == [call('xbox_a', press_time=.12)]
+    _show(op, 'p9-run-warehouse-169')
+    assert op.wait_result().is_success
+
+
+def test_continue_result_needs_the_result_title_and_the_continue_button():
+    from src.navigation.bagel import continue_result, result_title
+    op = _exit(_operation('常规').ctx)
+    _show(op, 'p9-run-result')
+    assert result_title(op, op.last_screenshot) == 'DEFEAT'
+    assert continue_result(op, op.last_screenshot).result == R.WAIT
+    assert op.ctx.controller.btn_press.call_args_list == [call('xbox_a', press_time=.12)]
+    _show(op, 'hub')  # 继续 alone is not enough; the result title must be there too
+    assert result_title(op, op.last_screenshot) is None
+    assert continue_result(op, op.last_screenshot).result == R.RETRY
+    assert len(op.ctx.controller.btn_press.call_args_list) == 1
+
+
+def test_169_preparation_page_reads_its_containers_and_buttons():
+    from src.navigation.bagel import prepare_containers, prepare_visible, preset_panel_visible
+    op = _operation('常规')
+    op.ctx.controller.frame_geometry = {'source': [2560, 1440]}
+    _show(op, 'prepare-169')
+    assert prepare_visible(op, op.last_screenshot)
+    assert prepare_containers(op, op.last_screenshot) == {'背包数量': '0/15', '安全箱数量': '0/1'}
+    assert not preset_panel_visible(op, op.last_screenshot)
+
+
+def _victory_rows():
+    data = json.loads((FIXTURES / 'result-victory-pad.json').read_text(encoding='utf-8'))
+    return data['ocr']
+
+
+@pytest.mark.parametrize('frame', ['p9-run-result', 'p9-run-result-169'])
+def test_result_title_reads_both_live_defeat_frames(frame):
+    from src.navigation.bagel import result_title
+    op = _operation('常规')
+    _show(op, frame)
+    assert result_title(op, op.last_screenshot) == 'DEFEAT'
+
+
+def test_result_title_reads_the_victory_rows_and_rejects_ambiguous_pages():
+    from src.navigation.bagel import result_title
+    op = _operation('常规')
+    victory = _victory_rows()
+    _rows(op, victory)
+    assert result_title(op, op.last_screenshot) == 'VICTORY'
+    # 撤离点 is misread on some captures (微离点); the page anchor must not depend on it.
+    _rows(op, [{'text': '微离点', 'rect': row['rect']} if row['text'] == '撤离点' else row for row in victory])
+    assert result_title(op, op.last_screenshot) == 'VICTORY'
+    _rows(op, victory + [{'text': 'DEFEAT', 'rect': [860, 150, 234, 46]}])
+    assert result_title(op, op.last_screenshot) is None  # both titles visible
+    _rows(op, [row for row in victory if 'VICTORY' not in row['text']])
+    assert result_title(op, op.last_screenshot) is None  # neither title visible
+    _rows(op, [row for row in victory if row['text'] != '地图'])
+    assert result_title(op, op.last_screenshot) is None  # title alone is not a result page
+
+
+@pytest.mark.parametrize('frame', ['hub', 'prepare', 'p8-run-pause', 'p1-run-hud', 'p9-run-warehouse'])
+def test_result_title_is_none_off_the_result_pages(frame):
+    from src.navigation.bagel import result_title
+    op = _operation('常规')
+    _show(op, frame)
+    assert result_title(op, op.last_screenshot) is None
+
+
+def test_exit_continues_a_victory_page_with_one_a_press():
+    ctx = _operation('常规').ctx
+    op = _exit(ctx)
+    _rows(op, _victory_rows())
+    assert op.open_menu().status == '已到贝果结算'
+    assert op.wait_result().result == R.WAIT
+    assert ctx.controller.btn_press.call_args_list == [call('xbox_a', press_time=.12)]
+
+
+def test_in_run_operation_reports_extraction_and_defeat_differently():
+    from zzz_od.application.bagel.operation.close_search import BagelCloseSearch
+    from zzz_od.application.bagel.operation.operation import BagelOperation
+    ctx = _operation('常规').ctx
+    op = BagelCloseSearch(ctx)
+    _rows(op, _victory_rows())
+    result = op.close_panel()
+    assert result.is_fail and result.status == BagelOperation.STATUS_EXTRACTED
+    _show(op, 'p9-run-result')
+    result = op.close_panel()
+    assert result.is_fail and result.status == BagelOperation.STATUS_DEFEATED
+
+
+def test_extraction_routes_to_the_success_exit_and_keeps_the_failure_counters(monkeypatch):
+    from onedragon.base.operation.operation_base import OperationResult
+    from onedragon.base.operation.operation_round_result import OperationRoundResult
+    from zzz_od.application.bagel import bagel_app
+    from zzz_od.application.bagel.operation.operation import BagelOperation
+    ctx = _operation('常规').ctx
+    app = bagel_app.BagelApp(ctx, SimpleNamespace(is_record=False, blueprint_priority=True), None)
+    app._after_round_wait = Mock()
+    app.consecutive_failures = 2
+    app.route_failures = {'custom:a': 1}
+    app._round_needs_organize = True  # a live run with unsorted pickups would open the backpack here
+    app._round_pickup_presses = 4
+    app._previous_round_result = OperationRoundResult(R.FAIL, status=BagelOperation.STATUS_EXTRACTED)
+    organised = Mock()
+    monkeypatch.setattr(bagel_app, 'BagelOrganizeBackpack', organised)
+    exit_game = Mock()
+    exit_game.return_value.execute.return_value = OperationResult(True, '已继续结算')
+    monkeypatch.setattr(bagel_app, 'BagelExit', exit_game)
+    monkeypatch.setattr(bagel_app, 'release_flow_inputs', Mock())
+    result = app.exit_after_success()
+    assert result.is_success
+    exit_game.assert_called_once_with(ctx)
+    exit_game.return_value.execute.assert_called_once()
+    organised.assert_not_called()
+    assert app.consecutive_failures == 2 and app.route_failures == {'custom:a': 1}
+    app._init_network()
+    app._current_node = app._node_map['执行局内流程']
+    next_node = app._get_next_node(OperationRoundResult(R.FAIL, status=BagelOperation.STATUS_EXTRACTED))
+    assert next_node.cn == '正常局退出'
+    next_node = app._get_next_node(OperationRoundResult(R.FAIL, status=BagelOperation.STATUS_DEFEATED))
+    assert next_node.cn == '失败局退出'

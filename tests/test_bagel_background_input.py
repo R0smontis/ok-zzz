@@ -186,7 +186,7 @@ def test_background_backpack_key_is_not_guessed(monkeypatch: pytest.MonkeyPatch)
     ctx = _ctx(True)
     op = BagelOrganizeBackpack(ctx)
     op.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
-    monkeypatch.setattr(op, 'is_bagel_result', lambda: False)
+    monkeypatch.setattr(operation, 'bagel_result', lambda *_: None)
     monkeypatch.setattr(op, '_has', lambda *_: False)
     monkeypatch.setattr(op, 'in_run_hud', lambda: True)
     assert op.open_backpack().is_fail

@@ -46,8 +46,9 @@ class BagelCloseSearch(BagelOperation):
     @operation_node(name='关闭搜查面板', is_start_node=True)
     def close_panel(self) -> OperationRoundResult:
         """确认面板后点击返回，必须看到局内画面才完成关闭。"""
-        if self.is_bagel_result():
-            return self.round_fail(self.STATUS_DEFEATED)
+        status = self.result_fail_status()
+        if status is not None:
+            return self.round_fail(status)
         has_title = self._has('搜查容器标题') or self._has('电子保险箱标题')
         if not has_title:
             if self.in_run_hud():

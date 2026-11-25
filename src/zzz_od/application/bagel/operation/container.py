@@ -127,8 +127,9 @@ class BagelContainerOperation(BagelOperation):
         observation_wait: float = 0.25, wait_after_interact: float = 0.25,
     ) -> OperationRoundResult:
         """识别面板、限次补按；保险箱连续解锁可缩短观察等待。"""
-        if self.is_bagel_result():
-            return self.round_fail(self.STATUS_DEFEATED)
+        status = self.result_fail_status()
+        if status is not None:
+            return self.round_fail(status)
         state = container_state(self, self.target)
         if state == 'ready':
             return self.round_success('容器已打开')

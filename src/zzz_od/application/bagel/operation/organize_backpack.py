@@ -196,8 +196,9 @@ class BagelOrganizeBackpack(BagelOperation):
     @operation_node(name='打开背包', is_start_node=True, timeout_seconds=10)
     def open_backpack(self) -> OperationRoundResult:
         """局内画面按 B；容器内模式只确认搜查面板仍在，不按键。"""
-        if self.is_bagel_result():
-            return self.round_fail(self.STATUS_DEFEATED)
+        status = self.result_fail_status()
+        if status is not None:
+            return self.round_fail(status)
         if self._backpack_open():
             return self.round_success('背包已打开')
         if self.in_search_panel:
@@ -432,8 +433,9 @@ class BagelOrganizeBackpack(BagelOperation):
     @operation_node(name='关闭背包', timeout_seconds=10)
     def close_backpack(self) -> OperationRoundResult:
         """独立背包页按 esc 关回局内；容器搜查面板模式保留面板交给关闭面板步骤。"""
-        if self.is_bagel_result():
-            return self.round_fail(self.STATUS_DEFEATED)
+        status = self.result_fail_status()
+        if status is not None:
+            return self.round_fail(status)
         if self.in_search_panel:
             previous = self._previous_round_result
             if previous is not None and not previous.is_success:

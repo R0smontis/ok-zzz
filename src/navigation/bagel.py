@@ -1,10 +1,12 @@
 """Controller navigation for the Bagel hub and map-selection screen."""
 import re
+from math import ceil, floor
 
 import cv2
 from onedragon.base.geometry.rectangle import Rect
 from src.controls.gamepad import press
 from src.navigation.common import bump, focus_mask, norm_text, ocr_rows
+from src.runtime.frame_geometry import FrameGeometry
 
 _HUB = Rect(120, 20, 520, 135)
 _HUB_GO = Rect(1190, 770, 1740, 983)
@@ -17,12 +19,10 @@ _LEVELS = {5: '简易', 20: '常规', 40: '困难', 60: '高危'}
 _ENTRY_CANCEL = Rect(685, 585, 961, 677)
 _ENTRY_CONFIRM = Rect(974, 585, 1252, 677)
 _ENTRY_FOOTER = Rect(890, 663, 1055, 730)
-_PAUSE_TABS = Rect(1340, 60, 1910, 136)
-_PAUSE_ACTIONS = Rect(1210, 946, 1610, 1015)
-_PAUSE_EXIT = Rect(1495, 951, 1610, 1009)
-_DEFEAT = Rect(790, 85, 1135, 208)
+# Wide title band: the pad recording shows `×VICTORY×` from x=784, the live frames from x=822.
+_RESULT_TITLE = Rect(778, 85, 1135, 208)
+_RESULT_TITLES = ('VICTORY', 'DEFEAT')
 _RESULT_MAP = Rect(500, 635, 1020, 815)
-_RESULT_A = Rect(826, 886, 905, 954)
 _RESULT_CONTINUE = Rect(815, 883, 1100, 1000)
 _WAREHOUSE_DEPOSIT = Rect(190, 982, 445, 1060)
 _WAREHOUSE_RETURN = Rect(1600, 982, 1855, 1060)
@@ -36,15 +36,37 @@ _PREPARE_GO = Rect(1520, 835, 1850, 975)
 # Include the reference and raised capacity lines, excluding the labels above them.
 _PREPARE_BACKPACK = Rect(1493, 768, 1618, 849)
 _PREPARE_SAFE = Rect(1670, 768, 1790, 849)
-_PREPARE_AGENT_ACTION = Rect(1440, 955, 1640, 1010)
-_PRESET_TITLE = Rect(150, 60, 420, 130)
-_PREPARE_SLOTS = Rect(1000, 230, 1830, 810)
-_PREPARE_UNLOAD = Rect(1280, 955, 1480, 1010)
+
+# Menu pages keep 16:9 around the frame centre. The wide rectangles above were checked on
+# the 16:9 and 16:10 clients; the tight ones below are the 16:10 samples converted to a
+# 16:9 client, so only their 16:10 reading is frame-proven and `_menu` maps them onto
+# whichever client is running.
+_PAUSE_TABS = Rect(1340, 4, 1910, 90)
+_PAUSE_ACTIONS = Rect(1210, 993, 1610, 1070)
+_PAUSE_EXIT = Rect(1495, 998, 1610, 1064)
+_PREPARE_AGENT_ACTION = Rect(1440, 1003, 1640, 1065)
+_PREPARE_UNLOAD = Rect(1280, 1003, 1480, 1065)
+_PREPARE_SLOTS = Rect(1000, 194, 1830, 842)
+_PRESET_TITLE = Rect(150, 4, 420, 83)
 _CAPACITY = re.compile(r'[0-9]+/[0-9]+')
 
 
 def _words(op, screen, rect):
     return [norm_text(row.data, fixes=(('宮', '宫'), ('郏', '郊'))) for row in ocr_rows(op, screen, rect)]
+
+
+def _menu_point(op, x, y):
+    geometry = getattr(op.ctx.controller, 'frame_geometry', None)
+    if not isinstance(geometry, dict) or not geometry.get('source'):
+        return x, y
+    return FrameGeometry(*geometry['source']).ui_point(x, y, anchor=(960, 540))
+
+
+def _menu(op, rect):
+    """Where a rectangle of the 16:9 menu lies in the stretched frame of this client."""
+    x1, y1 = _menu_point(op, rect.x1, rect.y1)
+    x2, y2 = _menu_point(op, rect.x2, rect.y2)
+    return Rect(floor(x1), floor(y1), ceil(x2), ceil(y2))
 
 
 def hub_visible(op, screen):
@@ -80,7 +102,7 @@ def prepare_containers(op, screen):
 
 def preset_panel_visible(op, screen):
     return any(re.fullmatch(r'预设组合[(（][0-9]+/[0-9]+[)）]', word)
-               for word in _words(op, screen, _PRESET_TITLE))
+               for word in _words(op, screen, _menu(op, _PRESET_TITLE)))
 
 
 def open_presets(op, screen):
@@ -89,7 +111,7 @@ def open_presets(op, screen):
         return op.round_success('已打开预设组合')
     if not prepare_visible(op, screen):
         return op.round_retry('未核验备战页，未操作', wait=.5)
-    if '取消出战' in _words(op, screen, _PREPARE_AGENT_ACTION):
+    if '取消出战' in _words(op, screen, _menu(op, _PREPARE_AGENT_ACTION)):
         return _step(op, '_bagel_preset_focus_steps', 'dpad_right', '手柄离开代理人槽')
     if bump(op, '_bagel_preset_steps', 3):
         return op.round_fail('长按 X 未打开预设组合')
@@ -98,10 +120,11 @@ def open_presets(op, screen):
     return op.round_wait('等待预设组合', wait=.8)
 
 
-def _prepare_focus(screen):
-    area = screen[_PREPARE_SLOTS.y1:_PREPARE_SLOTS.y2, _PREPARE_SLOTS.x1:_PREPARE_SLOTS.x2]
+def _prepare_focus(op, screen):
+    slots = _menu(op, _PREPARE_SLOTS)
+    area = screen[slots.y1:slots.y2, slots.x1:slots.x2]
     _, _, stats, _ = cv2.connectedComponentsWithStats(focus_mask(area).astype('uint8'))
-    boxes = [(x + _PREPARE_SLOTS.x1, y + _PREPARE_SLOTS.y1, w, h) for x, y, w, h, _ in stats[1:] if w > 100 and h > 100]
+    boxes = [(x + slots.x1, y + slots.y1, w, h) for x, y, w, h, _ in stats[1:] if w > 100 and h > 100]
     return boxes[0] if len(boxes) == 1 else None
 
 
@@ -109,20 +132,21 @@ def unload_slot(op, screen, center):
     """Short X on the focused, occupied slot sends it to storage; Y on the same slot would sell it."""
     if not prepare_visible(op, screen):
         return op.round_retry('未核验备战页，未操作', wait=.5)
-    box = _prepare_focus(screen)
+    box = _prepare_focus(op, screen)
     if box is None:
         return op.round_retry('未核验备战焦点，未操作', wait=.5)
     x, y, w, h = box
-    in_column, in_row = x <= center.x <= x + w, y <= center.y <= y + h
+    cx, cy = _menu_point(op, center.x, center.y)
+    in_column, in_row = x <= cx <= x + w, y <= cy <= y + h
     if not (in_column and in_row):
         if bump(op, '_bagel_unload_focus_steps', 10):
             return op.round_fail('手柄焦点未能移到待卸槽位')
-        key = (('dpad_right' if center.x > x else 'dpad_left') if not in_column
-               else ('dpad_down' if center.y > y else 'dpad_up'))
+        key = (('dpad_right' if cx > x else 'dpad_left') if not in_column
+               else ('dpad_down' if cy > y else 'dpad_up'))
         if not press(op.ctx, key):
             return op.round_retry('手柄输入未送达', wait=.5)
         return op.round_wait('手柄移动备战焦点', wait=.6)
-    if '放入仓储枢纽' not in _words(op, screen, _PREPARE_UNLOAD):
+    if '放入仓储枢纽' not in _words(op, screen, _menu(op, _PREPARE_UNLOAD)):
         return op.round_fail('焦点槽位没有「放入仓储枢纽」，未操作')
     if not press(op.ctx, 'x'):
         return op.round_retry('手柄输入未送达', wait=.5)
@@ -216,8 +240,8 @@ def field_visible(op, screen):
 
 
 def pause_visible(op, screen):
-    return ({'战况', '设置'} <= set(_words(op, screen, _PAUSE_TABS))
-            and {'脱离卡死', '退出'} <= set(_words(op, screen, _PAUSE_ACTIONS)))
+    return ({'战况', '设置'} <= set(_words(op, screen, _menu(op, _PAUSE_TABS)))
+            and {'脱离卡死', '退出'} <= set(_words(op, screen, _menu(op, _PAUSE_ACTIONS))))
 
 
 def exit_prompt_visible(op, screen):
@@ -226,9 +250,18 @@ def exit_prompt_visible(op, screen):
             and any('仅保留安全箱内物资' in word for word in words))
 
 
-def defeat_visible(op, screen):
-    return ('DEFEAT' in _words(op, screen, _DEFEAT)
-            and '撤离点' in _words(op, screen, _RESULT_MAP))
+def result_title(op, screen):
+    """`VICTORY` or `DEFEAT`; both result pages share one layout and differ in the title.
+
+    A run that ends on the time limit also shows `VICTORY`, so the title is the only
+    outcome evidence. `撤离点` is misread on some frames (`微离点`); the `地图` label of
+    the same block reads cleanly on every captured result page.
+    """
+    words = _words(op, screen, _RESULT_TITLE)
+    titles = [title for title in _RESULT_TITLES if any(title in word for word in words)]
+    if len(titles) != 1 or '地图' not in _words(op, screen, _RESULT_MAP):
+        return None
+    return titles[0]
 
 
 def result_continue_visible(op, screen):
@@ -241,7 +274,7 @@ def warehouse_visible(op, screen):
 
 
 def exit_from_pause(op, screen):
-    if not pause_visible(op, screen) or 'Y' not in _words(op, screen, _PAUSE_EXIT):
+    if not pause_visible(op, screen) or 'Y' not in _words(op, screen, _menu(op, _PAUSE_EXIT)):
         return op.round_retry('未核验贝果暂停菜单，未操作', wait=.5)
     if not press(op.ctx, 'y'):
         return op.round_retry('手柄输入未送达', wait=.5)
@@ -250,9 +283,11 @@ def exit_from_pause(op, screen):
 
 
 def continue_result(op, screen):
-    if (not defeat_visible(op, screen) or not result_continue_visible(op, screen)
-            or 'A' not in _words(op, screen, _RESULT_A)):
-        return op.round_retry('未核验失败结算与继续键，未操作', wait=.5)
+    # The 继续 keycap is a single glyph the crop OCR reads only by luck: it is missing on
+    # the 16:10 live frame and on all third-party VICTORY frames, while the title and
+    # 继续 read everywhere. 继续 is the only control on this page, so those two decide.
+    if result_title(op, screen) is None or not result_continue_visible(op, screen):
+        return op.round_retry('未核验结算页与继续键，未操作', wait=.5)
     if not press(op.ctx, 'a'):
         return op.round_retry('手柄输入未送达', wait=.5)
     op._bagel_result_a = 1

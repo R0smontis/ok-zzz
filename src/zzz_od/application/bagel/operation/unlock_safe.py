@@ -82,8 +82,9 @@ class BagelUnlockSafe(BagelContainerOperation):
         """已有搜查或解锁面板则跳过，否则按共用预算打开保险箱。"""
         if self.round_by_find_area(self.last_screenshot, '贝果-局内', '大保险解锁提示').is_success:
             return self._unlock_ready()
-        if self.is_bagel_result():
-            return self.round_fail(self.STATUS_DEFEATED)
+        status = self.result_fail_status()
+        if status is not None:
+            return self.round_fail(status)
         if self._search_ready():
             return self.round_success(self.STATUS_UNLOCKED)
         result = self._open_container()
@@ -97,8 +98,9 @@ class BagelUnlockSafe(BagelContainerOperation):
         """确认解锁界面；进入前允许限次补按或申请重新靠近。"""
         if self.round_by_find_area(self.last_screenshot, '贝果-局内', '大保险解锁提示').is_success:
             return self._unlock_ready()
-        if self.is_bagel_result():
-            return self.round_fail(self.STATUS_DEFEATED)
+        status = self.result_fail_status()
+        if status is not None:
+            return self.round_fail(status)
         if self._search_ready():
             return self.round_success(self.STATUS_UNLOCKED)
         result = self._open_container()
@@ -120,8 +122,9 @@ class BagelUnlockSafe(BagelContainerOperation):
         if not self.round_by_find_area(
             self.last_screenshot, '贝果-局内', '大保险解锁提示',
         ).is_success:
-            if self.is_bagel_result():
-                return self.round_fail(self.STATUS_DEFEATED)
+            status = self.result_fail_status()
+            if status is not None:
+                return self.round_fail(status)
             return self.round_success(self.STATUS_UNLOCKED)
         return self.round_wait(self._observe_ring(), wait=0.02)
 
@@ -149,8 +152,9 @@ class BagelUnlockSafe(BagelContainerOperation):
     @operation_node(name='等待电子保险箱搜查面板', timeout_seconds=20)
     def wait_search(self) -> OperationRoundResult:
         """解锁成功后进入电子保险箱搜查；不补按 F，避免全部拾取。"""
-        if self.is_bagel_result():
-            return self.round_fail(self.STATUS_DEFEATED)
+        status = self.result_fail_status()
+        if status is not None:
+            return self.round_fail(status)
         if self._search_ready():
             return self.round_success(self.STATUS_UNLOCKED)
         if self.round_by_find_area(self.last_screenshot, '贝果-局内', '电子保险箱标题').is_success:
