@@ -269,12 +269,22 @@ class BagelEnter(BagelOperation):
     def open_hub(self) -> OperationRoundResult:
         """首次重建快捷手册入口；后续各局复用已打开的贝果页面。"""
         if pad_driven(self.ctx):
-            from src.navigation.bagel import map_selection, prepare_visible
+            from src.navigation.bagel import map_selection, prepare_visible, warehouse_visible
             at_prepare = prepare_visible(self, self.last_screenshot)
             at_map = map_selection(self, self.last_screenshot) is not None
+            at_warehouse = warehouse_visible(self, self.last_screenshot)
         else:
             at_prepare = self._has('预设组合', '贝果-备战')
             at_map = self._has('前往备战', '贝果-选图')
+            at_warehouse = all(self._has(area, '贝果-仓库') for area in ('放入仓库', '返回研究站'))
+        if at_warehouse:
+            # 启动恢复把遗留局退到了结算仓库；空安全箱不转存，这里自己按 Start 返回入口，
+            # 不能交给通用返回大世界：那张页面没有 B 动作，只会连按 B 直到超时。
+            if pad_driven(self.ctx):
+                from src.navigation.bagel import return_from_warehouse
+                return return_from_warehouse(self, self.last_screenshot)
+            return self.round_by_find_and_click_area(
+                self.last_screenshot, '贝果-仓库', '返回研究站', success_wait=1)
         at_main = self._at_main_page()
         if not self.prepare_shortcut_entry:
             if at_prepare:

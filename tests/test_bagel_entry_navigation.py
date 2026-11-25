@@ -503,6 +503,20 @@ def test_pad_exit_confirm_presses_a_on_a_native_16_9_client_through_the_real_ocr
         assert '选择' in _words(op, older, _ENTRY_FOOTER), name
 
 
+def test_open_hub_leaves_the_settlement_warehouse_the_startup_recovery_stopped_at():
+    """2026-11-25 19:14 live: after the leftover run was exited, the hub step pressed B 60 times.
+
+    The startup recovery ends on the Bagel warehouse page. An empty safe box skips the
+    deposit, so 打开贝果主页面 must recognise that page itself and press Start
+    (返回研究站): the page has no B action, so the generic world recovery only timed out.
+    """
+    op = _operation('常规')
+    _show(op, 'p9-run-warehouse-169')
+    result = op.open_hub()
+    assert result.is_success and result.status == '已请求返回研究站'
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
+
+
 def test_time_low_routes_to_the_success_exit_without_organising_or_counting_a_failure(monkeypatch):
     from onedragon.base.operation.operation_base import OperationResult
     from onedragon.base.operation.operation_round_result import OperationRoundResult
