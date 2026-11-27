@@ -128,7 +128,13 @@ _PRESET_HEADER_NOISE: frozenset[str] = frozenset({'LS', 'X', '×', '详情', 'x'
 
 
 def preset_page(op, screen) -> tuple[int, int] | None:
-    """预设面板的当前页与总页数；面板不在或页数读不出时返回 None。"""
+    """预设面板标题括号里的两个数字；面板不在或读不出时返回 None。
+
+    注意：``(2/5)`` 的含义没有实机证据——可能是当前页/总页数，也可能是
+    已应用件数/总件数，**不能当作可翻页的依据**。预设面板的 LS 键帽旁是
+    铅笔图标（改名键），面板没有任何已核验的翻页手段。本函数只作原始读数，
+    目前没有生产调用方。
+    """
     for word in _words(op, screen, _menu(op, _PRESET_TITLE)):
         match = re.fullmatch(r'预设组合[(（]([0-9]+)/([0-9]+)[)）]', word)
         if match is not None:

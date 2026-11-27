@@ -172,19 +172,190 @@ def test_countdown_visible_title_and_subtitle():
 
 # ── BagelChooseLoadout 步进逻辑 ─────────────────────────
 
-def test_loadout_matches_target_on_current_page():
-    screen, ocr = _preset_screen()
+def _loadout_harness(monkeypatch, cards, focus, panel_visible=True, prepare=False):
+    """可控的预设面板环境：固定的卡片读数与焦点读数（测试内可再覆盖为动态）。
+
+    Returns:
+        (loadout, op, presses)：presses 记录所有手柄按键。
+    """
+    import src.navigation.bagel as nav
     ctx = Mock()
     ctx.controller.frame_geometry = {'source': [3024, 1898]}
     ctx.controller.background_mode = True
+    ctx.game_config.background_gamepad_type = 'xbox'
+    presses = []
+
+    def fake_press(ctx_arg, button, duration=.12):
+        presses.append((button, duration))
+        return True
+
+    monkeypatch.setattr('src.controls.gamepad.press', fake_press)
+    monkeypatch.setattr(nav, 'preset_panel_visible', lambda op, screen: panel_visible)
+    monkeypatch.setattr(nav, 'preset_cards', lambda op, screen: cards)
+    monkeypatch.setattr(nav, 'preset_focused_card', lambda op, screen: focus)
+    monkeypatch.setattr(nav, 'prepare_visible', lambda op, screen: prepare)
+
     op = Mock()
     op.ctx = ctx
-    _ocr_rows(op, ocr)
-    loadout = BagelChooseLoadout(ctx, '0')  # 卡 0 显示名就是「0」
-    # 面板已打开且目标卡已聚焦 → 应该进入按 A 分支或核验分支
-    outcome = loadout.step(op, screen)
-    # 不崩渍且返回合法值即可；具体分支依赖 mock 细节
-    assert outcome in (None, 'done') or isinstance(outcome, str)
+    loadout = BagelChooseLoadout(ctx, '跑刀套')
+    return loadout, op, presses
+
+
+def test_loadout_no_match_stops_without_pagination(monkeypatch):
+    """目标不在可见卡：立即停止，绝不翻页（没有已核验的翻页手段）。"""
+    loadout, op, presses = _loadout_harness(
+        monkeypatch,
+        [('未命名方案', '6600'), ('备用', '100'), ('第三套', '200')],
+        0,
+    )
+    outcome = loadout.step(op, None)
+    assert isinstance(outcome, str) and outcome != 'done'
+    assert '翻页' in outcome
+    assert presses == []  # 没有发出任何按键，特别是没有 ls_right
+
+
+def test_loadout_incomplete_names_stop_even_with_unique_hit(monkeypatch):
+    """有卡名称读不出（空串）时视野不完整：即使目标唯一命中也停止。"""
+    loadout, op, presses = _loadout_harness(
+        monkeypatch,
+        [('跑刀套', '6600'), ('', '29500'), ('未命名方案', '')],
+        0,
+    )
+    outcome = loadout.step(op, None)
+    assert isinstance(outcome, str) and outcome != 'done'
+    assert '视野不完整' in outcome or '读不出' in outcome
+    assert ('a', .12) not in presses
+
+
+def test_loadout_verified_focus_presses_a(monkeypatch):
+    """当帧焦点核验在目标卡：立即按 A，不按 Y 或 LS。"""
+    loadout, op, presses = _loadout_harness(
+        monkeypatch,
+        [('跑刀套', '6600'), ('备用', '100'), ('第三套', '200')],
+        0,
+    )
+    outcome = loadout.step(op, None)
+    assert outcome is None  # 按 A 后等待面板关闭
+    assert presses == [('a', .12)]
+    assert not any(btn in ('y', 'ls_right', 'ls_left') for btn, _ in presses)
+
+
+def test_loadout_direction_step_verified_then_applies(monkeypatch):
+    """方向步进核验通过（焦点 0→1）后允许继续，焦点到目标卡后按 A。"""
+    cards = [('备用', '100'), ('跑刀套', '6600'), ('第三套', '200')]
+    state = {'focus': 0, 'cards': cards}
+    loadout, op, presses = _loadout_harness(monkeypatch, cards, state['focus'])
+
+    import src.navigation.bagel as nav
+    # 焦点读数改为动态
+    monkeypatch.setattr(nav, 'preset_focused_card', lambda op, screen: state['focus'])
+
+    # 第 1 帧：焦点 0，目标卡 1 → 按 dpad_right
+    outcome = loadout.step(op, None)
+    assert outcome is None
+    assert presses == [('dpad_right', .12)]
+
+    # 第 2 帧：焦点不动（仍为 0）→ 步进失败，绝不再按
+    outcome = loadout.step(op, None)
+    assert isinstance(outcome, str) and '不能移动卡焦点' in outcome
+    assert len(presses) == 1  # 没有第二次按键
+
+
+def test_loadout_direction_step_unexpected_focus_aborts(monkeypatch):
+    """方向步进后焦点跳到意外的卡：中止，绝不再按。"""
+    cards = [('备用', '100'), ('跑刀套', '6600'), ('第三套', '200')]
+    state = {'focus': 0}
+    loadout, op, presses = _loadout_harness(monkeypatch, cards, 0)
+    import src.navigation.bagel as nav
+    monkeypatch.setattr(nav, 'preset_focused_card', lambda op, screen: state['focus'])
+
+    outcome = loadout.step(op, None)
+    assert presses == [('dpad_right', .12)]
+    # 焦点跳到卡 2（跳格）→ 中止
+    state['focus'] = 2
+    outcome = loadout.step(op, None)
+    assert isinstance(outcome, str) and '意外' in outcome
+    assert len(presses) == 1
+
+
+def test_loadout_direction_step_unreadable_focus_aborts(monkeypatch):
+    """方向步进后焦点高亮带读不出：中止，绝不再按。"""
+    cards = [('备用', '100'), ('跑刀套', '6600'), ('第三套', '200')]
+    state = {'focus': 0}
+    loadout, op, presses = _loadout_harness(monkeypatch, cards, 0)
+    import src.navigation.bagel as nav
+    monkeypatch.setattr(nav, 'preset_focused_card', lambda op, screen: state['focus'])
+
+    outcome = loadout.step(op, None)
+    assert presses == [('dpad_right', .12)]
+    state['focus'] = None
+    outcome = loadout.step(op, None)
+    assert isinstance(outcome, str) and '读不出' in outcome
+    assert len(presses) == 1
+
+
+def test_loadout_multi_step_navigation_with_verification(monkeypatch):
+    """逐步核验的多步导航：每步核验通过才按下一步，到目标卡按 A。"""
+    cards = [('备用', '100'), ('中间', '200'), ('跑刀套', '6600')]
+    state = {'focus': 0}
+    loadout, op, presses = _loadout_harness(monkeypatch, cards, 0)
+    import src.navigation.bagel as nav
+    monkeypatch.setattr(nav, 'preset_focused_card', lambda op, screen: state['focus'])
+
+    # 帧 1：焦点 0，目标 2 → 按 dpad_right
+    assert loadout.step(op, None) is None
+    assert presses == [('dpad_right', .12)]
+    # 帧 2：焦点核验到 1（步进通过）→ 同一帧继续：焦点 1 != 目标 2 → 再按 dpad_right
+    state['focus'] = 1
+    assert loadout.step(op, None) is None
+    assert presses == [('dpad_right', .12), ('dpad_right', .12)]
+    # 帧 3：焦点核验到 2（步进通过）→ 焦点 == 目标 → 按 A
+    state['focus'] = 2
+    assert loadout.step(op, None) is None
+    assert presses[-1] == ('a', .12)
+    assert not any(btn in ('y', 'ls_right', 'ls_left') for btn, _ in presses)
+
+
+def test_loadout_panel_close_alone_is_not_success(monkeypatch):
+    """按 A 后面板关闭但备战页核验不上：不算成功，超时后失败。"""
+    loadout, op, presses = _loadout_harness(
+        monkeypatch,
+        [('跑刀套', '6600'), ('备用', '100'), ('第三套', '200')],
+        0,
+        panel_visible=True, prepare=False,
+    )
+    import src.navigation.bagel as nav
+    # 第 1 帧：面板在，焦点核验 → 按 A
+    assert loadout.step(op, None) is None
+    assert presses == [('a', .12)]
+    # 面板关闭但备战页核验不上（可能有未知弹窗）
+    monkeypatch.setattr(nav, 'preset_panel_visible', lambda op, screen: False)
+    # 立即问：还在等待期，返回 None
+    loadout._applied_at -= 0  # 保持时间
+    outcome = loadout.step(op, None)
+    assert outcome is None
+    # 超时后：失败，不报成功
+    loadout._applied_at -= 11
+    outcome = loadout.step(op, None)
+    assert isinstance(outcome, str) and outcome != 'done'
+
+
+def test_loadout_panel_close_with_prepare_verified_is_done(monkeypatch):
+    """按 A 后面板关闭且备战页正面核验可读：成功。"""
+    loadout, op, presses = _loadout_harness(
+        monkeypatch,
+        [('跑刀套', '6600'), ('备用', '100'), ('第三套', '200')],
+        0,
+        panel_visible=True, prepare=False,
+    )
+    import src.navigation.bagel as nav
+    assert loadout.step(op, None) is None
+    assert presses == [('a', .12)]
+    # 面板关闭 + 备战页核验通过
+    monkeypatch.setattr(nav, 'preset_panel_visible', lambda op, screen: False)
+    monkeypatch.setattr(nav, 'prepare_visible', lambda op, screen: True)
+    outcome = loadout.step(op, None)
+    assert outcome == 'done'
 
 
 def test_loadout_unique_match_guard():
@@ -215,13 +386,13 @@ def test_extract_constants():
 
 # ── app 层预算构造 ────────────────────────────────────
 
-def test_extraction_budget_only_in_extract_mode():
+def test_extraction_budget_only_in_loadout_modes():
     from zzz_od.application.bagel.bagel_app import BagelApp
     ctx = Mock()
     app = BagelApp.__new__(BagelApp)
-    app.config = SimpleNamespace(is_extract=False)
+    app.config = SimpleNamespace(uses_loadout=False)
     assert app._extraction_budget() is None
-    app.config = SimpleNamespace(is_extract=True, run_difficulty='困难')
+    app.config = SimpleNamespace(uses_loadout=True, run_difficulty='困难')
     budget = app._extraction_budget()
     assert budget is not None
     assert budget.threshold == 300 + 120
