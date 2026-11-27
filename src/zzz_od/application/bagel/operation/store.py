@@ -712,7 +712,7 @@ class BagelStoreSafe(BagelOperation):
         if not stack_icon_unchanged(before, after, destination):
             self._stack_blocked.add((source_index, destination_index))
             self._clear_pending()
-            self._drag_item(destination, source)
+            self._drag_item(destination, source, force_drag=True)
             log.warning(
                 '贝果入箱：叠放后安全箱第 %s 格图标变了，不是同一种物品，已把该格拖回结果格 %s',
                 destination_index + 1, source_index + 1,
@@ -769,12 +769,19 @@ class BagelStoreSafe(BagelOperation):
         """装箱结束时按画面覆盖账本里的安全箱物品；只用于统计日志。"""
         record_safe_items(self.ctx, self.last_screenshot, self.ledger)
 
-    def _drag_item(self, source: Point, destination: Point) -> None:
-        """先按住再移动，给游戏时间抓起物品，避免拖成结果列表滚动。"""
+    def _drag_item(self, source: Point, destination: Point, *, force_drag: bool = False) -> None:
+        """后台先双击、重试再拖拽；前台沿用拖拽。核对环节只看画面，不分辨搬运方式。"""
         self._panel_guard.reset()
-        # 每次发出拖拽都重新给一次「等面板稳住」的预算：开局等面板铺开、
-        # 拖后等物品落地是两段独立动画，不能把前者的时长算进后者的上限。
+        # 每次发出搬运都重新给一次「等面板稳住」的预算：开局等面板铺开、
+        # 搬后等物品落地是两段独立动画，不能把前者的时长算进后者的上限。
         self._panel_wait_since = None
+        if self.ctx.controller.background_mode and self._drag_repeated == 0 and not force_drag:
+            # 2026-11-27 实机：后台窗口消息拖拽在搜查面板 8/8 次画面零变化（两件物品
+            # 各首次+3 次重拖），拖拽在此界面不生效；同场的窗口消息点击在菜单链路
+            # 一直有效。键鼠模式提示行有「双击搬运」，双击是同面板自带的转存手势，
+            # 且只对源格发出、结果由画面核对兜底，双击错了方向也计不了成功。
+            self._double_click_source(source)
+            return
         timing = (
             self.BACKGROUND_DRAG_TIMING
             if self.ctx.controller.background_mode
@@ -783,6 +790,14 @@ class BagelStoreSafe(BagelOperation):
         self.ctx.controller.drag_to(
             end=destination, start=source, timing=timing,
         )
+
+    def _double_click_source(self, source: Point) -> None:
+        """向结果格发一组窗口消息双击；识别后立即双击会只开关详情，先留间隔。"""
+        time.sleep(0.5)
+        log.info('贝果入箱：后台双击结果格 %s 尝试搬运', source.tuple())
+        self.ctx.controller.click(source, press_time=0.08)
+        time.sleep(0.11)
+        self.ctx.controller.click(source, press_time=0.08)
 
     def _drag_visually_ok(
         self,

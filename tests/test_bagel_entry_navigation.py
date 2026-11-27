@@ -503,6 +503,29 @@ def test_pad_exit_confirm_presses_a_on_a_native_16_9_client_through_the_real_ocr
         assert '选择' in _words(op, older, _ENTRY_FOOTER), name
 
 
+def test_live_incident_frames_pass_their_gates_through_the_real_ocr(real_ocr):
+    """2026-11-27 probe 真帧：DEFEAT 页能读出标题与「继续」、仓库页能过 warehouse_visible。
+
+    这两张是退出超时现场的实机帧（1920×1080 原生）。退出失败的根因是点按被入场动画
+    吃掉后不重按，不是识别门本身——这里用真 OCR 后端核对识别门在真帧上确实能过，
+    防止「修错地方」。
+    """
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+    from src.navigation.bagel import result_continue_visible, result_title, warehouse_visible
+    ctx = _operation('常规').ctx
+    ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    ctx.controller.frame_geometry = {'source': [1920, 1080]}
+    op = _exit(ctx)
+
+    defeat = cv2.cvtColor(cv2.imread(str(FIXTURES / 'p13-run-result-defeat-live.png')), cv2.COLOR_BGR2RGB)
+    assert result_title(op, defeat) == 'DEFEAT'
+    assert result_continue_visible(op, defeat)
+
+    warehouse = cv2.cvtColor(cv2.imread(str(FIXTURES / 'p13-warehouse-live.png')), cv2.COLOR_BGR2RGB)
+    assert warehouse_visible(op, warehouse)
+    assert result_title(op, warehouse) is None  # 仓库页不再补按 A
+
+
 def test_open_hub_leaves_the_settlement_warehouse_the_startup_recovery_stopped_at():
     """2026-11-25 19:14 live: after the leftover run was exited, the hub step pressed B 60 times.
 
@@ -562,3 +585,84 @@ def test_time_low_routes_to_the_success_exit_without_organising_or_counting_a_fa
         OperationRoundResult(R.FAIL, status=BagelRouteWalker.STATUS_TIME_LOW)).cn == '正常局退出'
     assert app._get_next_node(
         OperationRoundResult(R.FAIL, status=BagelOperation.STATUS_DEFEATED)).cn == '失败局退出'
+
+
+def test_continue_result_represses_while_the_result_page_stays(monkeypatch):
+    """2026-11-27 实机：结算页入场动画吃掉第一次点按，单次点按空等 40 秒超时。
+    页面仍在就按 2 秒间隔补按，上限 5 次；进入仓库后不再点按。"""
+    import src.navigation.bagel as nav
+    ctx = _operation('常规').ctx
+    op = _exit(ctx)
+    clock = Mock()
+    clock.monotonic.return_value = 1000.0
+    monkeypatch.setattr(nav, 'time', clock)
+    _show(op, 'p9-run-result')
+
+    assert op.wait_result().result == R.WAIT
+    assert ctx.controller.btn_press.call_args_list == [call('xbox_a', press_time=.12)]
+
+    # 同一页 1 秒后：间隔未到，不补按
+    clock.monotonic.return_value = 1001.0
+    assert op.wait_result().result == R.WAIT
+    assert len(ctx.controller.btn_press.call_args_list) == 1
+
+    # 同一页 2 秒后：补按第二次
+    clock.monotonic.return_value = 1002.1
+    assert op.wait_result().result == R.WAIT
+    assert len(ctx.controller.btn_press.call_args_list) == 2
+
+    # 按满上限后不再点按，空等节点超时
+    for stamp in (1004.2, 1006.3, 1008.4):
+        clock.monotonic.return_value = stamp
+        op.wait_result()
+    assert len(ctx.controller.btn_press.call_args_list) == 5
+    clock.monotonic.return_value = 1010.5
+    assert op.wait_result().result == R.WAIT
+    assert len(ctx.controller.btn_press.call_args_list) == 5
+
+    # 仓库页出现后：立刻成功，不再点按
+    _show(op, 'p9-run-warehouse')
+    assert op.wait_result().is_success
+    assert len(ctx.controller.btn_press.call_args_list) == 5
+
+
+def test_store_first_background_transfer_double_clicks_then_falls_back_to_drag(monkeypatch):
+    """2026-11-27 实机：后台窗口消息拖拽在搜查面板 8/8 次零变化。后台首次搬运
+    改发双击，重试才回退到拖拽；前台仍直接拖拽。"""
+    from zzz_od.application.bagel.operation.store import BagelStoreSafe
+    from onedragon.base.geometry.point import Point
+    ctx = Mock()
+    ctx.controller.background_mode = True
+    op = BagelStoreSafe(ctx)
+    op._after_round_wait = Mock()
+    monkeypatch.setattr('zzz_od.application.bagel.operation.store.time.sleep', lambda *_: None)
+
+    source, destination = Point(1353, 245), Point(259, 898)
+    op._drag_item(source, destination)
+    assert ctx.controller.click.call_args_list == [
+        call(source, press_time=0.08), call(source, press_time=0.08),
+    ]
+    ctx.controller.drag_to.assert_not_called()
+
+    # 重拖（_drag_repeated >= 1）回退到拖拽
+    op._drag_repeated = 1
+    op._drag_item(source, destination)
+    assert ctx.controller.drag_to.call_count == 1
+    assert len(ctx.controller.click.call_args_list) == 2
+
+    # 叠放复原的反向搬运强制拖拽，不走双击
+    op._drag_repeated = 0
+    ctx.controller.drag_to.reset_mock()
+    ctx.controller.click.reset_mock()
+    op._drag_item(destination, source, force_drag=True)
+    ctx.controller.click.assert_not_called()
+    assert ctx.controller.drag_to.call_count == 1
+
+    # 前台键鼠：首次也是拖拽
+    ctx2 = Mock()
+    ctx2.controller.background_mode = False
+    op2 = BagelStoreSafe(ctx2)
+    monkeypatch.setattr('zzz_od.application.bagel.operation.store.time.sleep', lambda *_: None)
+    op2._drag_item(source, destination)
+    ctx2.controller.click.assert_not_called()
+    assert ctx2.controller.drag_to.call_count == 1

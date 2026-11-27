@@ -34,6 +34,7 @@ class BagelExit(BagelOperation):
         """为打开暂停菜单已经按了几次 ESC。"""
         self._bagel_exit_y = 0
         self._bagel_result_a = 0
+        self._bagel_result_a_at = 0.0
 
     def handle_init(self) -> None:
         """同一操作再次运行时清零面板和菜单的按键计数。"""
@@ -42,6 +43,7 @@ class BagelExit(BagelOperation):
         self.menu_esc_presses = 0
         self._bagel_exit_y = 0
         self._bagel_result_a = 0
+        self._bagel_result_a_at = 0.0
 
     def _at_settle_warehouse(self) -> bool:
         """结算仓库的两个按钮都在才算到仓库，避免过渡画面误判。"""
@@ -165,8 +167,8 @@ class BagelExit(BagelOperation):
             from src.navigation.bagel import continue_result
             if self._at_settle_warehouse() or self._has('标题', '贝果-拟态单质提示'):
                 return self.round_success('已继续结算')
-            if self._bagel_result_a:
-                return self.round_wait('等待结算仓库', wait=.5)
+            # 不再按「已按过一次」空等：结算页入场动画会吃掉第一次点按，
+            # continue_result 自己按间隔补按并在页面消失后停止点按。
             return continue_result(self, self.last_screenshot)
         if self.is_bagel_result():
             return self.round_by_find_and_click_area(

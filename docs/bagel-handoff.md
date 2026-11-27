@@ -294,6 +294,7 @@ dc07d33 fix: read complete compendium tab labels
 ## 已知问题
 
 - **16:9 与 16:10 的小 rect 不是同一套像素**：`_ENTRY_FOOTER` 今晚就是这么坏的（16:10 采样 y 663–730，在 16:9 上把 `A 选择` 裁掉，`890d5ab` 加宽到 880,640,1120,770）。同类仍在 16:10 采样的还有 `_PREPARE_AGENT_ACTION`（备战代理人动作）、`_PREPARE_UNLOAD`（卸下页脚）、`_PREPARE_SLOTS`（备战槽位框）、`_PRESET_TITLE`（预设标题）。暂停页签/操作/退出键三条今晚在 1920×1080 上 17/17 命中，暂可放心。
+- **2026-11-27 probe 两个实机 bug 已离线修复**：(1) 后台窗口消息**拖拽**在搜查面板 8/8 次画面零变化（两件物品各首次+3 次重拖，probe 摘要里「一件成功」是误读，物流水显示全部失败），后台首次搬运改发**双击**（键鼠提示行有「双击搬运」，菜单链路证明窗口消息点击有效；双击在手柄面板的效果仍无实机帧，由画面核对兜底，重试回退拖拽）；(2) 结算页「继续」第一次点按被入场动画吃掉后 `_bagel_result_a` 锁存不重按，DEFEAT 页空等 40 秒超时——`continue_result` 改为按 2s 间隔补按、上限 5 次、页面消失即停（手动补按同一枚 xbox_a 当场生效，证明键正确）。回归：`test_continue_result_represses_while_the_result_page_stays`、`test_store_first_background_transfer_double_clicks_then_falls_back_to_drag`、`test_live_incident_frames_pass_their_gates_through_the_real_ocr`（真 OCR + 现场帧 `p13-*`）。**双击搬运在手柄面板未经实机验证，下次 probe 的首要观测点。**
 - **常规雅努斯的出生点观察**：本账号 17/17 都在改建工程区（11:46 一局 + 19:27–19:45 十六局）。**这是观察，不是规则**；如果它成立，录像店／白鸽工地站那两条「非高危」路线在常规永远走不到。
 - **`ANCHOR_MISS` 重开没有上限**：出生点没有开启路线时任务会一直「入场→退出→重开」，每圈 65–71 秒，只有手动 `task_stop` 能停（`usage.py` 的提示也是这么写的）。
 - **后台备战仓库转存（背包/安全箱有物时的清空）没有手柄方案**，`BagelClearLoadout` 会明确失败停止。

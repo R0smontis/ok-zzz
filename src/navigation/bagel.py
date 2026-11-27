@@ -1,5 +1,6 @@
 """Controller navigation for the Bagel hub and map-selection screen."""
 import re
+import time
 from math import ceil, floor
 
 import cv2
@@ -33,6 +34,11 @@ _WAREHOUSE_CAPACITY = Rect(1040, 184, 1280, 267)
 _HUD_HEALTH = Rect(220, 45, 355, 113)
 _HUD_PAD = Rect(1700, 1005, 1840, 1060)
 _EXIT_TEXT = Rect(650, 469, 1290, 575)
+
+# 结算页「继续」点按的补按间隔与上限：页面入场动画会吃掉第一次点按（2026-11-27 实机），
+# 按间隔补按几次；每次点按前都重新核验标题与「继续」，进仓库后不会再按。
+RESULT_CONTINUE_PRESS_SECONDS: float = 2.0
+RESULT_CONTINUE_PRESS_LIMIT: int = 5
 
 _PREPARE_PRESET = Rect(995, 835, 1290, 975)
 _PREPARE_GO = Rect(1520, 835, 1850, 975)
@@ -295,11 +301,23 @@ def continue_result(op, screen):
     # The 继续 keycap is a single glyph the crop OCR reads only in the 1-px-exact rectangle it
     # was sampled with; one pixel off it is gone, and it is absent on every third-party
     # VICTORY frame, while the title and 继续 read everywhere. Those two decide instead.
+    #
+    # 2026-11-27 实机：结算页入场动画吃掉第一次点按（送达≠生效），DEFEAT 页停留 40 秒
+    # 直到超时；手动补按同一枚 xbox_a 立刻进仓库。页面仍在就按间隔补按，上限后到点
+    # 由节点超时判失败。补按只在标题与「继续」同时可见时发出，进到仓库后不会再按。
     if result_title(op, screen) is None or not result_continue_visible(op, screen):
         return op.round_retry('未核验结算页与继续键，未操作', wait=.5)
+    now = time.monotonic()
+    presses = getattr(op, '_bagel_result_a', 0)
+    if presses:
+        if presses >= RESULT_CONTINUE_PRESS_LIMIT:
+            return op.round_wait('结算页点按继续未生效，等待节点超时', wait=.6)
+        if now - getattr(op, '_bagel_result_a_at', 0.0) < RESULT_CONTINUE_PRESS_SECONDS:
+            return op.round_wait('等待结算仓库', wait=.6)
     if not press(op.ctx, 'a'):
         return op.round_retry('手柄输入未送达', wait=.5)
-    op._bagel_result_a = 1
+    op._bagel_result_a = presses + 1
+    op._bagel_result_a_at = now
     return op.round_wait('等待结算仓库', wait=.6)
 
 
