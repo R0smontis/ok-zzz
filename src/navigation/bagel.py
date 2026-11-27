@@ -200,6 +200,49 @@ def match_preset_card(cards: list[tuple[str, str]], target: str) -> int | None:
     ]
     return hits[0] if len(hits) == 1 else None
 
+# 预设卡焦点：聚焦卡的卡头顶缘有一条横贯整个卡宽的黄色高亮带。
+# 实测 `p12-preset-panel`（16:10 实机帧归一化到 1920×1080）第 0 卡在帧内
+# y 194-198 横贯 x 86-789 密度 0.94-0.98，其余卡同一位置为 0.00；
+# 按 ui_point 逆映射回 16:9 参考系是 y≈154-158（卡头矩形 y 160-261 的正上方贴边）。
+# 采样带取参考系 y 150-163：密度约 5/13≈0.38（聚焦）对 0.00（未聚焦），阈值 0.2。
+# 金色价值数字（6600/29500）颜色与焦点黄相近，但价值行在它下方 40+ 像素，采样带错开。
+_PRESET_FOCUS_BAND_Y: tuple[int, int] = (150, 163)
+#: 聚焦带宽高亮密度的下限：实测聚焦卡约 0.38、未聚焦卡 0.00，阈值取中间偏下。
+_PRESET_FOCUS_MIN: float = 0.2
+
+
+def _preset_card_edges() -> list[tuple[int, int]]:
+    """一页内各卡的 16:9 参考系 (左缘, 右缘)；与 preset_cards 同一套卡几何。"""
+    edges = []
+    for index in range(_PRESET_CARD_MAX):
+        x1 = _PRESET_CARD_X0 + index * _PRESET_CARD_PITCH
+        if x1 >= 1920 - 100:
+            break
+        edges.append((x1, min(x1 + _PRESET_CARD_WIDTH, 1920)))
+    return edges
+
+
+def preset_focused_card(op, screen) -> int | None:
+    """唯一带卡头高亮带的卡序号（本页 0 起）；零张或多张都返回 None。
+
+    证据：`p12-preset-panel` 实机帧第 0 卡卡头有横贯卡宽的黄色高亮带
+    （y≈192-202 密度 0.59），其余卡同一位置为 0.00。
+
+    TODO(unverified): 高亮带随焦点移动的行为（是否立刻切换、是否有动画）
+    没有实机帧；只保证静态下唯一聚焦卡可读。
+    """
+    hits = []
+    y1, y2 = _PRESET_FOCUS_BAND_Y
+    for index, (x1, x2) in enumerate(_preset_card_edges()):
+        xa, ya = _menu_point(op, x1 + 20, y1)
+        xb, yb = _menu_point(op, x2 - 20, y2)
+        band = screen[floor(ya):ceil(yb), floor(xa):ceil(xb)]
+        if band.size == 0:
+            continue
+        if float(focus_mask(band).mean()) >= _PRESET_FOCUS_MIN:
+            hits.append(index)
+    return hits[0] if len(hits) == 1 else None
+
 
 def open_presets(op, screen):
     """Held X opens the presets; a short X on a focused agent removes that agent, so leave the agent column first."""

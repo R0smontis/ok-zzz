@@ -22,6 +22,7 @@ class App_Bagel(AppTaskBase):
             'difficulty': '高危',
             'keycard_reserve': 0,
             'keycard_room': '',
+            'loadout_preset': '',
             'map': '雅努斯幻境',
             'max_consecutive_failures': 5,
             'max_success_rounds': 1,
@@ -33,9 +34,9 @@ class App_Bagel(AppTaskBase):
             'clean_mode': {'type': 'drop_down', 'options': ['default', 'custom']},
             'difficulty': {'type': 'drop_down', 'options': ['高危', '困难', '常规']},
             'map': {'type': 'drop_down', 'options': ['雅努斯幻境', '城郊幻境']},
-            'mode': {'type': 'drop_down', 'options': ['run', 'keycard', 'record']},
+            'mode': {'type': 'drop_down', 'options': ['run', 'keycard', 'record', 'extract']},
         })
-        self._option_keys = ['auto_buy_keycard', 'auto_clean_warehouse', 'blueprint_priority', 'buy_keycard_count', 'clean_mode', 'difficulty', 'keycard_reserve', 'keycard_room', 'map', 'max_consecutive_failures', 'max_success_rounds', 'mode', 'route_override', 'sell_interval']
+        self._option_keys = ['auto_buy_keycard', 'auto_clean_warehouse', 'blueprint_priority', 'buy_keycard_count', 'clean_mode', 'difficulty', 'keycard_reserve', 'keycard_room', 'loadout_preset', 'map', 'max_consecutive_failures', 'max_success_rounds', 'mode', 'route_override', 'sell_interval']
 
 
 class App_AutoBattle(AppTaskBase):

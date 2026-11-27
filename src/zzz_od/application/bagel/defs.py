@@ -87,11 +87,13 @@ DEFAULT_CLEAN_FILTER_GROUPS: tuple[tuple[str, ...], ...] = tuple(
     for types, qualities in DEFAULT_CLEAN_STEPS
 )
 
-# 运行模式：跑刀零携带进雅努斯幻境；开房卡带 1 张门禁卡进城郊幻境高危，只搜一个房间。
+# 运行模式：跑刀零携带进雅努斯幻境；开房卡带 1 张门禁卡进城郊幻境高危，只搜一个房间；
+# 撤离模式穿预设组合入场，走到撤离点长按锚点撤离（消耗武备耐久）。
 MODE_RUN: str = 'run'
 MODE_KEYCARD: str = 'keycard'
 MODE_RECORD: str = 'record'
-MODES: tuple[str, ...] = (MODE_RUN, MODE_KEYCARD, MODE_RECORD)
+MODE_EXTRACT: str = 'extract'
+MODES: tuple[str, ...] = (MODE_RUN, MODE_KEYCARD, MODE_RECORD, MODE_EXTRACT)
 DEFAULT_MODE: str = MODE_RUN
 
 MAP_JANUS: str = '雅努斯幻境'
@@ -101,10 +103,14 @@ MAPS: tuple[str, ...] = (MAP_JANUS, MAP_OUTSKIRTS)
 KEYCARD_DIFFICULTY: str = DIFFICULTY_HAZARD
 #: 每种模式的默认地图：配置缺 ``map`` 时用。跑刀两张图都能选；开房卡的地图跟着房间走，
 #: 只能选登记了房间的地图，由启动检查和设置页对照房间清单确认。
-MODE_DEFAULT_MAPS: dict[str, str] = {MODE_RUN: MAP_JANUS, MODE_KEYCARD: MAP_OUTSKIRTS, MODE_RECORD: MAP_JANUS}
+MODE_DEFAULT_MAPS: dict[str, str] = {
+    MODE_RUN: MAP_JANUS, MODE_KEYCARD: MAP_OUTSKIRTS, MODE_RECORD: MAP_JANUS, MODE_EXTRACT: MAP_JANUS,
+}
 #: 每种模式当前可选的难度。
 MODE_DIFFICULTIES: dict[str, tuple[str, ...]] = {
     MODE_RUN: DIFFICULTIES, MODE_KEYCARD: (KEYCARD_DIFFICULTY,), MODE_RECORD: DIFFICULTIES,
+    # 撤离不上高危：失败全损且消耗武备耐久（方案第 3 节）。
+    MODE_EXTRACT: (DIFFICULTY_NORMAL, DIFFICULTY_HARD),
 }
 #: 点按交互键 F 的按住时长（秒）：拾取、普通箱、门、全部拾取、电子保险箱都用它。
 #: 2026-11-27 四次实机：0.05 秒的点按在提示可见时屡屡不开面板，而导航层
@@ -118,3 +124,21 @@ INTERACT_TAP_SECONDS: float = 0.12
 INTERACT_HOLD_SECONDS: float = 0.9
 #: 开房卡模式出售时一律跳过的类型，防止卖掉要用的卡。
 KEYCARD_KEEP_TYPES: tuple[str, ...] = ('门禁卡',)
+
+#: 撤离模式的撤离点关闭时间（剩余秒数）：困难剩 5 分钟、常规没有观察到关闭——
+#: 按方案「困难剩 5 分钟、高危剩 10 分钟时普通和付费撤离点关闭」登记；
+#: 常规没有实测证据，取与困难相同的保守值，宁可早撤也不拖到关闭。
+#: 注意本表只含撤离可选的两个难度；高危不出现在撤离模式。
+EXTRACTION_CLOSES_AT: dict[str, int] = {
+    DIFFICULTY_NORMAL: 300,
+    DIFFICULTY_HARD: 300,
+}
+#: 撤离安全余量（秒）：到达撤离点、长按激活（倒计时约 3 秒）都要时间，
+#: 加上定位漂移与战斗耽搁的缓冲。预算线 = 关闭时间 + 余量。
+EXTRACTION_MARGIN_SECONDS: int = 120
+#: 撤离锚点长按的最短时长（秒）：进度环时长没有实测帧，录像只见到提示出现时
+#: 环已填充约 30%（1 fps 抽样）；机械保险箱的 5 秒已实证偏长，这里取保守的 4 秒，
+#: 倒计时标题出现即提前松手，不依赖按满。
+#: TODO(unverified): 撤离锚点长按时长与进度环行为没有实机帧核对，
+#: 见 docs/bagel-handoff.md 已知问题「extract 缺的四类帧」。
+EXTRACT_HOLD_SECONDS: float = 4.0

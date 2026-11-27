@@ -464,7 +464,7 @@ def test_extraction_routes_to_the_success_exit_and_keeps_the_failure_counters(mo
     from zzz_od.application.bagel import bagel_app
     from zzz_od.application.bagel.operation.operation import BagelOperation
     ctx = _operation('常规').ctx
-    app = bagel_app.BagelApp(ctx, SimpleNamespace(is_record=False, blueprint_priority=True), None)
+    app = bagel_app.BagelApp(ctx, SimpleNamespace(is_record=False, blueprint_priority=True, is_extract=False), None)
     app._after_round_wait = Mock()
     app.consecutive_failures = 2
     app.route_failures = {'custom:a': 1}
@@ -613,7 +613,7 @@ def test_time_low_routes_to_the_success_exit_without_organising_or_counting_a_fa
     from zzz_od.application.bagel.operation.operation import BagelOperation
     from zzz_od.application.bagel.route.route_walker import BagelRouteWalker
     ctx = _operation('常规').ctx
-    app = bagel_app.BagelApp(ctx, SimpleNamespace(is_record=False, blueprint_priority=True), None)
+    app = bagel_app.BagelApp(ctx, SimpleNamespace(is_record=False, blueprint_priority=True, is_extract=False), None)
     app._after_round_wait = Mock()
     app.consecutive_failures = 2
     app.route_failures = {'custom:a': 1}

@@ -72,6 +72,7 @@ class BagelEnter(BagelOperation):
         recovery_filter_groups: tuple[tuple[str, ...], ...] | None = None,
         difficulty: str = DEFAULT_DIFFICULTY, map_name: str = MAP_JANUS, carry_card: bool = False,
         card_room_name: str | None = None, card_template: str | None = None, card_reserve: int = 0,
+        loadout_preset: str | None = None,
     ) -> None:
         """正式应用首次入场允许清空并重建快捷手册入口；独立工具默认复用现有贝果页。
 
@@ -82,9 +83,11 @@ class BagelEnter(BagelOperation):
             card_room_name: 开房卡房间显示名称，挑卡时与门禁卡浮窗标题比对。
             card_template: 该房间门禁卡的图标模板，挑卡时给候选格排序。
             card_reserve: 保留张数，挑卡前清点仓库，不多于这个数就不挑。
+            loadout_preset: 撤离模式：要应用的预设组合显示名；非 None 时跳过零携带核对，
+                改为在备战页选择预设。用户必须先把预设改成唯一名字。
         """
         timeout = 660 if allow_clear_loadout else 240
-        super().__init__(ctx, op_name='贝果-入场', timeout_seconds=timeout + (300 if carry_card else 0))
+        super().__init__(ctx, op_name='贝果-入场', timeout_seconds=timeout + (300 if carry_card else 0) + (120 if loadout_preset else 0))
         self.card_room_name: str | None = card_room_name
         self.card_template: str | None = card_template
         self.card_reserve: int = card_reserve
@@ -96,6 +99,12 @@ class BagelEnter(BagelOperation):
         self.carry_card: bool = carry_card
         self.target_recommended_value: str = DIFFICULTY_RECOMMENDED_VALUES.get(difficulty, RECOMMENDED_VALUE)
         """目标难度的推荐价值；两张地图共用同一张表。"""
+        self.loadout_preset: str | None = loadout_preset
+        """撤离模式要应用的预设名；None 表示零携带核对（跑刀/开房卡）。"""
+        self._loadout: object | None = None
+        """撤离模式的预设选择推进器（BagelChooseLoadout）；进场核对时创建。"""
+        self._loadout_done: bool = False
+        """撤离模式预设是否已应用并核验。"""
         self.need_investment: bool = (self.difficulty == DIFFICULTY_HAZARD)
         self.recovery_auto_clean: bool = recovery_auto_clean
         self.recovery_filter_groups: tuple[tuple[str, ...], ...] = (
@@ -142,6 +151,8 @@ class BagelEnter(BagelOperation):
         self._bagel_difficulty_steps = 0
         self._bagel_prepare_steps = 0
         self._bagel_prepare_back = 0
+        self._loadout = None
+        self._loadout_done = False
 
     def _map_state(self) -> str:
         """读选图页：``ok`` 地图与难度都对，``wrong`` 明确选错，``unknown`` 读数不明。"""
@@ -485,6 +496,17 @@ class BagelEnter(BagelOperation):
                 return self.round_success(self.STATUS_NEED_CARD)
             if problem is not None:
                 return self.round_fail(problem)
+        elif self.loadout_preset is not None:
+            # 撤离模式：携带读数只需要完整可读（上面已核验），内容不限——
+            # 应用预设会整体换装。背包或安全箱有物资时仍需警告：
+            # 预设只换装备，不动容器，里面的物资会带进局内。
+            if not zero_containers(values):
+                return self.round_fail(
+                    f'撤离模式要求背包和安全箱为空（预设不换容器内容物），'
+                    f'请先清空；容器 {values}'
+                )
+            self.zero_checked = True
+            return self.round_success('选择预设')
         elif carrying:
             return self.round_fail(f'无法确认零携带，请先清空武备、装备、道具、背包和安全箱；容器 {values}，槽位 {states}')
         self.zero_checked = True
@@ -508,6 +530,61 @@ class BagelEnter(BagelOperation):
             return f'开房卡只允许在安全箱放 1 张门禁卡，当前安全箱 {values.get("安全箱数量")}'
         log.info('贝果开房卡：安全箱 %s，背包 %s，按带 1 张门禁卡入场', values.get('安全箱数量'), values.get('背包数量'))
         return None
+
+    @node_from(from_name='核对零携带', status='选择预设')
+    @operation_node(name='选择预设组合', timeout_seconds=120)
+    def choose_loadout(self) -> OperationRoundResult:
+        """撤离模式：在备战页打开预设面板，按名称唯一命中并按 A 应用。
+
+        逐帧驱动 ``BagelChooseLoadout.step``；每一步输入前都重新核验当前画面。
+        应用成功（面板关闭）后重新核对携带：装备槽应该被预设占上。
+        """
+        if self.loadout_preset is None:
+            return self.round_fail('撤离模式未配置预设组合名称')
+        if self._loadout_done:
+            return self.round_success()
+        if self._loadout is None:
+            from .loadout import BagelChooseLoadout
+            self._loadout = BagelChooseLoadout(self.ctx, self.loadout_preset)
+        outcome = self._loadout.step(self, self.last_screenshot)
+        if outcome is None:
+            return self.round_wait('预设选择进行中', wait=0.4)
+        if outcome == 'done':
+            self._loadout_done = True
+            log.info('贝果撤离：预设「%s」已应用', self.loadout_preset)
+            return self.round_success()
+        return self.round_fail(f'预设选择失败：{outcome}')
+
+    @node_from(from_name='选择预设组合')
+    @operation_node(name='核对预设携带', timeout_seconds=15)
+    def verify_preset_loadout(self) -> OperationRoundResult:
+        """应用预设后核对：至少一个装备槽被占上，背包与安全箱仍为空。
+
+        耐久数值没有可靠的 OCR 区域（备战页不显示耐久条），不在这里核对；
+        耐久不足的入场提示由确认入场的弹窗链处理（未知弹窗一律停止保留现场）。
+        """
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import prepare_containers, prepare_visible
+            if not prepare_visible(self, self.last_screenshot):
+                return self.round_retry('未识别备战页', wait=1)
+            values = prepare_containers(self, self.last_screenshot)
+        else:
+            if not self.round_by_find_area(self.last_screenshot, '贝果-备战', '预设组合').is_success:
+                return self.round_retry('未识别备战页', wait=1)
+            values = read_containers(self.ctx, self.last_screenshot)
+        states = [carried_slot_state(self.last_screenshot, center) for center in LOADOUT_CENTERS]
+        if not complete_containers(values) or None in states:
+            self.loadout_misses += 1
+            if self.loadout_misses < 5:
+                return self.round_wait(f'预设携带识别不完整，重新核对 {values}，槽位 {states}', wait=0.5)
+            return self.round_fail(f'无法完整识别预设携带，停止并保留现场 {values}，槽位 {states}')
+        self.loadout_misses = 0
+        if not zero_containers(values):
+            return self.round_fail(f'应用预设后背包或安全箱出现物资，停止并保留现场；容器 {values}')
+        if not any(states):
+            return self.round_fail('应用预设后装备槽仍全空，预设可能未生效，停止并保留现场')
+        log.info('贝果撤离：预设携带核对通过，装备槽占用 %s，容器 %s', states, values)
+        return self.round_success()
 
     @node_from(from_name='核对零携带', status=STATUS_NEED_CARD, ignore_status=False)
     @operation_node(name='挑选门禁卡', screenshot_before_round=False)
@@ -536,6 +613,7 @@ class BagelEnter(BagelOperation):
         return self.round_by_op_result(result)
 
     @node_from(from_name='核对零携带')
+    @node_from(from_name='核对预设携带')
     @operation_node(name='确认入场并等待加载', timeout_seconds=90, node_max_retry_times=3)
     def confirm_entry(self) -> OperationRoundResult:
         """零携带核验后处理装备与未满编提示，未知弹窗保留现场。"""

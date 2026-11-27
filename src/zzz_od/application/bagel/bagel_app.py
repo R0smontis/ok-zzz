@@ -64,6 +64,7 @@ if TYPE_CHECKING:
     from .bagel_config import BagelConfig
     from .route.route_model import BagelRoute, BagelSpawnPoint
     from .bagel_run_record import BagelRunRecord
+    from .vision.timer import ExtractionBudget
     from .stats import BagelRound
 
 
@@ -418,7 +419,9 @@ class BagelApp(ZApplication):
                 spawn = catalog.spawn(route.spawn_id) if route is not None else None
                 if route is None or route.keycard is not None or spawn is None or spawn.map_id != self.config.map:
                     raise ValueError('指定路线不存在或不属于所选地图')
-                problem = check_route_start(route, spawn) or check_run_points(route)
+                problem = check_route_start(route, spawn) or check_run_points(
+                    route, require_extract=self.config.is_extract,
+                )
                 if problem:
                     raise ValueError(problem)
                 self._selected_route = ref
@@ -431,6 +434,24 @@ class BagelApp(ZApplication):
                 map_name = self.config.map
                 if catalog.active_count(map_name) == 0:
                     raise ValueError(f'{map_name}没有开启的跑刀路线，先在路线编辑器里为{map_name}的出生点开启路线')
+            if self.config.is_extract and not self.config.route_override:
+                # 撤离模式要求每条开启的跑刀路线都以撤离点收尾；
+                # 没录撤离点的路线走完后只能暂停退出，失去撤离的意义。
+                from .route.route_model import EXTRACT
+                missing = []
+                for spawn in catalog.spawns:
+                    if spawn.map_id != self.config.map:
+                        continue
+                    ref = catalog.active_ref(spawn.spawn_id)
+                    route = catalog.route(ref) if ref is not None else None
+                    if route is not None and (not route.points or route.points[-1].kind != EXTRACT):
+                        missing.append(f'{spawn.name}「{route.name}」')
+                if missing:
+                    raise ValueError(
+                        '撤离模式要求路线末点是撤离点，以下路线缺少撤离点：'
+                        + '、'.join(missing)
+                        + '；请用录制器在这些路线末尾补录撤离点（热键 8）'
+                    )
         except (OSError, ValueError, BagelRouteConfigError) as error:
             return self.round_fail(f'贝果配置无效：{error}')
         if not self.config.is_keycard:
@@ -522,6 +543,7 @@ class BagelApp(ZApplication):
             card_room_name=self._keycard_room_name if keycard else None,
             card_template=self.config.keycard_template if keycard else None,
             card_reserve=self.config.keycard_reserve if keycard else 0,
+            loadout_preset=self.config.loadout_preset if self.config.is_extract else None,
         ).execute()
         if keycard and not result.success and result.status in BagelPickKeycard.STOP_STATUSES:
             self._warehouse_capacity = result.data
@@ -706,6 +728,25 @@ class BagelApp(ZApplication):
             else self.round_by_op_result(result)
         )
 
+
+    def _extraction_budget(self) -> 'ExtractionBudget | None':
+        """撤离模式按难度构造撤离时间预算；其他模式返回 None（walker 不做时间决策）。
+
+        预算线 = 撤离点关闭时间 + 安全余量；倒计时读到低于关闭时间+余量时
+        容器点全部跳过，低于关闭时间时直接判时间不足走正常退出。
+        """
+        if not self.config.is_extract:
+            return None
+        from .defs import EXTRACTION_CLOSES_AT, EXTRACTION_MARGIN_SECONDS
+        from .vision.timer import ExtractionBudget
+        difficulty = self.config.run_difficulty
+        closes_at = EXTRACTION_CLOSES_AT.get(difficulty, 300)
+        log.info(
+            '贝果撤离：按 %s 构造撤离时间预算，关闭线 %ss + 余量 %ss',
+            difficulty, closes_at, EXTRACTION_MARGIN_SECONDS,
+        )
+        return ExtractionBudget(closes_at=closes_at, margin=EXTRACTION_MARGIN_SECONDS)
+
     @node_from(from_name='识别出生点', status=STATUS_A)
     @operation_node(name='执行局内流程', screenshot_before_round=False)
     def run_flow(self) -> OperationRoundResult:
@@ -722,6 +763,7 @@ class BagelApp(ZApplication):
                 map_layers=self._map_layers,
                 route_ref=self._selected_route,
                 skip_other_spawns=self._selected_route is not None,
+                budget=self._extraction_budget(),
             )
         except ValueError as error:
             return self.round_fail(f'路线执行器初始化失败：{error}')
@@ -813,6 +855,8 @@ class BagelApp(ZApplication):
         """
         release_flow_inputs(self.ctx)
         previous = self._previous_round_result
+        # 撤离锚点尝试放在整理背包之后：整理把高价物换进安全箱，是撤离失败
+        # 回退暂停退出时的保险；撤离成功则背包安全箱全保留，整理无害。
         if previous is not None and previous.status == BagelOperation.STATUS_EXTRACTED:
             log.info('贝果本局已撤离结算，退出前不整理背包')
         elif previous is not None and previous.status == BagelRouteWalker.STATUS_TIME_LOW:
@@ -828,6 +872,18 @@ class BagelApp(ZApplication):
             ).execute()
             if not organized.success:
                 log.warning('贝果整理背包未完成：%s；照常退出', organized.status)
+        if (self.config.is_extract and previous is not None
+                and previous.status == BagelRouteWalker.STATUS_DONE):
+            # 撤离模式：路线走完先去撤离锚点长按撤离；成功则结算页直接出现，
+            # BagelExit 看到 VICTORY 结算页会直接走「继续」进仓库；
+            # 失败（长按超时/倒计时超时/提示没出现）回退到暂停退出，只保留安全箱。
+            from .operation.extract import BagelExtract
+            extracted = BagelExtract(self.ctx).execute()
+            self.screenshot()
+            if extracted.success:
+                log.info('贝果撤离：锚点撤离成功，结算页已出现')
+            else:
+                log.warning('贝果撤离：锚点撤离未完成（%s），回退暂停退出（仅保留安全箱）', extracted.status)
         self._record_round_income(read_hud=True)
         operation = BagelExit(self.ctx)
         result = operation.execute()

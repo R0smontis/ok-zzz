@@ -30,6 +30,8 @@ from .defs import (
     MAP_OUTSKIRTS,
     MAPS,
     MODE_DEFAULT_MAPS,
+    MODE_DIFFICULTIES,
+    MODE_EXTRACT,
     MODE_KEYCARD,
     MODE_RECORD,
     MODE_RUN,
@@ -76,6 +78,24 @@ class BagelConfig(ApplicationConfig):
     def is_record(self) -> bool:
         return self.mode == MODE_RECORD
 
+    @property
+    def is_extract(self) -> bool:
+        """当前是否为撤离模式（预设组合入场、撤离点撤离）。"""
+        return self.mode == MODE_EXTRACT
+
+    @property
+    def loadout_preset(self) -> str:
+        """撤离模式：预设组合的显示名。用户必须把要用的预设改成唯一名字，
+        程序按 LCS 相似度唯一命中才选中；未配置为空串，启动校验会拒绝。"""
+        value = self.get('loadout_preset', '')
+        return value if type(value) is str else ''
+
+    @loadout_preset.setter
+    def loadout_preset(self, value: str) -> None:
+        """保存预设组合名称。"""
+        if type(value) is not str:
+            raise ValueError('loadout_preset 必须是文本')
+        self.update('loadout_preset', value.strip())
     @property
     def route_override(self) -> str:
         """可选的单条路线引用；留空使用各出生点的开启路线。"""
@@ -184,9 +204,14 @@ class BagelConfig(ApplicationConfig):
 
     @property
     def difficulty(self) -> str:
-        """未配置时跑刀默认高危，录制默认常规；开房卡固定高危。"""
-        default = DIFFICULTY_NORMAL if self.is_record else DEFAULT_DIFFICULTY
+        """未配置时跑刀默认高危，录制与撤离默认常规；开房卡固定高危。
+
+        撤离模式读到的难度超出可选范围（比如沿用跑刀的高危）时回落到常规：
+        撤离失败全损且消耗耐久，不能静默沿用更危险的难度。"""
+        default = DIFFICULTY_NORMAL if self.is_record or self.is_extract else DEFAULT_DIFFICULTY
         value = self.get('difficulty', default)
+        if self.is_extract and value not in MODE_DIFFICULTIES[MODE_EXTRACT]:
+            return default
         return value if value in DIFFICULTIES else default
 
     @difficulty.setter
@@ -384,6 +409,15 @@ class BagelConfig(ApplicationConfig):
             raise ValueError(f'{problem}；打开设置页会改回默认值，确认后再运行')
         if self.is_keycard and not self.keycard_room:
             raise ValueError('开房卡模式还没有选择房间')
+        if self.is_extract:
+            if not self.loadout_preset:
+                raise ValueError(
+                    '撤离模式还没有填写预设组合名称；请先在游戏里给预设改成唯一名字，再填进设置'
+                )
+            if self.get('difficulty', self.difficulty) not in MODE_DIFFICULTIES[MODE_EXTRACT]:
+                raise ValueError(
+                    f'撤离模式难度只能是 {"、".join(MODE_DIFFICULTIES[MODE_EXTRACT])}，不上高危'
+                )
         reserve = self.get('keycard_reserve', 0)
         if type(reserve) is not int or not 0 <= reserve <= 999:
             raise ValueError('keycard_reserve 必须是 0 至 999 的整数')
@@ -431,6 +465,7 @@ class BagelMode(Enum):
     RUN = ConfigItem('跑刀', MODE_RUN, '零携带、零投资入场')
     KEYCARD = ConfigItem('开房卡', MODE_KEYCARD, '安全箱带 1 张门禁卡')
     RECORD = ConfigItem('录制路线', MODE_RECORD, '手动打点，按 F8 保存')
+    EXTRACT = ConfigItem('撤离', MODE_EXTRACT, '预设组合入场，撤离点撤离')
 
 
 class BagelMap(Enum):
