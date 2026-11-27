@@ -2522,6 +2522,11 @@ class BagelRouteWalker(BagelOperation):
         整条路线太脆。读不到时转向线程也转不了（没有当前角算偏差），
         这里只松键等画面回来，不下发任何转向。
 
+        等待期间每轮核对搜查面板是否意外打开：2026-11-29 probe 9 实机事故——
+        跳点离开的箱子交互迟到触发，面板在转向第 10 点途中打开，遮住罗盘条，
+        朝向连读 10 秒失败整局判死。面板证据确凿（标题+安全箱标记都在）才关，
+        证据不在绝不按 B——未知画面上 B 可能打开别的界面。
+
         Args:
             angle: 本轮读到的镜头朝向；读到就不做处理。
 
@@ -2540,7 +2545,34 @@ class BagelRouteWalker(BagelOperation):
                 f'连续 {ANGLE_FAIL_SECONDS:.0f}s 识别不到镜头朝向，停止移动',
             )
         self.input_worker.submit_turn(None)
+        occluding = self._close_occluding_search_panel()
+        if occluding is not None:
+            return occluding
         return self.round_wait(f'未识别到朝向，停下等待（{missed:.1f}s）', wait=0.1)
+
+    def _close_occluding_search_panel(self) -> OperationRoundResult | None:
+        """朝向丢失期间发现搜查面板意外打开就原地关闭，游标不动、关完接着导航。
+
+        移动节点里搜查面板永远不该开着（收集/关面板在独立节点），所以证据确凿
+        时它一定是「跳点后交互迟到触发」之类的意外（probe 9）。证据必须齐全——
+        标题（容器或电子保险箱）+ 安全箱标记都在才算数，缺任何一个都当未知画面
+        不碰；关闭本身由 `BagelCloseSearch` 把关：手柄按 B 只在标题与「全部拾取」
+        都在场时发出，并以回到局内 HUD 为关闭凭证。
+        """
+        has_title = self._has('搜查容器标题') or self._has('电子保险箱标题')
+        if not has_title or not self._has('搜查安全箱'):
+            return None
+        log.info('贝果导航：朝向丢失期间发现意外打开的搜查面板，原地关闭')
+        self._release_forward()
+        self.input_worker.submit_turn(None)
+        op = BagelCloseSearch(self.ctx)
+        result = op.execute()
+        self._adopt_screenshot(op)
+        if not result.success:
+            return self.round_recoverable_fail(f'关闭遮挡导航的搜查面板失败：{result.status}')
+        # 朝向计时清零：面板关闭后罗盘条恢复可见，给它重新读满一个失败窗口。
+        self.angle_miss_since = None
+        return self.round_wait('已关闭遮挡导航的搜查面板', wait=0.1)
 
     def _cruise(
         self, point: BagelRoutePoint, position: tuple[float, float],

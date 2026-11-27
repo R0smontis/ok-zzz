@@ -996,3 +996,59 @@ def test_pickup_press_duration_is_long_in_pad_mode_and_tap_on_keyboard(scene: Sc
     assert walker._pickup_press_seconds() == INTERACT_TAP_SECONDS
     walker.ctx.controller.background_mode = True
     assert walker._pickup_press_seconds() == INTERACT_HOLD_SECONDS
+
+
+def test_angle_miss_closes_occluding_search_panel_on_positive_evidence(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-11-29 probe 9 实机事故：跳点后箱子交互迟到触发，面板在转向途中打开遮住
+    罗盘条，朝向连读 10s 失败整局判死。朝向丢失期间证据确凿（标题+安全箱标记都在）
+    必须就地关闭——先停前进清转向，关完朝向计时清零、游标不动继续导航。"""
+    walker = scene.walker
+    scene.panels.update(('搜查容器标题', '搜查安全箱'))
+    closed = []
+
+    class FakeClose:
+        def __init__(self, ctx):
+            self.last_screenshot = None
+            self.last_screenshot_time = 0.0
+
+        def execute(self):
+            closed.append(True)
+            return OperationResult(True, '已关闭搜查面板')
+
+    monkeypatch.setattr(route_walker, 'BagelCloseSearch', FakeClose)
+    scene.show(100.0, None)
+    result = walker._angle_miss_result(None)
+    assert result.status == '已关闭遮挡导航的搜查面板'
+    assert closed == [True]
+    # 关面板前必须停住：前进松开、转向清空（排队的转向不会在面板里乱打）
+    assert scene.worker.submit_turn.call_args.args[0] is None
+    # 朝向计时清零：下一轮读不到重新计满一个失败窗口，不会沿用关面板前的累计
+    assert walker.angle_miss_since is None
+
+
+def test_angle_miss_never_closes_without_positive_evidence(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
+    """未知画面（朝向读不到但没有任何面板证据）绝不调用关闭、绝不按 B——
+    贴墙/转视角的普通丢失行为不变：只松键等待，满 10s 才判失败。"""
+    walker = scene.walker
+    close_cls = Mock()
+    monkeypatch.setattr(route_walker, 'BagelCloseSearch', close_cls)
+    # 完全无证据
+    scene.show(100.0, None)
+    result = walker._angle_miss_result(None)
+    assert result.status.startswith('未识别到朝向')
+    close_cls.assert_not_called()
+    walker.ctx.controller.btn_press.assert_not_called()
+    # 部分证据（只有标题没有安全箱标记）也不算确凿，同样不碰
+    scene.panels.add('搜查容器标题')
+    scene.show(100.5, None)
+    walker._angle_miss_result(None)
+    close_cls.assert_not_called()
+    # 超时时限行为不变：无证据时满 10s 仍判失败
+    scene.panels.clear()
+    scene.show(111.0, None)
+    result = walker._angle_miss_result(None)
+    assert '识别不到镜头朝向' in result.status
+    close_cls.assert_not_called()
+    walker.ctx.controller.btn_press.assert_not_called()

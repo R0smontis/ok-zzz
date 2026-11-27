@@ -1077,6 +1077,37 @@ def test_store_swap_skipped_in_pad_mode(monkeypatch):
     op2._drag_item.assert_called_once()
 
 
+def test_late_panel_incident_frame_passes_occlusion_gates_through_the_real_ocr(real_ocr):
+    """2026-11-29 probe 9 事故帧（`p23-late-panel-occludes-nav.png`，转向第10点途中
+    武备箱面板迟到打开）：确凿证据三件套必须全部命中——容器标题、安全箱标记、
+    全部拾取（关闭门）。HUD/未知画面必须全部不命中，保证 B 永远不会误按。"""
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+    from onedragon.base.screen.screen_loader import ScreenContext
+    from zzz_od.application.bagel.operation.operation import BagelOperation
+    ctx = Mock()
+    ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    ctx.screen_loader = ScreenContext()
+    ctx.screen_loader.reload()
+    op = BagelOperation(ctx, op_name='test')
+
+    incident = cv2.cvtColor(
+        cv2.imread(str(FIXTURES / 'p23-late-panel-occludes-nav.png')),
+        cv2.COLOR_BGR2RGB,
+    )
+    op.last_screenshot = incident
+    assert op._has('搜查容器标题')
+    assert op._has('搜查安全箱')
+    assert op._has('全部拾取_单行') or op._has('全部拾取_双行')
+
+    # 负例：局内 HUD 没有任何一项证据，未知画面绝不触发关闭
+    hud = cv2.cvtColor(cv2.imread(str(FIXTURES / 'p1-run-hud.png')), cv2.COLOR_BGR2RGB)
+    op.last_screenshot = hud
+    assert not op._has('搜查容器标题')
+    assert not op._has('电子保险箱标题')
+    assert not op._has('搜查安全箱')
+    assert not op._has('全部拾取_单行') and not op._has('全部拾取_双行')
+
+
 def test_pad_transfer_vision_on_probe_frames(real_ocr):
     """真后端真夹具：probe 突破帧 OCR 出容器/背包/不可装备三版布局，方向判定与实测一致。"""
     from onedragon.base.matcher.ocr.ocr_service import OcrService
