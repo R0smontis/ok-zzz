@@ -1956,6 +1956,12 @@ class BagelRouteWalker(BagelOperation):
         self.f_pressed = True
         self.press_f_taps += 1
         self.press_f_at = time.monotonic()
+        if self.press_f_taps <= 3:
+            # 每次点按存下决策帧：2026-11-27 四次实机里点按后 0.2 秒提示还在、
+            # 面板却不出，无法区分「按下被吃」「交互开始后被打断」「按下瞬间
+            # 提示恰好灭掉、A 键变成闪避」。有这张图下次实机就能分辨。
+            path = save_screenshot(self.ctx, self.last_screenshot, 'BagelTapF')
+            log.info('贝果第 %s 点（%s）第 %s 次点按 F，决策帧 %s', self.cursor + 1, kind, self.press_f_taps, path)
         return self.round_wait('已点按F，等待结果', wait=PRESS_F_POLL_SECONDS)
 
     @property

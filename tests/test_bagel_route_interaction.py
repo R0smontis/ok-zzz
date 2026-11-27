@@ -74,6 +74,7 @@ def scene(monkeypatch: pytest.MonkeyPatch) -> Scene:
     monkeypatch.setattr(route_walker, 'BagelInputWorker', Mock(return_value=worker))
     monkeypatch.setattr(route_walker, 'BagelRouteStore', Mock())
     monkeypatch.setattr(route_walker, 'load_map_locators', Mock(return_value=[Mock()]))
+    monkeypatch.setattr(route_walker, 'save_screenshot', Mock(return_value=None))
     monkeypatch.setattr(BagelOperation, '_after_round_wait', Mock())
     walker = BagelRouteWalker(ctx)
     result = Scene(walker, worker)
@@ -965,3 +966,24 @@ def test_box_prompt_vanish_far_skips_the_close_wait(scene: Scene) -> None:
     assert result.status == '提示消失'
     assert walker.box_reapproach_count == 1
     assert walker.box_prompt_wait_since is None
+
+
+def test_press_f_saves_the_decision_frame_for_the_first_taps(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
+    """点按 F 的决策帧逐次存盘（每点前 3 次），供实机分辨吃键/打断/闪避。"""
+    walker = _box_scene(scene)
+    saved = []
+    monkeypatch.setattr(
+        route_walker, 'save_screenshot',
+        lambda ctx, image, prefix: saved.append(prefix) or None,
+    )
+    box = PromptRow(555, 'box', '普通箱子')
+    # 第一次点按：两帧判稳后发出，存第一张决策帧
+    for stamp in (100.0, 100.1):
+        scene.show(stamp, box)
+        walker._press_f('box')
+    assert saved == ['BagelTapF']
+    # 结果窗满后再次判稳点按：存第二张
+    for stamp in (100.7, 100.8, 100.9):
+        scene.show(stamp, box)
+        walker._press_f('box')
+    assert saved == ['BagelTapF', 'BagelTapF']

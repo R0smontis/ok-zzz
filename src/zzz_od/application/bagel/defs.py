@@ -107,7 +107,9 @@ MODE_DIFFICULTIES: dict[str, tuple[str, ...]] = {
     MODE_RUN: DIFFICULTIES, MODE_KEYCARD: (KEYCARD_DIFFICULTY,), MODE_RECORD: DIFFICULTIES,
 }
 #: 点按交互键 F 的按住时长（秒）：拾取、普通箱、门、全部拾取、电子保险箱都用它。
-#: 点按期间输入通道忙，按得越短越早能做下一个动作；碎步前进短按 0.08 秒也能被识别。
-INTERACT_TAP_SECONDS: float = 0.05
+#: 2026-11-27 四次实机：0.05 秒的点按在提示可见时屡屡不开面板，而导航层
+#: 全程验证过的手柄点按是 0.12 秒（含结算页手动补按当场生效的同一枚 A）。
+#: 交互是离散触发，扫描窗口未必吃得下 50ms；统一按 0.12 秒。
+INTERACT_TAP_SECONDS: float = 0.12
 #: 开房卡模式出售时一律跳过的类型，防止卖掉要用的卡。
 KEYCARD_KEEP_TYPES: tuple[str, ...] = ('门禁卡',)
