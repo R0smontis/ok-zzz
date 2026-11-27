@@ -703,3 +703,112 @@ def test_time_budget_exit_stops_inputs_and_returns_time_low(
     scene.show(100.2, None)
     result = walker._move_toward()
     assert result.is_success and result.status == '已到点'
+
+
+def test_dispatch_accepts_arrival_from_small_step_node() -> None:
+    """碎步移动到点必须能回点调度：跳过锁存在碎步逼近途中把容器点变成途径点，
+    到点状态从「碎步移动」发出，点调度没有这条边就会断链判走完。"""
+    edges = getattr(BagelRouteWalker.dispatch, 'operation_edge_annotation', [])
+    incoming = {(edge.node_from_name, edge.status) for edge in edges}
+    assert ('碎步移动', '已到点') in incoming
+    assert ('碎步移动', '跳过此点') in incoming
+
+
+def test_budget_skip_mid_small_step_arrives_as_waypoint(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """碎步逼近容器途中预算翻 skip：同一轮起按途径点处理，到点回 '已到点'，
+    不点按 F，游标推进；之后真实点调度节点把下一个点分派出去。"""
+    walker = scene.walker
+    walker.routes = [BagelRoute('r', '测试', 's', points=[
+        BagelRoutePoint(2.5, 0, '测试层', 'box'),
+        BagelRoutePoint(30, 0, '测试层', 'beacon'),
+    ])]
+    walker.cursor = 0
+    walker.route_index = 0
+    walker.last_position = (0.0, 0.0)
+    walker.skip_containers = True  # 锁在上一轮已翻，本轮进碎步后第一轮移动
+    budget = Mock()
+    budget.decision.return_value = None
+    walker.budget = budget
+    monkeypatch.setattr(walker, '_check_hud', Mock(return_value=None))
+    monkeypatch.setattr(walker, 'result_fail_status', lambda: None)
+    monkeypatch.setattr(walker, 'locate', lambda: (0.2, 0.0))
+
+    scene.show(100, MECHANICAL)  # 提示即便可见也不许转入交互
+    result = walker._move_toward()
+    assert result.is_success and result.status == '已到点'
+    assert walker.cursor == 1
+    scene.worker.tap_interact.assert_not_called()
+    scene.worker.hold_interact.assert_not_called()
+
+    dispatched = walker.dispatch()
+    assert dispatched.is_success and dispatched.status == '下一格是途径点'
+
+
+def test_budget_counts_only_containers_not_doors_or_elevators(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """剩余交互数只算容器点：门、电梯、房卡门、途径点、撤离点都不算。"""
+    walker = scene.walker
+    walker.routes = [BagelRoute('r', '测试', 's', points=[
+        BagelRoutePoint(0, 0, '测试层', 'box'),
+        BagelRoutePoint(10, 0, '测试层', 'door'),
+        BagelRoutePoint(20, 0, '测试层', 'elevator'),
+        BagelRoutePoint(30, 0, '测试层', KEYCARD_DOOR),
+        BagelRoutePoint(40, 0, '测试层', 'mechanical_safe'),
+        BagelRoutePoint(50, 0, '测试层', 'crate'),
+        BagelRoutePoint(60, 0, '测试层', 'beacon'),
+        BagelRoutePoint(70, 0, '测试层', EXTRACT),
+    ])]
+    walker.cursor = 0
+    walker.route_index = 0
+    # box + mechanical_safe + crate = 3；door、elevator、keycard_door、beacon、extract 不计入
+    assert walker._remaining_interactions() == 3
+    walker.cursor = 1
+    assert walker._remaining_interactions() == 2
+    walker.cursor = 5
+    assert walker._remaining_interactions() == 1
+    walker.cursor = 6
+    assert walker._remaining_interactions() == 0
+
+    # 走一轮真实移动，确认预算收到的就是容器数而不是全部交互点
+    walker.routes = [BagelRoute('r', '测试', 's', points=[
+        BagelRoutePoint(0, 0, '测试层', 'beacon'),
+        BagelRoutePoint(10, 0, '测试层', 'door'),
+        BagelRoutePoint(20, 0, '测试层', 'box'),
+    ])]
+    walker.cursor = 0
+    walker.last_position = (0.0, 0.0)
+    budget = Mock()
+    budget.decision.return_value = None
+    walker.budget = budget
+    monkeypatch.setattr(walker, '_check_hud', Mock(return_value=None))
+    monkeypatch.setattr(walker, 'result_fail_status', lambda: None)
+    monkeypatch.setattr(walker, 'locate', lambda: (0.0, 0.0))
+
+    scene.show(100, None)
+    walker._move_toward()
+    assert budget.decision.call_args_list[0].args == (100, 1)
+
+
+def test_skip_latch_blocks_route_end_container_but_not_door(
+    scene: Scene,
+) -> None:
+    """路线末尾的现场交互判断：跳过锁存在时只看到门，容器不再发起交互。"""
+    walker = scene.walker
+    walker.routes = [BagelRoute('r', '测试', 's', points=[
+        BagelRoutePoint(0, 0, '测试层', 'beacon'),
+    ])]
+    walker.cursor = 1  # 游标已走过末点，_current_point() 为 None
+    walker.route_index = 0
+    walker.skip_containers = True
+
+    scene.show(100, None, PromptRow(555, 'box', '公文包'))
+    assert walker._nearby_kind() is None
+    scene.show(100.1, None, DOOR)
+    assert walker._nearby_kind() == 'door'
+
+    walker.skip_containers = False
+    scene.show(100.2, None, PromptRow(555, 'box', '公文包'))
+    assert walker._nearby_kind() == 'box'

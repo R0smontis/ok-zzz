@@ -994,6 +994,7 @@ class BagelRouteWalker(BagelOperation):
     @node_from(from_name='游标推进', status='已推进')
     @node_from(from_name='导航移动', status='已到点')
     @node_from(from_name='导航移动', status='跳过此点')
+    @node_from(from_name='碎步移动', status='已到点')
     @node_from(from_name='碎步移动', status='跳过此点')
     @node_from(from_name='进出电梯', status='已离开电梯')
     @operation_node(name='点调度', mute=True)
@@ -1041,12 +1042,20 @@ class BagelRouteWalker(BagelOperation):
         return self.round_success('现场无交互物')
 
     def _nearby_kind(self) -> str | None:
-        """路线只接当前点对应的类型；路线末尾可处理可见的新容器或门。"""
+        """路线只接当前点对应的类型；路线末尾可处理可见的新容器或门。
+
+        开始跳过后不再发起任何容器交互：路线末尾只看到门，
+        没到路线的容器点按途径点处理，根本走不到这里。
+        """
         point = self._current_point()
         if point is None:
             kinds = ('box', 'door', 'mechanical_safe', 'electronic_safe')
+            if self.skip_containers:
+                kinds = ('door',)
         elif point.kind in BOX_CATEGORIES:
             kinds = ('box',)
+        elif self.skip_containers and point.kind in CONTAINER_KINDS:
+            return None
         else:
             kinds = ('card_reader' if point.kind == KEYCARD_DOOR else point.kind,)
         return next((row.kind for row in self._prompts().rows if row.kind in kinds), None)
@@ -1864,13 +1873,16 @@ class BagelRouteWalker(BagelOperation):
         return point.kind == BEACON or (self.skip_containers and point.kind in CONTAINER_KINDS)
 
     def _remaining_interactions(self) -> int:
-        """当前游标到路线末尾还有几个要停下来处理的点；途径点与撤离点不算。"""
+        """当前游标到路线末尾还有几个要停下来处理的容器点；门、电梯、途径点与撤离点都不算。"""
         point = self._current_point()
         if point is None:
             return 0
-        route = self.routes[self.route_index]
-        return sum(1 for item in route.points[self.cursor:]
-                   if item.kind not in (BEACON, EXTRACT))
+        points = self.routes[self.route_index].points
+        count = 0
+        for index in range(self.cursor, len(points)):
+            if points[index].kind in CONTAINER_KINDS:
+                count += 1
+        return count
 
     def _check_budget(self) -> OperationRoundResult | None:
         """按本局倒计时决定撤离或把容器点当途径点；没接入预算时什么都不做。"""
@@ -2301,7 +2313,7 @@ class BagelRouteWalker(BagelOperation):
         if not self._has('大保险解锁提示'):
             return None
         self.locate_miss_since = None
-        if point.kind == 'electronic_safe':
+        if point.kind == 'electronic_safe' and not self.skip_containers:
             log.info('贝果第 %s 点（电子保险箱）移动中已进入解锁界面，直接接着解锁', self.cursor + 1)
             self.current_kind = 'electronic_safe'
             self.target_wait_since = None
