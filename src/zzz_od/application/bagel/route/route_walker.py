@@ -340,6 +340,18 @@ BOX_PROMPT_LOST_SECONDS: float = 0.5
 BOX_PROMPT_LOST_LIMIT: int = 3
 """同一个普通容器点因提示消失而重新靠近的最多次数；用完后按原超时逻辑判失败。"""
 
+BOX_PROMPT_WAIT_RADIUS: float = 6.0
+"""交互提示消失时先原地等复现的距离上限（px）。
+
+第四次实机：2.0px 处提示消失后角色并没有出范围——提示在 4.5px、6.1px
+都自行亮过，是闪烁而非缺席；此时回移动节点反而更糟：贴脸距离上目标角全是
+坐标噪声，重新逼近的路上镜头狂转（实测 -175° 来回），角色在转向等待中从
+8px 漂到 19px，整局耗死。所以近距离提示消失先原地等它自己回来。
+"""
+
+BOX_PROMPT_WAIT_SECONDS: float = 2.0
+"""近距离提示消失后原地等复现的窗口（秒）。第四次实机闪烁周期 0.7–1.6 秒。"""
+
 CARD_HOLD_SECONDS: float = 4.0
 """刷卡处单次长按 F 的上限（秒）。录像里进度圈约 1.5 秒填满。"""
 
@@ -593,6 +605,8 @@ class BagelRouteWalker(BagelOperation):
         """普通容器提示整列开始消失的时刻；有任何提示行时为 None。"""
         self.box_reapproach_count: int = 0
         """当前点因提示消失而回碎步移动重新靠近的次数。"""
+        self.box_prompt_wait_since: float | None = None
+        """近距离提示消失后开始原地等复现的时刻；提示在或不在等待时为 None。"""
         self.mechanical_hold_until: float | None = None
         self.mechanical_retried: bool = False
         self.mechanical_lost_since: float | None = None
@@ -1834,6 +1848,34 @@ class BagelRouteWalker(BagelOperation):
             path = save_screenshot(self.ctx, self.last_screenshot, 'BagelPickupLeft')
             log.info('贝果拾取：现场还剩 %s 条拾取物没捡，截图 %s', len(left), path)
 
+    def _box_prompt_close_wait(
+        self, point: BagelRoutePoint, now: float,
+    ) -> OperationRoundResult | None:
+        """贴脸距离内提示消失：原地不动等提示自己复现，超过窗口才交给移动重靠近。
+
+        角色没有出范围时提示是闪烁不是缺席，移动只会把站位搅坏；
+        等待期间松前进、停转向，镜头不动就不会把提示转出朝向锥。
+        距离读不到（定位暂缺）或超出上限时不等，直接返回 None 走重靠近。
+        """
+        if self.position is None:
+            return None
+        distance = hypot(point.x - self.position[0], point.y - self.position[1])
+        if distance > BOX_PROMPT_WAIT_RADIUS:
+            return None
+        if self.box_prompt_wait_since is None:
+            self.box_prompt_wait_since = now
+            log.info(
+                '贝果第 %s 点（普通箱子）提示消失但距离仅 %.1fpx，原地等提示复现',
+                self.cursor + 1, distance,
+            )
+        # 计时用整段消失的起点：0.5 秒确认窗本来就是等待的一部分，
+        # 闪烁周期按「提示没了多久」算，不按「确认之后多久」算。
+        if now - self.box_prompt_missing_since >= BOX_PROMPT_WAIT_SECONDS:
+            return None
+        self._release_forward()
+        self.input_worker.submit_turn(None)
+        return self.round_wait('提示消失，原地等待复现', wait=0.2)
+
     def _box_prompt_lost(self) -> OperationRoundResult | None:
         """普通容器提示整列稳定消失时回碎步移动重新靠近；未消失或还在确认窗内返回 None。
 
@@ -1849,6 +1891,7 @@ class BagelRouteWalker(BagelOperation):
             return None
         if self._prompts().rows:
             self.box_prompt_missing_since = None
+            self.box_prompt_wait_since = None
             return None
         now = time.monotonic()
         if self.box_prompt_missing_since is None:
@@ -1856,10 +1899,14 @@ class BagelRouteWalker(BagelOperation):
             return None
         if now - self.box_prompt_missing_since < BOX_PROMPT_LOST_SECONDS:
             return None
+        close_wait = self._box_prompt_close_wait(point, now)
+        if close_wait is not None:
+            return close_wait
         if self.box_reapproach_count >= BOX_PROMPT_LOST_LIMIT:
             return None
         self.box_reapproach_count += 1
         self.box_prompt_missing_since = None
+        self.box_prompt_wait_since = None
         self.select_since = None
         self.target_wait_since = None
         self.small_step_since = None
@@ -3034,6 +3081,7 @@ class BagelRouteWalker(BagelOperation):
         self.press_f_at = float('-inf')
         self.box_prompt_missing_since = None
         self.box_reapproach_count = 0
+        self.box_prompt_wait_since = None
         self.mechanical_hold_until = None
         self.mechanical_retried = False
         self.mechanical_lost_since = None

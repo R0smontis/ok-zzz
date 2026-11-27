@@ -899,3 +899,69 @@ def test_box_reapproach_count_resets_per_point(scene: Scene) -> None:
     walker._reset_point_state()
     assert walker.box_reapproach_count == 0
     assert walker.box_prompt_missing_since is None
+
+
+def test_box_prompt_vanish_close_waits_in_place(scene: Scene) -> None:
+    """2026-11-27 四次实机：2.0px 处提示消失是闪烁不是缺席，原地等复现；
+    回移动节点反而在贴脸距离上镜头狂转、角色被搅到 19px 外。"""
+    walker = _box_scene(scene)
+    walker.position = (1.0, 1.0)  # 距 (0,0) 点约 1.4px，贴脸
+    walker.current_kind = 'box'
+    box = PromptRow(555, 'box', '普通箱子')
+    for stamp in (100.0, 100.1, 100.2):
+        scene.show(stamp, box)
+        walker._press_f('box')
+    scene.worker.tap_interact.assert_called_once_with(INTERACT_TAP_SECONDS)
+    # 提示消失：0.5 秒确认窗内不动作
+    scene.show(100.9, None)
+    assert walker._press_f('box').status != '提示消失'
+    # 确认窗满、进入原地等复现：不回碎步移动、不计重靠近次数
+    scene.show(101.5, None)
+    result = walker._press_f('box')
+    assert result.status == '提示消失，原地等待复现'
+    assert walker.box_reapproach_count == 0
+    assert walker.current_kind == 'box'  # 原地等不清交互种类，只有移动重靠近才清
+    scene.worker.submit_turn.assert_called_with(None)
+    # 等待中提示复现：照常重新选行，等待状态清零
+    scene.show(101.7, box)
+    walker._press_f('box')
+    assert walker.box_prompt_wait_since is None
+    assert walker.box_prompt_missing_since is None
+
+
+def test_box_prompt_close_wait_expiry_falls_back_to_reapproach(scene: Scene) -> None:
+    """原地等满 2 秒提示仍不复现，才回碎步移动重新靠近。"""
+    walker = _box_scene(scene)
+    walker.position = (1.0, 1.0)
+    box = PromptRow(555, 'box', '普通箱子')
+    for stamp in (100.0, 100.1, 100.2):
+        scene.show(stamp, box)
+        walker._press_f('box')
+    scene.show(100.9, None)
+    walker._press_f('box')
+    # 原地等复现期间
+    scene.show(101.5, None)
+    assert walker._press_f('box').status == '提示消失，原地等待复现'
+    # 等满 2 秒（从提示消失算起）：转为移动重靠近，计第 1 次
+    scene.show(103.0, None)
+    result = walker._press_f('box')
+    assert result.status == '提示消失'
+    assert walker.box_reapproach_count == 1
+    assert walker.box_prompt_wait_since is None
+
+
+def test_box_prompt_vanish_far_skips_the_close_wait(scene: Scene) -> None:
+    """距离超过 6px 时提示消失是离席不是闪烁，直接回移动节点，不原地等。"""
+    walker = _box_scene(scene)
+    walker.position = (10.0, 10.0)  # 距 (0,0) 点约 14px
+    box = PromptRow(555, 'box', '普通箱子')
+    for stamp in (100.0, 100.1, 100.2):
+        scene.show(stamp, box)
+        walker._press_f('box')
+    scene.show(100.9, None)
+    walker._press_f('box')
+    scene.show(101.5, None)
+    result = walker._press_f('box')
+    assert result.status == '提示消失'
+    assert walker.box_reapproach_count == 1
+    assert walker.box_prompt_wait_since is None
