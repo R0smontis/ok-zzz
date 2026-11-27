@@ -405,12 +405,20 @@ class BagelOrganizeBackpack(BagelOperation):
                 self.ledger.cancel_transfer()
             self._stack_blocked.add((source, dest))
             self._clear_pending()
-            self._actions += 1
-            self.ctx.controller.drag_to(end=source_center, start=destination, timing=self._drag_timing())
-            log.warning(
-                '贝果整理背包：叠放后安全箱第 %s 格图标变了，不是同一种物品，已把该格拖回背包格 %s',
-                dest + 1, source + 1,
-            )
+            if pad_driven(self.ctx):
+                # 手柄模式反向拖拽不生效，物品去向是游戏自动落格决定的；
+                # 安全箱里那件仍在箱内（游戏不会把它换出去），没有资产风险，只记不撤。
+                log.warning(
+                    '贝果整理背包：叠放后安全箱第 %s 格图标变了（手柄模式无法拖回换原样），记为不可叠放',
+                    dest + 1,
+                )
+            else:
+                self._actions += 1
+                self.ctx.controller.drag_to(end=source_center, start=destination, timing=self._drag_timing())
+                log.warning(
+                    '贝果整理背包：叠放后安全箱第 %s 格图标变了，不是同一种物品，已把该格拖回背包格 %s',
+                    dest + 1, source + 1,
+                )
             return self.round_success(_STATUS_NEXT, wait=0.7)
         if not slot_occupied(after, source_center) or slot_appearance_changed(before, after, source_center):
             if self.ledger is not None:
@@ -500,11 +508,47 @@ class BagelOrganizeBackpack(BagelOperation):
         return self.round_fail(reason)
 
     def _drag(self, source: int, dest: int) -> None:
-        """先按住再移动，与开箱入箱同一套拖拽时序。"""
+        """先按住再移动，与开箱入箱同一套拖拽时序；后台手柄走 RS+十字键+A 焦点路径。"""
         self._actions += 1
+        if pad_driven(self.ctx) and self._pad_store(source):
+            return
         self.ctx.controller.drag_to(
             end=SAFE_SLOT_CENTERS[dest], start=self._centers[source], timing=self._drag_timing(),
         )
+
+    def _pad_store(self, source: int) -> bool:
+        """手柄焦点路径把背包物品放入安全箱；中止返回 False（调用方回退拖拽由画面核对兜底）。
+
+        与容器面板同一套 RS+十字键+A（`pad_store_to_safe`）：背包面板「放入安全箱」
+        在装备右边（方向由当场 OCR 决定，不写死）。手柄面板没有指定目标格的手段，
+        游戏自行决定落格与叠放——填空/对换/叠放三种 choice 在手柄下是同一动作，
+        成效由画面核对裁决，核不进与拖拽一样跳过，不会更糟。
+
+        网格滚动未覆盖：焦点下移触发滚动后格心位置失效，焦点核验会中止，
+        只有当前可见排的物品能走通这条路。
+        """
+        if not self._centers:
+            return False
+        rows = max(1, -(-len(self._centers) // len(_BACKPACK_XS)))
+
+        def screenshot() -> MatLike:
+            _stamp, screen = self.ctx.controller.screenshot()
+            return screen if screen is not None else self.last_screenshot
+
+        def press(button: str) -> bool:
+            from src.controls import gamepad
+            return gamepad.press(self.ctx, button)
+
+        from ..vision.pad_transfer import pad_store_to_safe
+        sent, _focus = pad_store_to_safe(
+            self.ctx,
+            self._centers[source],
+            tuple(self._centers),
+            rows,
+            screenshot=screenshot,
+            press=press,
+        )
+        return sent
 
     def _drag_timing(self) -> DragTiming:
         """按前后台选拖拽时序。"""

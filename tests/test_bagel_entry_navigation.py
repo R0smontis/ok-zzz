@@ -1118,3 +1118,116 @@ def test_close_search_presses_pad_b_in_pad_mode_and_clicks_in_keyboard_mode(monk
     assert result2.result == R.WAIT
     assert clicks and clicks[0][0] == '贝果-局内' and clicks[0][1] == '搜查返回'
     ctx2.controller.btn_press.assert_not_called()
+
+
+def test_pad_deposit_long_presses_a_when_safe_box_has_items(monkeypatch):
+    """2026-11-27 结算仓库帧实证：「长按入库」带 A 键帽和 ▲ 长按标记——手柄入库=长按 A 0.9s。
+
+    probe 7 时该路径是硬失败「尚未核验」；probe 8 因此卡死零携带入场（安全箱残留 1 件）。
+    """
+    from zzz_od.application.bagel.operation.deposit import DEPOSIT_PAD_HOLD_SECONDS, BagelDeposit
+    ctx = _operation('常规').ctx
+    deposit = BagelDeposit(ctx)
+    deposit._after_round_wait = Mock()
+    deposit.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
+    # 仓库就绪、安全箱 1 件、仓库基线 27/70
+    monkeypatch.setattr(deposit, '_warehouse_ready', lambda: True)
+    monkeypatch.setattr(deposit, '_safe_count', lambda: 1)
+    monkeypatch.setattr(deposit, '_warehouse_count', lambda: 27)
+    monkeypatch.setattr(deposit, '_close_mimic_notice', lambda: None)
+    result = deposit.prepare_and_click()
+    assert result.is_success and result.status == '放入仓库'
+    ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=DEPOSIT_PAD_HOLD_SECONDS)
+    assert not ctx.controller.click.called
+    assert deposit.safe_before == 1 and deposit.warehouse_before == 27
+
+    # 安全箱已空：不发任何按键
+    ctx.controller.btn_press.reset_mock()
+    monkeypatch.setattr(deposit, '_safe_count', lambda: 0)
+    deposit2 = BagelDeposit(ctx)
+    deposit2._after_round_wait = Mock()
+    deposit2.last_screenshot = deposit.last_screenshot
+    monkeypatch.setattr(deposit2, '_warehouse_ready', lambda: True)
+    monkeypatch.setattr(deposit2, '_safe_count', lambda: 0)
+    monkeypatch.setattr(deposit2, '_warehouse_count', lambda: 27)
+    monkeypatch.setattr(deposit2, '_close_mimic_notice', lambda: None)
+    result2 = deposit2.prepare_and_click()
+    assert result2.status == BagelDeposit.STATUS_EMPTY
+    ctx.controller.btn_press.assert_not_called()
+
+
+def test_pad_deposit_represses_when_items_remain(monkeypatch):
+    """入库后安全箱仍有占用：手柄模式重按长按 A，不用鼠标点击。"""
+    from zzz_od.application.bagel.operation.deposit import DEPOSIT_PAD_HOLD_SECONDS, BagelDeposit
+    ctx = _operation('常规').ctx
+    deposit = BagelDeposit(ctx)
+    deposit._after_round_wait = Mock()
+    deposit.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
+    deposit.safe_before = 1
+    deposit.warehouse_before = 27
+    monkeypatch.setattr(deposit, '_warehouse_ready', lambda: True)
+    monkeypatch.setattr(deposit, '_safe_count', lambda: 1)
+    monkeypatch.setattr(deposit, '_warehouse_pair', lambda: (27, 70))
+    monkeypatch.setattr(deposit, '_close_mimic_notice', lambda: None)
+    result = deposit.confirm_cleared()
+    assert result.result == R.RETRY
+    ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=DEPOSIT_PAD_HOLD_SECONDS)
+    assert not ctx.controller.click.called
+
+
+def test_organize_pad_transfer_uses_focus_navigation(monkeypatch):
+    """背包面板内的整理搬运：手柄模式走 RS+十字键+A 焦点路径，不发鼠标拖拽。
+
+    与容器面板同一套 pad_store_to_safe；方向由当场 OCR 决定（背包面板放入安全箱在装备右边）。
+    """
+    from zzz_od.application.bagel.operation import organize_backpack as organize_mod
+    from zzz_od.application.bagel.operation.organize_backpack import BagelOrganizeBackpack
+    ctx = _operation('常规').ctx
+    op = BagelOrganizeBackpack(ctx)
+    op._after_round_wait = Mock()
+    op._centers = tuple(Point(x, 300) for x in (259, 360, 461, 562, 662))
+    ctx.controller.screenshot.return_value = (100.0, np.zeros((1080, 1920, 3), np.uint8))
+    pad_calls = []
+
+    def fake_pad(ctx_arg, target, centers, rows, *, screenshot, press):
+        pad_calls.append((target, centers, rows))
+        return True, None
+
+    monkeypatch.setattr('zzz_od.application.bagel.vision.pad_transfer.pad_store_to_safe', fake_pad)
+    op._drag(1, 0)
+    assert len(pad_calls) == 1
+    target, centers, rows = pad_calls[0]
+    assert target.tuple() == (360, 300)
+    assert rows == 1
+    ctx.controller.drag_to.assert_not_called()
+
+    # 焦点路径中止 → 回退拖拽（画面核对兜底，与容器面板同一策略）
+    monkeypatch.setattr('zzz_od.application.bagel.vision.pad_transfer.pad_store_to_safe', lambda *a, **k: (False, None))
+    op._drag(1, 0)
+    assert ctx.controller.drag_to.call_count == 1
+
+    # 前台键鼠：直接拖拽，不走焦点路径
+    ctx2 = Mock()
+    ctx2.controller.background_mode = False
+    op2 = BagelOrganizeBackpack(ctx2)
+    op2._centers = op._centers
+    op2._drag(1, 0)
+    assert ctx2.controller.drag_to.call_count == 1
+
+
+def test_settlement_warehouse_deposit_frame_passes_gates_through_the_real_ocr(real_ocr):
+    """probe 7 结算仓库真帧（安全箱 1 件Lv30）：warehouse_visible 能读出「长按入库/返回研究站」。
+
+    这是手柄长按 A 入库的前置核验门——门过不去按 A 永远不会发出。
+    """
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+    from src.navigation.bagel import warehouse_visible, warehouse_capacity
+    ctx = _operation('常规').ctx
+    ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    ctx.controller.frame_geometry = {'source': [1920, 1080]}
+    op = BagelEnter(ctx, difficulty='常规')
+    op._after_round_wait = Mock()
+    screen = cv2.cvtColor(cv2.imread(str(FIXTURES / 'p21-settlement-warehouse-deposit.png')), cv2.COLOR_BGR2RGB)
+    assert warehouse_visible(op, screen)
+    capacity = warehouse_capacity(op, screen)
+    assert capacity is not None and '27' in capacity and '70' in capacity

@@ -22,6 +22,11 @@ if TYPE_CHECKING:
     from zzz_od.context.zzz_context import ZContext
 
 
+DEPOSIT_PAD_HOLD_SECONDS: float = 0.9
+"""手柄模式结算仓库「长按入库」的按住时长（秒）：键帽带 ▲ 长按标记，
+环时长未实测，参照全部拾取的 0.7 秒环取 0.9 秒。"""
+
+
 class BagelDeposit(BagelOperation):
     """结算仓库中点击放入仓库，并核对安全箱清空与仓库数量变化。"""
 
@@ -110,7 +115,19 @@ class BagelDeposit(BagelOperation):
         if self.safe_before == 0 and not self.click_when_empty:
             return self.round_success(self.STATUS_EMPTY, data={'moved': 0})
         if pad_driven(self.ctx):
-            return self.round_fail('后台长按入库尚未核验有物转移，停止并保留仓库')
+            # 2026-11-27 结算仓库帧实证：左下「长按入库」带 A 键帽和长按标记（▲），
+            # 手柄模式入库 = 长按 A。warehouse_visible 已 OCR 核验「长按入库」在场，
+            # 安全箱清空后该键作为页级动作不依赖焦点位置。
+            # 环时长未实测，参照全部拾取 0.7 秒环取 0.9 秒；是否真入库由下一节点
+            # 的安全箱清空与仓库读数核对裁决，不入库会重按，不会误操作。
+            log.info(
+                '贝果入仓：安全箱 %s 格，仓库基线 %s，手柄长按 A 入库',
+                self.safe_before, self.warehouse_before,
+            )
+            from src.controls import gamepad
+            if not gamepad.press(self.ctx, 'a', DEPOSIT_PAD_HOLD_SECONDS):
+                return self.round_retry('手柄输入未送达', wait=0.5)
+            return self.round_success('放入仓库', wait=1.0)
         log.info(
             '贝果入仓：安全箱 %s 格，仓库基线 %s',
             self.safe_before, self.warehouse_before,
@@ -162,6 +179,14 @@ class BagelDeposit(BagelOperation):
                 return self.round_wait('仓库已满，等待确认', wait=0.5)
             self._full_waits = 0
             # 第一次点击可能没让游戏入仓。格子还在就再点，不要只重数。
+            if pad_driven(self.ctx):
+                # 与首次入库同一证据：长按 A（进度环可能被吃键，重按安全）。
+                from src.controls import gamepad
+                if not gamepad.press(self.ctx, 'a', DEPOSIT_PAD_HOLD_SECONDS):
+                    return self.round_retry('手柄输入未送达', wait=0.5)
+                return self.round_retry(
+                    f'安全箱仍有 {safe_after} 格占用，已重按长按入库', wait=0.2,
+                )
             clicked = self.round_by_find_and_click_area(
                 self.last_screenshot, '贝果-仓库', '放入仓库',
                 success_wait=0.8, retry_wait=0.8,
