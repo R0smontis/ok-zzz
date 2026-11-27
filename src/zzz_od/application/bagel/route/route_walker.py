@@ -329,6 +329,17 @@ PRESS_F_MAX_TAPS: int = 20
 """同一个点最多点按 F 的次数（每次约 0.4 秒）。点这么多次提示还在、面板也没出，
 多半是类型判错（点按对机械保险箱、刷卡处无效），按本局失败处理，不空转到看门狗介入。"""
 
+BOX_PROMPT_LOST_SECONDS: float = 0.5
+"""普通容器提示整列持续消失这么久才按消失处理（秒）。
+
+碎步刚到点时角色带着余势，采信距离（40px）远大于交互生效范围，
+提示可能在行进中亮一帧、停稳后消失；单帧闪烁不能当消失，
+参照刷卡提示的先例留 0.5 秒确认。
+"""
+
+BOX_PROMPT_LOST_LIMIT: int = 3
+"""同一个普通容器点因提示消失而重新靠近的最多次数；用完后按原超时逻辑判失败。"""
+
 CARD_HOLD_SECONDS: float = 4.0
 """刷卡处单次长按 F 的上限（秒）。录像里进度圈约 1.5 秒填满。"""
 
@@ -578,6 +589,10 @@ class BagelRouteWalker(BagelOperation):
         self.press_f_taps: int = 0
         self.press_f_at: float = float('-inf')
         """本点上次点按 F 的时刻（monotonic）。"""
+        self.box_prompt_missing_since: float | None = None
+        """普通容器提示整列开始消失的时刻；有任何提示行时为 None。"""
+        self.box_reapproach_count: int = 0
+        """当前点因提示消失而回碎步移动重新靠近的次数。"""
         self.mechanical_hold_until: float | None = None
         self.mechanical_retried: bool = False
         self.mechanical_lost_since: float | None = None
@@ -1094,6 +1109,7 @@ class BagelRouteWalker(BagelOperation):
     @node_from(from_name='点调度', status='下一格是箱类')
     @node_from(from_name='按类型交互', status='刷卡提示消失')
     @node_from(from_name='按类型交互', status='机械保险箱提示消失')
+    @node_from(from_name='按类型交互', status='提示消失')
     @operation_node(name='碎步移动', mute=True)
     def small_step(self) -> OperationRoundResult:
         """按距离逼近箱类点，统一检查到位、提示与单点超时。"""
@@ -1818,6 +1834,42 @@ class BagelRouteWalker(BagelOperation):
             path = save_screenshot(self.ctx, self.last_screenshot, 'BagelPickupLeft')
             log.info('贝果拾取：现场还剩 %s 条拾取物没捡，截图 %s', len(left), path)
 
+    def _box_prompt_lost(self) -> OperationRoundResult | None:
+        """普通容器提示整列稳定消失时回碎步移动重新靠近；未消失或还在确认窗内返回 None。
+
+        采信距离（40px）远大于交互生效范围：碎步行进中提示亮了即停，停稳后角色可能
+        还在范围外（或余势滑出），点按 F 不生效、面板不出，原地等选中行只会超时判失败。
+        2026-11-27 第二次实机：第 9 点普通箱子 4.5px 处提示出现后点按 F 一次，
+        提示随即消失再无选中行，空转 8 秒整局失败。提示消失即位置不够近，
+        参照机械保险箱先例回移动节点重新逼近，次数用完后按原逻辑判失败。
+        """
+        point = self._current_point()
+        if point is None or (point.kind != 'box' and point.kind not in BOX_CATEGORIES):
+            # 路线走完后的现场交互没有可回的点，不能重靠近，维持原等待逻辑。
+            return None
+        if self._prompts().rows:
+            self.box_prompt_missing_since = None
+            return None
+        now = time.monotonic()
+        if self.box_prompt_missing_since is None:
+            self.box_prompt_missing_since = now
+            return None
+        if now - self.box_prompt_missing_since < BOX_PROMPT_LOST_SECONDS:
+            return None
+        if self.box_reapproach_count >= BOX_PROMPT_LOST_LIMIT:
+            return None
+        self.box_reapproach_count += 1
+        self.box_prompt_missing_since = None
+        self.select_since = None
+        self.target_wait_since = None
+        self.small_step_since = None
+        self.current_kind = None
+        log.info(
+            '贝果第 %s 点（普通箱子）交互提示消失，回碎步移动重新靠近（第 %s/%s 次），位置 %s',
+            self.cursor + 1, self.box_reapproach_count, BOX_PROMPT_LOST_LIMIT, self.position,
+        )
+        return self.round_success('提示消失')
+
     def _press_f(self, kind: str) -> OperationRoundResult:
         """普通容器和门点按 F。
 
@@ -1831,6 +1883,10 @@ class BagelRouteWalker(BagelOperation):
             # 盖住小地图，后面整段导航都定位失败。
             self._reset_point_state()
             return self.round_success('面板已打开')
+        if kind == 'box':
+            lost = self._box_prompt_lost()
+            if lost is not None:
+                return lost
         if kind == 'door' and self.f_pressed and not any(row.kind == kind for row in self._prompts().rows):
             if self.door_missing_at is None:
                 self.door_missing_at = self.last_screenshot_time
@@ -2976,6 +3032,8 @@ class BagelRouteWalker(BagelOperation):
         self.door_missing_at = None
         self.press_f_taps = 0
         self.press_f_at = float('-inf')
+        self.box_prompt_missing_since = None
+        self.box_reapproach_count = 0
         self.mechanical_hold_until = None
         self.mechanical_retried = False
         self.mechanical_lost_since = None

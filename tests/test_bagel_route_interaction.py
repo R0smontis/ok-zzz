@@ -812,3 +812,90 @@ def test_skip_latch_blocks_route_end_container_but_not_door(
     walker.skip_containers = False
     scene.show(100.2, None, PromptRow(555, 'box', '公文包'))
     assert walker._nearby_kind() == 'box'
+
+
+def _box_scene(scene: Scene) -> BagelRouteWalker:
+    """游标停在普通箱子点上，按类型交互节点正在处理它。"""
+    walker = scene.walker
+    scene.target('box')
+    walker.cursor = 0
+    walker.route_index = 0
+    return walker
+
+
+def test_box_prompt_vanish_returns_to_small_step(scene: Scene) -> None:
+    """2026-11-27 二次实机：4.5px 处提示出现后点按 F 一次，提示随即消失。
+
+    不再原地空转等选中行到超时判失败，提示整列稳定消失 0.5 秒即回碎步移动重新靠近。
+    """
+    walker = _box_scene(scene)
+    box = PromptRow(555, 'box', '普通箱子')
+    # 提示可见、选中行稳定后点按 F 一次（事故时序）。
+    for stamp in (100.0, 100.1, 100.2):
+        scene.show(stamp, box)
+        walker._press_f('box')
+    scene.worker.tap_interact.assert_called_once_with(INTERACT_TAP_SECONDS)
+    # 提示整列消失：先等满 0.4 秒点按结果窗，再持续 0.5 秒无提示才判消失。
+    scene.show(100.9, None)
+    result = walker._press_f('box')
+    assert result.status != '提示消失'
+    scene.show(101.3, None)
+    assert walker._press_f('box').status != '提示消失'
+    scene.show(101.5, None)
+    result = walker._press_f('box')
+    assert result.status == '提示消失'
+    assert result.is_success
+    assert walker.box_reapproach_count == 1
+    # 重新靠近要的现场：种类清空、选行重计、移动节点的小步计时重来。
+    assert walker.current_kind is None
+    assert walker.select_since is None
+    assert walker.small_step_since is None
+
+
+def test_box_prompt_single_frame_flicker_is_not_vanish(scene: Scene) -> None:
+    """提示整列消失不足 0.5 秒就回来，不触发重新靠近。"""
+    walker = _box_scene(scene)
+    scene.show(100.0, None)
+    walker._press_f('box')
+    scene.show(100.3, None)
+    walker._press_f('box')
+    scene.show(100.4, PromptRow(555, 'box', '普通箱子'))
+    result = walker._press_f('box')
+    assert result.status != '提示消失'
+    assert walker.box_reapproach_count == 0
+    assert walker.box_prompt_missing_since is None
+
+
+def test_box_prompt_vanish_needs_a_real_route_point(scene: Scene) -> None:
+    """路线走完后的现场交互没有可回的点：提示消失也维持原等待逻辑。"""
+    walker = scene.walker
+    walker.routes = [BagelRoute('r', '测试', 's', points=[BagelRoutePoint(0, 0, '测试层', 'box')])]
+    walker.cursor = 1  # 游标已走过末点，_current_point() 为 None
+    walker.route_index = 0
+    for stamp in (100.0, 100.3, 100.6, 101.0):
+        scene.show(stamp, None)
+        result = walker._press_f('box')
+    assert result.status != '提示消失'
+    assert walker.box_reapproach_count == 0
+
+
+def test_box_reapproach_limit_falls_back_to_wait(scene: Scene) -> None:
+    """重新靠近次数用完后不再回碎步移动，按原逻辑等选中行直到超时。"""
+    walker = _box_scene(scene)
+    walker.box_reapproach_count = 3  # BOX_PROMPT_LOST_LIMIT
+    scene.show(100.0, None)
+    walker._press_f('box')
+    scene.show(100.6, None)
+    result = walker._press_f('box')
+    assert result.status != '提示消失'
+    assert walker.box_reapproach_count == 3
+
+
+def test_box_reapproach_count_resets_per_point(scene: Scene) -> None:
+    """换点（面板打开后）时重新靠近次数清零，不带进下一个箱子。"""
+    walker = _box_scene(scene)
+    walker.box_reapproach_count = 2
+    walker.box_prompt_missing_since = 100.0
+    walker._reset_point_state()
+    assert walker.box_reapproach_count == 0
+    assert walker.box_prompt_missing_since is None
