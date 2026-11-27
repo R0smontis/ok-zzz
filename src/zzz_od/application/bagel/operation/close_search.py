@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from onedragon.base.operation.operation_node import operation_node
 
-from .operation import BagelOperation
+from .operation import BagelOperation, press_back
 
 if TYPE_CHECKING:
     from onedragon.base.operation.operation_round_result import OperationRoundResult
@@ -59,6 +59,19 @@ class BagelCloseSearch(BagelOperation):
             return self.round_wait('等待搜查面板关闭', wait=CLOSE_POLL_SECONDS)
         if not (self._has('全部拾取_单行') or self._has('全部拾取_双行')):
             return self.round_wait('等待搜查面板可关闭', wait=0.3)
-        self.round_by_click_area('贝果-局内', '搜查返回')
+        send_close_input(self.ctx, self.round_by_click_area)
         self._clicked_at = now
         return self.round_wait('等待搜查面板关闭', wait=CLOSE_POLL_SECONDS)
+
+
+def send_close_input(ctx: ZContext, click) -> None:
+    """关闭搜查面板：手柄模式按 B（鼠标点击对手柄 UI 不生效），前台点击「搜查返回」。
+
+    2026-11-27 probe 7：手柄模式入箱成功后鼠标点击「搜查返回」全程无效，
+    30 秒超时阻断后续节点；手动 probe 实证 pad B 能关面板。
+    """
+    from zzz_od.application.bagel.defs import pad_driven
+    if pad_driven(ctx):
+        press_back(ctx)
+    else:
+        click('贝果-局内', '搜查返回')

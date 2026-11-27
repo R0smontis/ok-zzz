@@ -2070,11 +2070,15 @@ class BagelRouteWalker(BagelOperation):
         if not (has_title and has_button):
             return self.round_success('面板不可拾取，跳过', wait=0.2)
         # 手柄模式「全部拾取」同样是长按（键帽带 ▼ 标记，环约 0.7 秒）。
-        self.input_worker.tap_interact(self._pickup_press_seconds())
+        seconds = self._pickup_press_seconds()
+        self.input_worker.tap_interact(seconds)
         self.pickup_presses += 1
         self._pick_all_sent_at = now
         self._last_pick_all_at = now
-        log.info('贝果拾取：入箱后点按 F「全部拾取」')
+        if pad_driven(self.ctx):
+            log.info('贝果拾取：入箱后长按 A（%.1f 秒）「全部拾取」', seconds)
+        else:
+            log.info('贝果拾取：入箱后点按 F「全部拾取」')
         return self.round_wait('等待全部拾取生效', wait=PICK_ALL_INITIAL_WAIT)
 
     @node_from(from_name='拾取剩余')

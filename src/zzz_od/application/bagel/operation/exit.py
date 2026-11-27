@@ -91,6 +91,10 @@ class BagelExit(BagelOperation):
             return self.round_success('已到贝果结算')
         if self._panel_open():
             self.panel_close_tries += 1
+            if pad_driven(self.ctx):
+                # 鼠标点击对手柄 UI 不生效（probe 7 实证）；press_back 手柄模式按 B。
+                press_back(self.ctx)
+                return self.round_wait('B 关闭局内面板', wait=0.6)
             if self.panel_close_tries % 2 == 1:
                 clicked = self.round_by_click_area('贝果-局内', '搜查返回')
                 if not clicked.is_success:

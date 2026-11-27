@@ -790,12 +790,15 @@ class BagelStoreSafe(BagelOperation):
         if (
             self.ctx.controller.background_mode
             and not force_drag
-            and (kind is None or kind == ACTION_FILL)
+            and (kind is None or kind in (ACTION_FILL, ACTION_SWAP))
         ):
             # 2026-11-27 手动 probe 实锤：手柄 UI 焦点驱动，鼠标坐标点击不生效；
             # 「放入安全箱」永远没有键帽，唯一路径是 RS 切焦点到按钮区、十字键
             # 按当场 OCR 出的方位导航、焦点核实后按 A。焦点核不上就中止——
             # 「丢弃」就在旁边，按错 A 物品就没了（probe 里盲按误丢过）。
+            # 对换（probe 7 暴露）：手柄面板没有指定目标格的手段，同一枚
+            # 「放入安全箱」就是对换的唯一入口——游戏自行决定置换哪一格。
+            # 是否置换成效由画面核对裁决：换不进与拖拽一样跳过该格，不会更糟。
             if self._pad_store_to_safe(source):
                 return
         timing = (

@@ -878,7 +878,10 @@ def test_pad_store_to_safe_direction_comes_from_layout(monkeypatch):
 
 
 def test_store_pad_transfer_dispatch(monkeypatch):
-    """store 层分发：后台 ACTION_FILL 走手柄导航；SWAP/force_drag/前台仍拖拽；导航中止回退拖拽。"""
+    """store 层分发：后台 FILL/SWAP 走手柄导航；force_drag/前台仍拖拽；导航中止回退拖拽。
+
+    probe 7 暴露对换仍走拖拽在手柄模式全灭——手柄面板没有指定目标格的手段，
+    同一枚「放入安全箱」就是对换的唯一入口，游戏自行决定置换哪一格。"""
     from zzz_od.application.bagel.operation import store as store_mod
     from zzz_od.application.bagel.operation.store import BagelStoreSafe
     from zzz_od.application.bagel.vision.item_vision import ACTION_FILL, ACTION_SWAP
@@ -909,14 +912,16 @@ def test_store_pad_transfer_dispatch(monkeypatch):
     op._drag_item(source, destination, kind=ACTION_FILL)
     assert ctx.controller.drag_to.call_count == 1
 
-    # SWAP 与 force_drag 不走手柄导航
+    # SWAP 同样走手柄导航（probe 7：对换拖拽在手柄 UI 不生效；「放入安全箱」是唯一入口）
     ctx.controller.drag_to.reset_mock()
     pad_calls.clear()
     monkeypatch.setattr(store_mod, 'pad_store_to_safe', fake_pad)
     op._drag_item(source, destination, kind=ACTION_SWAP)
-    assert pad_calls == []
-    assert ctx.controller.drag_to.call_count == 1
+    assert pad_calls == [(source, 2)]
+    ctx.controller.drag_to.assert_not_called()
     ctx.controller.drag_to.reset_mock()
+    pad_calls.clear()
+    # force_drag 不走手柄导航
     op._drag_item(destination, source, kind=ACTION_FILL, force_drag=True)
     assert pad_calls == []
     assert ctx.controller.drag_to.call_count == 1
@@ -1076,3 +1081,40 @@ def test_pad_entry_reconfirms_after_the_first_press_is_eaten(monkeypatch):
     at(26.0)
     result = op.confirm_entry()
     assert result.is_fail and '入场确认持续未消失' in result.status
+
+
+def test_close_search_presses_pad_b_in_pad_mode_and_clicks_in_keyboard_mode(monkeypatch):
+    """probe 7 暴露：手柄模式鼠标点击「搜查返回」全程无效，30 秒超时阻断后续节点。
+
+    手动 probe 实证 pad B 能关面板；前台键鼠仍点击「搜查返回」。
+    """
+    from zzz_od.application.bagel.operation.close_search import BagelCloseSearch
+
+    # 手柄模式：按 xbox_b，不发鼠标点击
+    ctx = _operation('常规').ctx
+    op = BagelCloseSearch(ctx)
+    op._after_round_wait = Mock()
+    op.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
+    monkeypatch.setattr(op, '_has', lambda *a: True)
+    monkeypatch.setattr(op, 'in_run_hud', lambda: False)
+    monkeypatch.setattr(op, 'result_fail_status', lambda: None)
+    result = op.close_panel()
+    assert result.result == R.WAIT
+    ctx.controller.btn_press.assert_called_once_with('xbox_b', press_time=.12)
+    assert not ctx.controller.click.called
+
+    # 前台键鼠：点击「搜查返回」，不碰手柄
+    ctx2 = Mock()
+    ctx2.controller.background_mode = False
+    op2 = BagelCloseSearch(ctx2)
+    op2._after_round_wait = Mock()
+    op2.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
+    monkeypatch.setattr(op2, '_has', lambda *a: True)
+    monkeypatch.setattr(op2, 'in_run_hud', lambda: False)
+    monkeypatch.setattr(op2, 'result_fail_status', lambda: None)
+    clicks = []
+    op2.round_by_click_area = lambda *a, **k: clicks.append(a) or op2.round_success()
+    result2 = op2.close_panel()
+    assert result2.result == R.WAIT
+    assert clicks and clicks[0][0] == '贝果-局内' and clicks[0][1] == '搜查返回'
+    ctx2.controller.btn_press.assert_not_called()
