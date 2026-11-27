@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from onedragon.base.controller.drag_timing import DragTiming
 from onedragon.base.geometry.point import Point
+from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.utils.log_utils import log
@@ -477,7 +478,7 @@ class BagelStoreSafe(BagelOperation):
         )
         if self.ledger is not None:
             self.ledger.start_transfer(choice.dest_index, (choice.mark.item_type, choice.mark.quality))
-        self._drag_item(source, destination)
+        self._drag_item(source, destination, kind=choice.kind)
         return self.round_success('已拖拽一件', wait=self.AFTER_DRAG_WAIT)
 
     def _recheck_source(self, source_index: int, expected_type: str) -> OperationRoundResult | None:
@@ -641,7 +642,7 @@ class BagelStoreSafe(BagelOperation):
             if self._drag_repeated < self.DRAG_REPEAT_LIMIT:
                 self._drag_repeated += 1
                 self._pending_before = after.copy()
-                self._drag_item(source, destination)
+                self._drag_item(source, destination, kind=kind)
                 return self.round_wait(
                     f'入箱画面无变化，第 {self._drag_repeated} 次重拖', wait=0.7,
                 )
@@ -677,7 +678,7 @@ class BagelStoreSafe(BagelOperation):
         if kind == ACTION_SWAP and source_now and self._drag_repeated < 1:
             self._drag_repeated += 1
             self._pending_before = after.copy()
-            self._drag_item(source, destination)
+            self._drag_item(source, destination, kind=kind)
             return self.round_wait('对换画面未确认，再拖一次', wait=0.7)
         if kind == ACTION_SWAP:
             # 对换也确认不了：这一格换不进安全箱。跳过它去看别的候选，不停机。
@@ -734,7 +735,7 @@ class BagelStoreSafe(BagelOperation):
         if self._drag_repeated < self.DRAG_REPEAT_LIMIT:
             self._drag_repeated += 1
             self._pending_before = after.copy()
-            self._drag_item(source, destination)
+            self._drag_item(source, destination, kind=kind)
             return self.round_wait(f'叠放画面无变化，第 {self._drag_repeated} 次重拖', wait=0.7)
         log.info(
             '贝果入箱：结果格 %s 叠到安全箱第 %s 格 %s 次都没变化（可能已叠满），改走空格',
@@ -769,19 +770,30 @@ class BagelStoreSafe(BagelOperation):
         """装箱结束时按画面覆盖账本里的安全箱物品；只用于统计日志。"""
         record_safe_items(self.ctx, self.last_screenshot, self.ledger)
 
-    def _drag_item(self, source: Point, destination: Point, *, force_drag: bool = False) -> None:
-        """后台先双击、重试再拖拽；前台沿用拖拽。核对环节只看画面，不分辨搬运方式。"""
+    def _drag_item(
+        self, source: Point, destination: Point, *,
+        kind: str | None = None, force_drag: bool = False,
+    ) -> None:
+        """后台填空走「点源格 → 点放入安全箱」按钮链路，其余沿用拖拽。
+
+        核对环节只看画面，不分辨搬运方式。
+        """
         self._panel_guard.reset()
         # 每次发出搬运都重新给一次「等面板稳住」的预算：开局等面板铺开、
         # 搬后等物品落地是两段独立动画，不能把前者的时长算进后者的上限。
         self._panel_wait_since = None
-        if self.ctx.controller.background_mode and self._drag_repeated == 0 and not force_drag:
-            # 2026-11-27 实机：后台窗口消息拖拽在搜查面板 8/8 次画面零变化（两件物品
-            # 各首次+3 次重拖），拖拽在此界面不生效；同场的窗口消息点击在菜单链路
-            # 一直有效。键鼠模式提示行有「双击搬运」，双击是同面板自带的转存手势，
-            # 且只对源格发出、结果由画面核对兜底，双击错了方向也计不了成功。
-            self._double_click_source(source)
-            return
+        if (
+            self.ctx.controller.background_mode
+            and not force_drag
+            and (kind is None or kind == ACTION_FILL)
+        ):
+            # 2026-11-27 实机：后台窗口消息拖拽在搜查面板 8/8 次画面零变化，双击也不搬；
+            # 同帧 vision 核对详情面板动作区——「放入背包」有 X 键帽、「丢弃」有 Y 键帽，
+            # 「放入安全箱」没有键帽、只是纯文字按钮（中心约 (867,779)），只能点击激活；
+            # 而窗口消息点击在退出链路 4/4 生效。按钮位置由 OCR 当场定位，读不到就不点，
+            # 绝不会凭坐标盲点到旁边的「丢弃」。
+            if self._click_store_button(source):
+                return
         timing = (
             self.BACKGROUND_DRAG_TIMING
             if self.ctx.controller.background_mode
@@ -791,13 +803,42 @@ class BagelStoreSafe(BagelOperation):
             end=destination, start=source, timing=timing,
         )
 
-    def _double_click_source(self, source: Point) -> None:
-        """向结果格发一组窗口消息双击；识别后立即双击会只开关详情，先留间隔。"""
+    # 详情面板动作区左列：「放入安全箱」实测文字 x 812–923、y 765–793（1920×1080）。
+    # 检索窗只罩左列，右列的 X 放入背包 / Y 丢弃进不来，OCR 全字匹配后才点文字中心。
+    _STORE_BUTTON_REGION: tuple[int, int, int, int] = (760, 740, 990, 830)
+    _STORE_BUTTON_TEXT: str = '放入安全箱'
+
+    def _click_store_button(self, source: Point) -> bool:
+        """点结果格选中物品，再在详情面板里点「放入安全箱」；按钮没读到就不点，返回 False 走拖拽。
+
+        Args:
+            source: 结果格心。
+
+        Returns:
+            按钮已点击；未识别到按钮返回 False（调用方回退拖拽，由画面核对兜底）。
+        """
         time.sleep(0.5)
-        log.info('贝果入箱：后台双击结果格 %s 尝试搬运', source.tuple())
+        log.info('贝果入箱：后台点结果格 %s 选中，再点放入安全箱', source.tuple())
         self.ctx.controller.click(source, press_time=0.08)
-        time.sleep(0.11)
-        self.ctx.controller.click(source, press_time=0.08)
+        time.sleep(0.5)
+        _stamp, screen = self.ctx.controller.screenshot()
+        if screen is None:
+            return False
+        x1, y1, x2, y2 = self._STORE_BUTTON_REGION
+        rows = self.ctx.ocr_service.get_ocr_result_list(
+            image=screen, rect=Rect(x1, y1, x2, y2),
+        )
+        hit = next(
+            (row for row in (rows or [])
+             if str(row.data).replace(' ', '') == self._STORE_BUTTON_TEXT),
+            None,
+        )
+        if hit is None:
+            log.info('贝果入箱：详情面板未读到「%s」，本次不按按钮', self._STORE_BUTTON_TEXT)
+            return False
+        self.ctx.controller.click(hit.rect.center, press_time=0.08)
+        log.info('贝果入箱：已点击「%s」按钮 %s', self._STORE_BUTTON_TEXT, hit.rect.center)
+        return True
 
     def _drag_visually_ok(
         self,

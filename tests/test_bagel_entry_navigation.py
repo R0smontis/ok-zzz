@@ -677,44 +677,88 @@ def test_continue_result_represses_while_the_result_page_stays(monkeypatch):
     assert op.wait_result().is_success
     assert len(ctx.controller.btn_press.call_args_list) == 5
 
-
-def test_store_first_background_transfer_double_clicks_then_falls_back_to_drag(monkeypatch):
-    """2026-11-27 实机：后台窗口消息拖拽在搜查面板 8/8 次零变化。后台首次搬运
-    改发双击，重试才回退到拖拽；前台仍直接拖拽。"""
+def test_store_background_fill_clicks_the_store_button(monkeypatch):
+    """2026-11-27 三次实机：后台拖拽与双击都搬不动；详情面板「放入安全箱」无键帽，
+    只能点击。后台填空=点源格选中+OCR 定位按钮后点按钮；读不到按钮回退拖拽；
+    对换/叠放与强制拖拽不走按钮；前台仍直接拖拽。"""
     from zzz_od.application.bagel.operation.store import BagelStoreSafe
+    from zzz_od.application.bagel.vision.item_vision import ACTION_FILL, ACTION_SWAP
     from onedragon.base.geometry.point import Point
+    from onedragon.base.geometry.rectangle import Rect
     ctx = Mock()
     ctx.controller.background_mode = True
+    button_row = Mock()
+    button_row.data = '放入安全箱'
+    button_row.rect = Rect(812, 765, 923, 793)
+    ctx.ocr_service.get_ocr_result_list.return_value = [button_row]
+    ctx.controller.screenshot.return_value = (100.0, np.zeros((1080, 1920, 3), np.uint8))
     op = BagelStoreSafe(ctx)
     op._after_round_wait = Mock()
     monkeypatch.setattr('zzz_od.application.bagel.operation.store.time.sleep', lambda *_: None)
 
     source, destination = Point(1353, 245), Point(259, 898)
-    op._drag_item(source, destination)
-    assert ctx.controller.click.call_args_list == [
-        call(source, press_time=0.08), call(source, press_time=0.08),
-    ]
+    op._drag_item(source, destination, kind=ACTION_FILL)
+    # 两次点击：源格选中 + 按钮文字中心；不拖拽
+    clicks = ctx.controller.click.call_args_list
+    assert len(clicks) == 2
+    assert clicks[0] == call(source, press_time=0.08)
+    assert clicks[1].args[0].x == 867 and clicks[1].args[0].y == 779
+    ctx.controller.drag_to.assert_not_called()
+    # OCR 检索窗只罩详情面板左列
+    ocr_rect = ctx.ocr_service.get_ocr_result_list.call_args.kwargs['rect']
+    assert ocr_rect.x2 <= 990 and ocr_rect.y1 >= 700
+
+    # 重试同样走按钮链路（后台拖拽已证实无效，没有回退价值）
+    ctx.controller.click.reset_mock()
+    op._drag_repeated = 1
+    op._drag_item(source, destination, kind=ACTION_FILL)
+    assert len(ctx.controller.click.call_args_list) == 2
     ctx.controller.drag_to.assert_not_called()
 
-    # 重拖（_drag_repeated >= 1）回退到拖拽
-    op._drag_repeated = 1
-    op._drag_item(source, destination)
-    assert ctx.controller.drag_to.call_count == 1
-    assert len(ctx.controller.click.call_args_list) == 2
-
-    # 叠放复原的反向搬运强制拖拽，不走双击
-    op._drag_repeated = 0
-    ctx.controller.drag_to.reset_mock()
+    # OCR 读不到按钮：不盲点，回退拖拽
+    ctx.ocr_service.get_ocr_result_list.return_value = []
     ctx.controller.click.reset_mock()
-    op._drag_item(destination, source, force_drag=True)
+    op._drag_item(source, destination, kind=ACTION_FILL)
+    assert len(ctx.controller.click.call_args_list) == 1  # 只点源格
+    assert ctx.controller.drag_to.call_count == 1
+
+    # 对换不走按钮（按钮语义未证实），强制拖拽也不走
+    ctx.ocr_service.get_ocr_result_list.return_value = [button_row]
+    ctx.controller.click.reset_mock()
+    ctx.controller.drag_to.reset_mock()
+    op._drag_item(source, destination, kind=ACTION_SWAP)
+    ctx.controller.click.assert_not_called()
+    assert ctx.controller.drag_to.call_count == 1
+    ctx.controller.drag_to.reset_mock()
+    op._drag_item(destination, source, kind=ACTION_FILL, force_drag=True)
     ctx.controller.click.assert_not_called()
     assert ctx.controller.drag_to.call_count == 1
 
-    # 前台键鼠：首次也是拖拽
+    # 前台键鼠：直接拖拽
     ctx2 = Mock()
     ctx2.controller.background_mode = False
     op2 = BagelStoreSafe(ctx2)
-    monkeypatch.setattr('zzz_od.application.bagel.operation.store.time.sleep', lambda *_: None)
-    op2._drag_item(source, destination)
+    op2._drag_item(source, destination, kind=ACTION_FILL)
     ctx2.controller.click.assert_not_called()
     assert ctx2.controller.drag_to.call_count == 1
+
+
+def test_store_button_ocr_reads_the_incident_frame(real_ocr):
+    """真后端真裁窗：事故帧详情面板读出「放入安全箱」，位置与标定一致。"""
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+    from zzz_od.application.bagel.operation.store import BagelStoreSafe
+    ctx = Mock()
+    ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    screen = cv2.cvtColor(
+        cv2.imread(str(FIXTURES / 'p14-store-detail-live.png')),
+        cv2.COLOR_BGR2RGB,
+    )
+    x1, y1, x2, y2 = BagelStoreSafe._STORE_BUTTON_REGION
+    rows = ctx.ocr_service.get_ocr_result_list(image=screen, rect=Rect(x1, y1, x2, y2))
+    hits = [row for row in rows if str(row.data).replace(' ', '') == '放入安全箱']
+    assert len(hits) == 1
+    center = hits[0].rect.center
+    # 与事故帧实测中心 (867,779) 对齐，容差几个像素
+    assert abs(center.x - 867) <= 8 and abs(center.y - 779) <= 8
+    # 右列的 X 放入背包 / Y 丢弃不能被检索窗罩进来
+    assert all('丢弃' not in str(row.data) and '背包' not in str(row.data) for row in rows)
