@@ -677,6 +677,7 @@ def test_continue_result_represses_while_the_result_page_stays(monkeypatch):
     assert op.wait_result().is_success
     assert len(ctx.controller.btn_press.call_args_list) == 5
 
+
 def test_store_background_fill_clicks_the_store_button(monkeypatch):
     """2026-11-27 三次实机：后台拖拽与双击都搬不动；详情面板「放入安全箱」无键帽，
     只能点击。后台填空=点源格选中+OCR 定位按钮后点按钮；读不到按钮回退拖拽；
