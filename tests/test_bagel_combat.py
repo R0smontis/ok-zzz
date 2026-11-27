@@ -274,3 +274,193 @@ def test_pause_during_fight_stops_the_battle_engine(walker_scene):
     walker._fighting = False
     walker.handle_pause()
     walker.combat.battle.stop_auto_battle.assert_not_called()
+
+
+# ---------- combat 模式注册：配置、难度、入场与 walker 接线 ----------
+
+from zzz_od.application.bagel.bagel_config import BagelConfig, BagelMode
+from zzz_od.application.bagel.defs import (
+    LOADOUT_MODES, MODE_COMBAT, MODE_DEFAULT_MAPS, MODE_DIFFICULTIES, MODES,
+)
+
+
+def _combat_config(**overrides):
+    """实例 99 是生成器共用的空白实例，不写回只读内存数据。"""
+    config = BagelConfig(99, 'one_dragon')
+    config.data['mode'] = MODE_COMBAT
+    config.data['difficulty'] = '困难'
+    config.data['loadout_preset'] = '跑刀套'
+    for key, value in overrides.items():
+        config.data[key] = value
+    return config
+
+
+def test_combat_mode_is_registered_with_loadout_modes():
+    assert MODE_COMBAT in MODES
+    assert MODE_COMBAT in LOADOUT_MODES
+    assert BagelMode.COMBAT.value.value == MODE_COMBAT
+    assert MODE_DEFAULT_MAPS[MODE_COMBAT] == '雅努斯幻境'
+
+
+def test_combat_difficulty_excludes_hazard():
+    """战斗不上高危：失败全损且消耗武备耐久（方案第 3 节）。"""
+    assert '高危' not in MODE_DIFFICULTIES[MODE_COMBAT]
+    assert set(MODE_DIFFICULTIES[MODE_COMBAT]) == {'常规', '困难'}
+
+
+def test_combat_config_predicates_and_difficulty_fallback():
+    config = _combat_config()
+    assert config.is_combat and config.uses_loadout
+    assert not config.is_extract and not config.is_keycard and not config.is_record
+    # 沿用跑刀的高危时静默回落常规，不能按更危险的难度进局
+    config.data['difficulty'] = '高危'
+    assert config.difficulty == '常规'
+    config.data['difficulty'] = '困难'
+    assert config.difficulty == '困难'
+    assert config.run_difficulty == '困难'
+
+
+def test_run_and_extract_modes_keep_their_predicates():
+    config = BagelConfig(99, 'one_dragon')
+    config.data['mode'] = 'run'
+    assert not config.uses_loadout and not config.is_combat
+    config.data['mode'] = 'extract'
+    assert config.uses_loadout and config.is_extract and not config.is_combat
+    config.data['mode'] = 'record'
+    assert not config.uses_loadout and config.is_record
+
+
+def test_combat_validate_requires_preset_and_normal_or_hard():
+    config = _combat_config(loadout_preset='')
+    with pytest.raises(ValueError, match='战斗模式还没有填写预设组合名称'):
+        config.validate()
+    config = _combat_config(difficulty='高危')
+    with pytest.raises(ValueError, match='战斗模式难度只能是 常规、困难'):
+        config.validate()
+    # 校验通过的最小配置
+    _combat_config().validate()
+
+
+def test_run_flow_constructs_the_guard_only_in_combat_mode(monkeypatch):
+    """run_flow 按模式分派：combat 模式构造守卫并传进 walker，其他模式 combat=None。"""
+    from onedragon.base.operation.operation_base import OperationResult
+    from zzz_od.application.bagel import bagel_app
+    import zzz_od.application.bagel.operation.combat as combat_mod
+
+    captured = []
+
+    class FakeWalker:
+        STATUS_DONE = '路线走完'
+
+        def __init__(self, ctx, **kwargs):
+            captured.append(kwargs)
+            self.ledger = None
+            self.survey_value = 0
+            self.spawn = None
+            self.routes = []
+            self.last_map_id = None
+            self.card_swiped = False
+            self.pickup_presses = 0
+            self.needs_backpack_organize = False
+            self.last_screenshot = None
+            self.last_screenshot_time = 0.0
+
+        def execute(self):
+            return OperationResult(True, '路线走完')
+
+        def remember_turn_ratio(self):
+            pass
+
+    monkeypatch.setattr(bagel_app, 'BagelRouteWalker', FakeWalker)
+    monkeypatch.setattr(bagel_app, 'load_map_locators', Mock(return_value=[Mock()]))
+    monkeypatch.setattr(bagel_app, 'collect_round_garbage', Mock())
+    guard = Mock(name='guard')
+    builder = Mock(return_value=guard)
+    monkeypatch.setattr(combat_mod, 'build_combat_guard', builder)
+
+    app = bagel_app.BagelApp.__new__(bagel_app.BagelApp)
+    app.ctx = Mock()
+    app._map_layers = [Mock()]
+    app._turn_memory = None
+    app._selected_route = None
+    app._after_round_wait = Mock()
+
+    for is_combat in (True, False):
+        captured.clear()
+        builder.reset_mock()
+        app.config = SimpleNamespace(
+            is_combat=is_combat, is_keycard=False, keycard_room='', blueprint_priority=True,
+            uses_loadout=is_combat, run_difficulty='困难',
+        )
+        result = app.run_flow()
+        assert result.is_success and result.status == '路线走完'
+        assert captured, 'walker 未被构造'
+        if is_combat:
+            builder.assert_called_once_with(app.ctx)
+            assert captured[-1]['combat'] is guard
+        else:
+            builder.assert_not_called()
+            assert captured[-1]['combat'] is None
+
+
+def test_run_flow_rejects_when_combat_template_fails_to_load(monkeypatch):
+    """模板加载失败按初始化失败拒绝，不进局。"""
+    from zzz_od.application.bagel import bagel_app
+    import zzz_od.application.bagel.operation.combat as combat_mod
+
+    monkeypatch.setattr(bagel_app, 'load_map_locators', Mock(return_value=[Mock()]))
+    monkeypatch.setattr(bagel_app, 'collect_round_garbage', Mock())
+    monkeypatch.setattr(
+        combat_mod, 'build_combat_guard',
+        Mock(side_effect=Exception('模板不存在')),
+    )
+    walker_ctor = Mock()
+    monkeypatch.setattr(bagel_app, 'BagelRouteWalker', walker_ctor)
+
+    app = bagel_app.BagelApp.__new__(bagel_app.BagelApp)
+    app.ctx = Mock()
+    app._map_layers = [Mock()]
+    app._turn_memory = None
+    app._selected_route = None
+    app._after_round_wait = Mock()
+    app.config = SimpleNamespace(
+        is_combat=True, is_keycard=False, keycard_room='', blueprint_priority=True,
+        uses_loadout=True, run_difficulty='困难',
+    )
+    result = app.run_flow()
+    assert result.is_fail and '战斗模板无法加载' in result.status
+    walker_ctor.assert_not_called()
+
+
+def test_check_ready_rejects_combat_mode_when_template_missing(monkeypatch):
+    """启动检查阶段就确认模板能加载：init_auto_op 抛错时拒绝开始。"""
+    from zzz_od.application.bagel import bagel_app
+    import zzz_od.application.bagel.operation.combat as combat_mod
+
+    monkeypatch.setattr(
+        combat_mod, 'build_combat_guard',
+        Mock(side_effect=Exception('模板不存在')),
+    )
+    config = Mock()
+    config.validate = Mock()
+    config.is_record = False
+    config.is_keycard = False
+    config.is_combat = True
+    config.uses_loadout = True
+    config.route_override = ''
+    config.map = '雅努斯幻境'
+    store = Mock()
+    catalog = Mock()
+    catalog.selection_problems.return_value = []
+    catalog.active_count.return_value = 1
+    catalog.spawns = []
+    monkeypatch.setattr(bagel_app, 'BagelRouteStore', Mock(return_value=store))
+    store.load_catalog.return_value = catalog
+
+    app = bagel_app.BagelApp.__new__(bagel_app.BagelApp)
+    app.ctx = Mock()
+    app.config = config
+    app._after_round_wait = Mock()
+    result = app.check_ready()
+    assert result.is_fail
+    assert '战斗模式的自动战斗模板无法加载' in result.status

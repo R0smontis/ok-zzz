@@ -420,7 +420,7 @@ class BagelApp(ZApplication):
                 if route is None or route.keycard is not None or spawn is None or spawn.map_id != self.config.map:
                     raise ValueError('指定路线不存在或不属于所选地图')
                 problem = check_route_start(route, spawn) or check_run_points(
-                    route, require_extract=self.config.is_extract,
+                    route, require_extract=self.config.uses_loadout,
                 )
                 if problem:
                     raise ValueError(problem)
@@ -434,8 +434,8 @@ class BagelApp(ZApplication):
                 map_name = self.config.map
                 if catalog.active_count(map_name) == 0:
                     raise ValueError(f'{map_name}没有开启的跑刀路线，先在路线编辑器里为{map_name}的出生点开启路线')
-            if self.config.is_extract and not self.config.route_override:
-                # 撤离模式要求每条开启的跑刀路线都以撤离点收尾；
+            if self.config.uses_loadout and not self.config.route_override:
+                # 撤离/战斗模式要求每条开启的跑刀路线都以撤离点收尾；
                 # 没录撤离点的路线走完后只能暂停退出，失去撤离的意义。
                 from .route.route_model import EXTRACT
                 missing = []
@@ -448,10 +448,18 @@ class BagelApp(ZApplication):
                         missing.append(f'{spawn.name}「{route.name}」')
                 if missing:
                     raise ValueError(
-                        '撤离模式要求路线末点是撤离点，以下路线缺少撤离点：'
+                        f'{"战斗" if self.config.is_combat else "撤离"}模式要求路线末点是撤离点，以下路线缺少撤离点：'
                         + '、'.join(missing)
                         + '；请用录制器在这些路线末尾补录撤离点（热键 8）'
                     )
+            if self.config.is_combat:
+                # 战斗模式在启动检查阶段就确认自动战斗模板能加载：
+                # 模板缺失时 init_auto_op 抛错，进局后第一轮遇敌才炸就晚了。
+                from .operation.combat import build_combat_guard
+                try:
+                    build_combat_guard(self.ctx)
+                except Exception as error:  # noqa: BLE001 - init_auto_op 抛裸 Exception
+                    raise ValueError(f'战斗模式的自动战斗模板无法加载：{error}') from error
         except (OSError, ValueError, BagelRouteConfigError) as error:
             return self.round_fail(f'贝果配置无效：{error}')
         if not self.config.is_keycard:
@@ -543,7 +551,7 @@ class BagelApp(ZApplication):
             card_room_name=self._keycard_room_name if keycard else None,
             card_template=self.config.keycard_template if keycard else None,
             card_reserve=self.config.keycard_reserve if keycard else 0,
-            loadout_preset=self.config.loadout_preset if self.config.is_extract else None,
+            loadout_preset=self.config.loadout_preset if self.config.uses_loadout else None,
         ).execute()
         if keycard and not result.success and result.status in BagelPickKeycard.STOP_STATUSES:
             self._warehouse_capacity = result.data
@@ -730,12 +738,12 @@ class BagelApp(ZApplication):
 
 
     def _extraction_budget(self) -> 'ExtractionBudget | None':
-        """撤离模式按难度构造撤离时间预算；其他模式返回 None（walker 不做时间决策）。
+        """撤离/战斗模式按难度构造撤离时间预算；其他模式返回 None（walker 不做时间决策）。
 
         预算线 = 撤离点关闭时间 + 安全余量；倒计时读到低于关闭时间+余量时
         容器点全部跳过，低于关闭时间时直接判时间不足走正常退出。
         """
-        if not self.config.is_extract:
+        if not self.config.uses_loadout:
             return None
         from .defs import EXTRACTION_CLOSES_AT, EXTRACTION_MARGIN_SECONDS
         from .vision.timer import ExtractionBudget
@@ -755,6 +763,15 @@ class BagelApp(ZApplication):
         try:
             if self._map_layers is None:
                 self._map_layers = load_map_locators()
+            combat = None
+            if self.config.is_combat:
+                # 战斗模式：把宿主自动战斗的开启/清场判权交给 walker；
+                # 模板加载失败按初始化失败拒绝，不进局。
+                from .operation.combat import build_combat_guard
+                try:
+                    combat = build_combat_guard(self.ctx)
+                except Exception as error:  # noqa: BLE001 - init_auto_op 抛裸 Exception
+                    return self.round_fail(f'路线执行器初始化失败：战斗模板无法加载：{error}')
             walker = BagelRouteWalker(
                 self.ctx, blueprint_priority=self.config.blueprint_priority,
                 keycard_room=self.config.keycard_room if self.config.is_keycard else None,
@@ -763,6 +780,7 @@ class BagelApp(ZApplication):
                 map_layers=self._map_layers,
                 route_ref=self._selected_route,
                 skip_other_spawns=self._selected_route is not None,
+                combat=combat,
                 budget=self._extraction_budget(),
             )
         except ValueError as error:
@@ -872,9 +890,9 @@ class BagelApp(ZApplication):
             ).execute()
             if not organized.success:
                 log.warning('贝果整理背包未完成：%s；照常退出', organized.status)
-        if (self.config.is_extract and previous is not None
+        if (self.config.uses_loadout and previous is not None
                 and previous.status == BagelRouteWalker.STATUS_DONE):
-            # 撤离模式：路线走完先去撤离锚点长按撤离；成功则结算页直接出现，
+            # 撤离/战斗模式：路线走完先去撤离锚点长按撤离；成功则结算页直接出现，
             # BagelExit 看到 VICTORY 结算页会直接走「继续」进仓库；
             # 失败（长按超时/倒计时超时/提示没出现）回退到暂停退出，只保留安全箱。
             from .operation.extract import BagelExtract

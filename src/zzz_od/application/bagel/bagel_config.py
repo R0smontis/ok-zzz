@@ -26,9 +26,11 @@ from .defs import (
     DIFFICULTY_NORMAL,
     KEYCARD_DIFFICULTY,
     KEYCARD_KEEP_TYPES,
+    LOADOUT_MODES,
     MAP_JANUS,
     MAP_OUTSKIRTS,
     MAPS,
+    MODE_COMBAT,
     MODE_DEFAULT_MAPS,
     MODE_DIFFICULTIES,
     MODE_EXTRACT,
@@ -84,8 +86,18 @@ class BagelConfig(ApplicationConfig):
         return self.mode == MODE_EXTRACT
 
     @property
+    def is_combat(self) -> bool:
+        """当前是否为战斗模式（预设组合入场、遇敌自动战斗、撤离点撤离）。"""
+        return self.mode == MODE_COMBAT
+
+    @property
+    def uses_loadout(self) -> bool:
+        """当前模式是否穿预设组合入场并在撤离点撤离：撤离与战斗共用这条链路。"""
+        return self.mode in LOADOUT_MODES
+
+    @property
     def loadout_preset(self) -> str:
-        """撤离模式：预设组合的显示名。用户必须把要用的预设改成唯一名字，
+        """撤离/战斗模式：预设组合的显示名。用户必须把要用的预设改成唯一名字，
         程序按 LCS 相似度唯一命中才选中；未配置为空串，启动校验会拒绝。"""
         value = self.get('loadout_preset', '')
         return value if type(value) is str else ''
@@ -204,13 +216,13 @@ class BagelConfig(ApplicationConfig):
 
     @property
     def difficulty(self) -> str:
-        """未配置时跑刀默认高危，录制与撤离默认常规；开房卡固定高危。
+        """未配置时跑刀默认高危，录制、撤离与战斗默认常规；开房卡固定高危。
 
-        撤离模式读到的难度超出可选范围（比如沿用跑刀的高危）时回落到常规：
+        撤离/战斗模式读到的难度超出可选范围（比如沿用跑刀的高危）时回落到常规：
         撤离失败全损且消耗耐久，不能静默沿用更危险的难度。"""
-        default = DIFFICULTY_NORMAL if self.is_record or self.is_extract else DEFAULT_DIFFICULTY
+        default = DIFFICULTY_NORMAL if self.is_record or self.uses_loadout else DEFAULT_DIFFICULTY
         value = self.get('difficulty', default)
-        if self.is_extract and value not in MODE_DIFFICULTIES[MODE_EXTRACT]:
+        if self.uses_loadout and value not in MODE_DIFFICULTIES[self.mode]:
             return default
         return value if value in DIFFICULTIES else default
 
@@ -409,14 +421,15 @@ class BagelConfig(ApplicationConfig):
             raise ValueError(f'{problem}；打开设置页会改回默认值，确认后再运行')
         if self.is_keycard and not self.keycard_room:
             raise ValueError('开房卡模式还没有选择房间')
-        if self.is_extract:
+        if self.uses_loadout:
+            label = '战斗' if self.is_combat else '撤离'
             if not self.loadout_preset:
                 raise ValueError(
-                    '撤离模式还没有填写预设组合名称；请先在游戏里给预设改成唯一名字，再填进设置'
+                    f'{label}模式还没有填写预设组合名称；请先在游戏里给预设改成唯一名字，再填进设置'
                 )
-            if self.get('difficulty', self.difficulty) not in MODE_DIFFICULTIES[MODE_EXTRACT]:
+            if self.get('difficulty', self.difficulty) not in MODE_DIFFICULTIES[self.mode]:
                 raise ValueError(
-                    f'撤离模式难度只能是 {"、".join(MODE_DIFFICULTIES[MODE_EXTRACT])}，不上高危'
+                    f'{label}模式难度只能是 {"、".join(MODE_DIFFICULTIES[self.mode])}，不上高危'
                 )
         reserve = self.get('keycard_reserve', 0)
         if type(reserve) is not int or not 0 <= reserve <= 999:
@@ -466,6 +479,7 @@ class BagelMode(Enum):
     KEYCARD = ConfigItem('开房卡', MODE_KEYCARD, '安全箱带 1 张门禁卡')
     RECORD = ConfigItem('录制路线', MODE_RECORD, '手动打点，按 F8 保存')
     EXTRACT = ConfigItem('撤离', MODE_EXTRACT, '预设组合入场，撤离点撤离')
+    COMBAT = ConfigItem('战斗', MODE_COMBAT, '预设组合入场，遇敌自动战斗，撤离点撤离')
 
 
 class BagelMap(Enum):

@@ -12,7 +12,7 @@
 | S4 实机采样 | 部分（今晚推进最大） | **2026-11-25 19:14–19:45 在原生 1920×1080 客户区、后台手柄模式下，自动化路径把 `run` 的整圈跑通 17 次**（1 次启动恢复 + 16 次入场，19:14:18.8–19:45:19.6，`logs/ok-script.log`）：入场 → 出生点识别 → 暂停退出（Start / Y / A）→ 结算（A）→ 仓库 → 主页面。修复提交 `890d5ab`（退出确认页脚 16:9）、`3b46dc0`（启动恢复后的仓库不能交给通用返回）、`15407e0`（离开仓库后的黑屏不要吃满节点重试）。P4–P7（容器、搜查面板、安全箱、整理背包）仍未采到 |
 | S5 `run` 实机验收 V3 | 阻塞 | 账号困难/高危未解锁（主线「首要委托」）。常规零携带循环已 16 连跑，但**出生点全部是改建工程区、没有开启路线**，所以局内搜刮、入仓、出售都没有观测；不能用常规冒充 V3 高危 |
 | S6 `extract` | 离线实现完成（b7f2edc），未实机验收 | 结算页已能区分 `VICTORY`/`DEFEAT` 并路由成 `已撤离`（`50ef240`；`VICTORY` 只有第三方录像的 OCR 行，本账号没见过）；局内计时按点亮段读，16:9 与 16:10 都有回放（`e3d8eef`）；`ExtractionBudget` 已接进 `BagelRouteWalker(budget=…)`、`时间不足` 走正常局退出（`8f2e6b0`），但没有调用方构造它；没有 `extract` 模式、预设选择或撤离交互。2026-11-27 离线修正：`_remaining_interactions` 只数 `CONTAINER_KINDS`（门/电梯/房卡门不再计入）；补「碎步移动 → 已到点 → 点调度」断链边（预算在碎步逼近途中翻 skip 时容器点变途径点，原来整条路线会在这里断掉）；skip 锁存在时路线末尾现场交互只接门、不再发起容器交互，误开的电子保险箱解锁界面按 esc 退出而不再接着解锁。回归测试在 `tests/test_bagel_route_interaction.py`（4 个新用例） |
-| S7 `combat` | 骨架（2026-11-27 离线推进） | `operation/combat.py::BagelCombatGuard` 已写并接进 `BagelRouteWalker(combat=…)`；新增 `build_combat_guard(ctx, op_name)` 构造工厂（默认模板 `全配队通用`）、`seen()` 确认超时诊断日志、walker 交权前的搜查/解锁面板否决（`搜查容器标题`/`电子保险箱标题`/`大保险解锁提示` 任一开者暂不把输入交给战斗引擎，防止普攻打进 UI；面板由既有恢复路径关闭后下一轮照常交权）。回归 11 条全部在 `tests/test_bagel_combat.py`（工厂、面板否决、六种战斗结局映射、清场后同点续走与定位器重建、等松键再交权、暂停停引擎）。**模式注册仍未接线**：需要的逐文件改动规格见下「S7 注册规格」。清场仍是「攻击 HUD 可见且 3 秒无敌人证据」；按宿主 10 秒租约重放也分不出优劣（见下），规则未改 |
+| S7 `combat` | 离线实现完成（`292673b` + 注册），未实机验收 | `operation/combat.py::BagelCombatGuard` 已写并接进 `BagelRouteWalker(combat=…)`；`build_combat_guard(ctx, op_name)` 构造工厂（默认模板 `全配队通用`）、`seen()` 确认超时诊断日志、walker 交权前的搜查/解锁面板否决（`搜查容器标题`/`电子保险箱标题`/`大保险解锁提示` 任一开者暂不把输入交给战斗引擎，防止普攻打进 UI；面板由既有恢复路径关闭后下一轮照常交权）。**模式注册已完成**：`MODE_COMBAT` 进 `MODES`、难度限常规/困难、`uses_loadout` 复用撤离链路（预设入场 + 撤离时间预算 + 路线末点撤离点校验 + 收尾锚点撤离）；`run_flow` 按模式构造守卫传 `combat=`，模板加载失败在 `check_ready` 与 `run_flow` 两处都拒绝进局；`gen_app_tasks` 已重新生成。回归全部在 `tests/test_bagel_combat.py`（26 条：守卫判据、面板否决、结局映射、续走、注册配置、run_flow 分派、模板失败拒绝）。清场仍是「攻击 HUD 可见且 3 秒无敌人证据」；按宿主 10 秒租约重放也分不出优劣（见下），规则未改。**实机验收阻塞项见下「S7 实机证据清单」** |
 | S8 `record` | 离线完成 | 热键 1–6、8（撤离点）、退格、F8 保存；三点离线录制与 Qt 下拉已测；未实机录制 |
 
 ### S7 清场规则重放
@@ -27,25 +27,9 @@
 
 三行都看不出宿主规则更好：差 ≤2 场，且随 1 秒边界变号；0.3 秒的缺席确认在 1 fps 下退化成 1 帧。规则未改；要定论需要真实帧率的控制器 HUD 战斗帧。完整评估见 `docs/bagel-evidence/battle-presence-eval.md`。
 
-### S7 注册规格（2026-11-27 离线分析，接线前必读）
+### S7 实机证据清单（注册已完成 2026-11-27；验收前必读）
 
-`combat` 模式注册需要下列逐文件改动（本轮因 extract 模式并行施工**未动这些文件**，规格供统一接线时照做；⚠️ 与 extract 共用 `bagel_app.py`/`bagel_config.py`/`defs.py`/`enter.py`，两边应在同一批提交里落地）：
-
-1. **`defs.py`**：新增 `MODE_COMBAT: str = 'combat'`；`MODES` 追加该常量；`MODE_DEFAULT_MAPS[MODE_COMBAT] = MAP_JANUS`；`MODE_DIFFICULTIES[MODE_COMBAT]` 按方案§3 只给 `(DIFFICULTY_NORMAL, DIFFICULTY_HARD)`（战斗流不上高危，失败全损）。
-2. **`bagel_config.py`**：`BagelMode` 新增 `COMBAT = ConfigItem('战斗', MODE_COMBAT, '守卫路线遇敌自动战斗，清场后续走')`；`validate()` 沿用 run 的路线校验，外加与 extract 相同的预设组合必填检查（`loadout_preset` 非空——战斗模式不是零携带，复用 WideJackal 的预设配置属性）；`is_combat` 便捷属性按 `is_keycard`/`is_record` 同款写法。
-3. **`bagel_app.py`**：
-   - `check_ready`：combat 与 run 共用路线选择校验（非 keycard 分支原样适用），另校验自动战斗模板可加载——`build_combat_guard` 构造时 `init_auto_op` 模板缺失会抛错，启动检查阶段应尝试构造一次或直接查 `config/auto_battle/全配队通用.merged.yml` 存在性，失败拒绝开始而不是进局后炸 walker。
-   - `enter`：combat 模式**不是零携带**——必须走 extract 同款 `loadout_preset` 分支（enter.py 的预设核对接线由 extract 施工，combat 直接复用，无新增节点）。
-   - `run_flow`：按模式分派构造 walker kwargs，形态与 extract 的 `budget=` 同一位置——
-     ```python
-     combat = build_combat_guard(self.ctx) if self.config.mode == MODE_COMBAT else None
-     walker = BagelRouteWalker(..., combat=combat, budget=...)
-     ```
-     构造要放进现有 `try/except ValueError` 段或另捕 `Exception`，模板加载失败按「路线执行器初始化失败」同款拒绝。
-   - 收尾：combat 模式路线走完后按方案§4 去撤离点（依赖 extract 的撤离交互）；撤离未实现的过渡期，走 `exit_after_success` 手动退出兜底即可，无新增节点。`STATUS_EXTRACTED`/`STATUS_DEFEATED`/`战斗超时` 的walker出口映射已在位（`round_fail` → `exit_after_defeat`/`exit_after_success` 既有边）。
-4. **界面/注册**：`tools/gen_app_tasks.py --check` 重新生成；`OPTION_LABELS`/i18n 补 `combat` 文案。
-
-**接线前必须拿到的实机证据**（离线不可判，已按既有约束留失败路径）：
+`combat` 模式注册已按本节前版本规格落地：`defs.py` 的 `MODE_COMBAT`/`LOADOUT_MODES`、配置的 `is_combat`/`uses_loadout`/`BagelMode.COMBAT` 与难度限制、`bagel_app.py` 的模板检查/预设入场/`combat=` 传递/撤离收尾、`gen_app_tasks` 重新生成。run/record/extract 行为不变（155 条相关测试全绿）。**实机验收（V5）前必须拿到的证据**（离线不可判，已按既有约束留失败路径）：
 
 - **真实帧率的控制器 HUD 战斗帧**：3 秒清场规则在 1 fps 回放分不出优劣（见上表）；需要实机战斗中逐帧验证「攻击 HUD 可见且 3 秒无敌人证据」不会提前判清场。`seen()` 已加确认超时诊断日志（`贝果战斗：敌人证据确认超时`）——实机若频繁出现说明 walker 轮速超过 0.5 秒确认窗口，需要放宽。
 - **手柄模式普攻 HUD 在战斗中的可见性**：实机静态帧已命中（0.985/0.977），但战斗中（技能特效、受击闪光）是否持续命中无证据；若战斗中 `attack` 恒假，清场判据永不成立，只能等 180 秒 `timeout`。
