@@ -2205,6 +2205,12 @@ class BagelRouteWalker(BagelOperation):
         combat = self.combat
         if combat is None or not combat.seen(self.last_screenshot, self.last_screenshot_time):
             return None
+        if self._has('搜查容器标题') or self._has('电子保险箱标题') or self._has('大保险解锁提示'):
+            # 搜查/解锁面板开着时不能把输入交给战斗引擎：普攻会打进 UI。
+            # 本轮不交权也不关面板——误开面板的关闭由 ``_recover_pickup_panel``
+            # 负责，面板消失后下一轮照常在移动节点确认交权。
+            log.info('贝果战斗：搜查面板开着，暂不把输入交给战斗引擎')
+            return None
         self._release_forward()
         self.input_worker.submit_turn(None)
         self.input_worker.release_all()

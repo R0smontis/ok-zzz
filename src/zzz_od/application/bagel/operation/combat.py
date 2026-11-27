@@ -4,7 +4,26 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+from onedragon.utils.log_utils import log
 from zzz_od.auto_battle.battle_presence import align_combat_hud, detect_battle_presence
+
+#: 战斗模式的默认自动战斗模板；预设对应队伍的模板由应用层按配置传入。
+DEFAULT_COMBAT_TEMPLATE: str = '全配队通用'
+
+
+def build_combat_guard(ctx: 'ZContext', op_name: str = DEFAULT_COMBAT_TEMPLATE) -> 'BagelCombatGuard':
+    """构造战斗守卫；模板缺失时 ``init_auto_op`` 抛错，由应用层在启动检查阶段拒绝开始。
+
+    集中在这一处构造是为了让应用层的接线只有一行：战斗模式在
+    ``run_flow`` 里按模式分派时传 ``combat=build_combat_guard(self.ctx, ...)``。
+
+    Args:
+        ctx: 运行上下文。
+        op_name: 自动战斗模板名；预设组合对应队伍的模板由应用层按配置选择，
+            缺省用全配队通用。
+    """
+    return BagelCombatGuard(ctx, op_name)
+
 
 if TYPE_CHECKING:
     from cv2.typing import MatLike
@@ -34,9 +53,15 @@ class BagelCombatGuard:
         if screen is None or detect_battle_presence(self._hud(screen), self.battle) is None:
             self._hit = None
             return False
-        confirmed = self._hit is not None and now - self._hit <= 0.5
-        self._hit = None if confirmed else now
-        return confirmed
+        if self._hit is not None and now - self._hit <= 0.5:
+            self._hit = None
+            return True
+        if self._hit is not None:
+            # 第一次命中后确认帧来得太晚：walker 一轮超过 0.5 秒时这里会反复出现，
+            # 是实机校准确认窗口的直接证据；留日志而不是静默放过。
+            log.info('贝果战斗：敌人证据确认超时（间隔 %.2fs），重新计第一次命中', now - self._hit)
+        self._hit = now
+        return False
 
     def defer(self, stamp: float) -> None:
         """Require a fresh positive frame after waiting for navigation to release input."""
