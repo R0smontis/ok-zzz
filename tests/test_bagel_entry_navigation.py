@@ -981,3 +981,98 @@ def test_pad_transfer_vision_on_probe_frames(real_ocr):
     )
     centers = tuple(Point(x, y) for y in (256, 377) for x in (1353, 1453, 1554, 1655, 1756))
     assert grid_focus_index(screen3, centers, 2) == 0
+
+
+def test_zero_carry_dialog_passes_confirm_gates_through_the_real_ocr(real_ocr):
+    """2026-11-27 probe 6 事故现场帧：「未穿戴队伍装备」弹窗的所有确认门都能过。
+
+    实机帧（BagelEnter_1795783798131.png）：焦点始终在「确认」（0.71），「取消」干净，
+    OCR 三行（取消/确认/选择）齐全——confirm_focused_dialog 每一帧都愿意按 A。
+    失败不是识别门的问题，是按 A 被吃后手柄分支不再补按（见下一条状态机回归）。
+    """
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+    from src.navigation.bagel import _ENTRY_CONFIRM, _ENTRY_CANCEL, confirm_focused_dialog
+    from src.navigation.menus import focus_mask
+    ctx = _operation('常规').ctx
+    ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    ctx.controller.frame_geometry = {'source': [1920, 1080]}
+    op = BagelEnter(ctx, difficulty='常规')
+    op._after_round_wait = Mock()
+    screen = cv2.cvtColor(cv2.imread(str(FIXTURES / 'p20-entry-zero-carry-dialog.png')), cv2.COLOR_BGR2RGB)
+    op.last_screenshot = screen
+    # 焦点核验：确认 0.35 门、取消 0.1 门在真帧上的实际值
+    confirm_crop = screen[585:677, 974:1252]
+    cancel_crop = screen[585:677, 685:961]
+    assert focus_mask(confirm_crop).mean() >= .35
+    assert focus_mask(cancel_crop).mean() < .1
+    result = confirm_focused_dialog(op, screen, '未穿戴队伍装备')
+    assert result.is_success
+    ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=.12)
+
+
+def test_pad_entry_reconfirms_after_the_first_press_is_eaten(monkeypatch):
+    """手柄模式入场确认被吃键后必须补按，不能永远等待到 15 秒超时失败。
+
+    2026-11-27 probe 6：唯一一次按 A 落在弹窗动画的输入死窗里，之后
+    「pad_regular or」短路成永远「等待入场确认切换」，15 秒超时整局失败。
+    修复后与键盘一致：3 秒后补确认一次。confirm_focused_dialog 核验焦点才按 A，补按安全。
+    """
+    import zzz_od.application.bagel.operation.enter as enter_mod
+    op = _operation('常规')
+    op.zero_checked = True
+    op._entry_clicked_at = 0.0
+    screen = np.zeros((1080, 1920, 3), np.uint8)
+    op.last_screenshot = screen
+
+    warning = '未穿戴队伍装备'
+    monkeypatch.setattr(enter_mod, 'read_entry_warning_text', lambda ctx, scr: '未穿戴队伍装备，是否直接出战')
+    monkeypatch.setattr(enter_mod, 'entry_warning', lambda text, target=None: warning)
+    # 备战页与投资页识别都不命中
+    op.round_by_find_area = Mock(return_value=op.round_retry())
+
+    confirms = []
+
+    def fake_confirm(o, scr, status, retry_status='未核验贝果入场提示，未操作'):
+        confirms.append(o.operation_usage_time)
+        return o.round_success(status)
+
+    monkeypatch.setattr('src.navigation.bagel.confirm_focused_dialog', fake_confirm)
+    # 防止 pad 分支以外的方法误触发
+    op.is_bagel_result = Mock(return_value=False)
+    op.in_run_hud = Mock(return_value=False)
+
+    import time as time_mod
+
+    def at(usage: float) -> None:
+        op.operation_start_time = time_mod.time() - usage
+        op.pause_total_time = 0.0
+
+    # 第一次确认：记录 pending，等待
+    at(10.0)
+    result = op.confirm_entry()
+    assert result.result == R.WAIT
+    assert op._pending_warning == warning
+    assert len(confirms) == 1
+
+    # 3 秒内：只等待，不补按
+    at(12.0)
+    result = op.confirm_entry()
+    assert result.status == '等待入场确认切换'
+    assert len(confirms) == 1
+
+    # 超过 3 秒且未补按过：必须再次调用 confirm_focused_dialog
+    at(13.5)
+    result = op.confirm_entry()
+    assert len(confirms) == 2, '手柄模式按 A 被吃后没有补确认'
+    assert op._warning_reclicked
+
+    # 已补按过：之后只等待，不再重复按
+    at(16.0)
+    result = op.confirm_entry()
+    assert result.status == '等待入场确认切换'
+    assert len(confirms) == 2
+
+    # 15 秒上限：仍然失败保留现场（防止无限重试）
+    at(26.0)
+    result = op.confirm_entry()
+    assert result.is_fail and '入场确认持续未消失' in result.status

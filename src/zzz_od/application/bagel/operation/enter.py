@@ -605,7 +605,11 @@ class BagelEnter(BagelOperation):
                 elapsed = self.operation_usage_time - self._warning_started_at
                 if elapsed >= _ENTRY_DIALOG_TIMEOUT_SECONDS:
                     return self.round_fail('入场确认持续未消失，停止并保留现场')
-                if pad_regular or elapsed < _ENTRY_RECLICK_SECONDS or self._warning_reclicked:
+                # 手柄模式同样允许补确认：弹窗弹出动画期间输入会被吃掉，第一次按 A
+                # 常常落在死窗里（2026-11-27 probe 6 实证——唯一一次按 A 没生效，
+                # 之后手柄分支短路成永远等待，15 秒超时失败）。confirm_focused_dialog
+                # 自身核验焦点在「确认」才按 A，补按不会落到「取消」。
+                if elapsed < _ENTRY_RECLICK_SECONDS or self._warning_reclicked:
                     return self.round_wait('等待入场确认切换', wait=0.25)
             elif warning in self.confirmed_warnings:
                 return self.round_fail('已处理的入场提示再次出现，停止并保留现场')
