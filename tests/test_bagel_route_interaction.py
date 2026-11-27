@@ -16,7 +16,7 @@ from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_base import OperationResult
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum
 
-from zzz_od.application.bagel.defs import INTERACT_TAP_SECONDS
+from zzz_od.application.bagel.defs import INTERACT_HOLD_SECONDS, INTERACT_TAP_SECONDS
 from zzz_od.application.bagel.operation import container, organize_backpack
 from zzz_od.application.bagel.operation.container import ContainerRecovery
 from zzz_od.application.bagel.operation import operation as bagel_operation
@@ -370,13 +370,13 @@ def test_pick_all_rest_skips_empty_and_finishes_early_when_cleared(
     scene.now = 200.10
     assert walker.pick_all_rest().status == '全部拾取已清空'
 
-    # 背包满一直未清空 → 满 0.4s 上限放行
+    # 背包满一直未清空 → 满 2.0s 上限放行（手柄长按占用 0.9s，旧 0.4s 会在按住期间提前放行）
     occupied[0] = True
     scene.now = 300.0
     assert walker.pick_all_rest().result == OperationRoundResultEnum.WAIT
-    scene.now = 300.20
+    scene.now = 301.20
     assert walker.pick_all_rest().result == OperationRoundResultEnum.WAIT
-    scene.now = 300.41
+    scene.now = 302.01
     assert walker.pick_all_rest().status == '已点按全部拾取'
 
 
@@ -987,3 +987,12 @@ def test_press_f_saves_the_decision_frame_for_the_first_taps(scene: Scene, monke
         scene.show(stamp, box)
         walker._press_f('box')
     assert saved == ['BagelTapF', 'BagelTapF']
+
+
+def test_pickup_press_duration_is_long_in_pad_mode_and_tap_on_keyboard(scene: Scene) -> None:
+    """手柄模式拾取/全部拾取按 0.9 秒长按（进度环实证约 0.7s），键盘模式仍 0.12 秒点按。"""
+    walker = scene.walker
+    # 场景 harness 的 ctx 是 Mock：background_mode 是 Mock 而非 True → 键盘路径
+    assert walker._pickup_press_seconds() == INTERACT_TAP_SECONDS
+    walker.ctx.controller.background_mode = True
+    assert walker._pickup_press_seconds() == INTERACT_HOLD_SECONDS

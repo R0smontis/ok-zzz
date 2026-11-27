@@ -181,16 +181,23 @@ def test_sprint_dodge_skipped_while_pad_prompt_highlighted(
     assert worker.dodge.call_count == dodges
 
 
-def test_background_backpack_key_is_not_guessed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """键盘 B 到不了后台的游戏，手柄键位未核验：直接失败，不发任何按键。"""
+def test_background_backpack_opens_with_long_press_view(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-11-27 手动 probe 实证：手柄模式开局内背包 = 长按 View（⧉）0.8 秒。
+    按键走虚拟手柄 back 键，不发键盘 B。"""
     ctx = _ctx(True)
     op = BagelOrganizeBackpack(ctx)
     op.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
     monkeypatch.setattr(operation, 'bagel_result', lambda *_: None)
     monkeypatch.setattr(op, '_has', lambda *_: False)
     monkeypatch.setattr(op, 'in_run_hud', lambda: True)
-    assert op.open_backpack().is_fail
-    ctx.controller.btn_press.assert_not_called()
+    monkeypatch.setattr(op, '_backpack_open', lambda: False)
+    result = op.open_backpack()
+    assert result.result == OperationRoundResultEnum.WAIT
+    calls = ctx.controller.btn_press.call_args_list
+    assert len(calls) == 1
+    key, = calls[0].args[:1]
+    assert key in ('xbox_back', 'ds4_share')
+    assert calls[0].kwargs.get('press_time') == 0.8 or (len(calls[0].args) > 1 and calls[0].args[1] == 0.8)
 
 
 def test_background_pad_uses_measured_turn_and_step_tuning() -> None:

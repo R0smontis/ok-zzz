@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 import pytest
 from onedragon.base.operation import dry_run
+from onedragon.base.geometry.point import Point
 from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
 from zzz_od.application.bagel.operation.deposit import BagelDeposit
@@ -678,88 +679,305 @@ def test_continue_result_represses_while_the_result_page_stays(monkeypatch):
     assert len(ctx.controller.btn_press.call_args_list) == 5
 
 
-def test_store_background_fill_clicks_the_store_button(monkeypatch):
-    """2026-11-27 三次实机：后台拖拽与双击都搬不动；详情面板「放入安全箱」无键帽，
-    只能点击。后台填空=点源格选中+OCR 定位按钮后点按钮；读不到按钮回退拖拽；
-    对换/叠放与强制拖拽不走按钮；前台仍直接拖拽。"""
+def _pad_frame(grid_focus_index=None, button_focus=None, layout=True):
+    """合成一帧 1080p 画面：按参数画上焦点黄框；按钮区画灰底（OCR 走 mock，不用真读）。
+
+    焦点黄色取实测色 (198,202,0)，环带宽度与 pad_transfer 的采样窗对齐。
+    """
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    yellow = (198, 202, 0)
+    xs = (1353, 1453, 1554, 1655, 1756)
+    ys = (256, 377)
+    centers = [(x, y) for y in ys for x in xs]
+    if grid_focus_index is not None:
+        cx, cy = centers[grid_focus_index]
+        # 真实焦点环贴合格子卡片（约 92 宽），不是采样窗的满幅；横向取 ±46 防止邻格出血
+        cv2.rectangle(frame, (cx - 46, cy - 56), (cx + 46, cy + 56), yellow, 8)
+    if button_focus is not None:
+        cx, cy = button_focus
+        cv2.rectangle(frame, (cx - 90, cy - 22), (cx + 90, cy + 22), yellow, 5)
+    return frame
+
+
+def _ocr_rows(*specs):
+    """按（文字, 中心x, 中心y）造 OCR 行。"""
+    rows = []
+    for text, cx, cy in specs:
+        row = Mock()
+        row.data = text
+        row.rect = Rect(cx - 40, cy - 14, cx + 40, cy + 14)
+        row.center = Point(cx, cy)
+        rows.append(row)
+    return rows
+
+
+class _PadScript:
+    """手柄转存流程的剧本驱动截图：每次 screenshot() 弹出下一帧，记录按键。"""
+
+    def __init__(self, frames, rows):
+        self.frames = list(frames)
+        self.rows = rows
+        self.pressed = []
+
+    def screenshot(self):
+        return self.frames.pop(0) if len(self.frames) > 1 else self.frames[-1]
+
+    def press(self, button):
+        self.pressed.append(button)
+        return True
+
+    def ctx(self):
+        ctx = Mock()
+        ctx.ocr_service.get_ocr_result_list.return_value = self.rows
+        return ctx
+
+
+def test_pad_store_to_safe_happy_path(monkeypatch):
+    """直放全流程：焦点格已是目标格 → RS → 装备焦点核实 → down（容器布局）→ 放入安全箱焦点核实 → A。"""
+    from zzz_od.application.bagel.vision import pad_transfer
+    monkeypatch.setattr(pad_transfer.time, 'sleep', lambda *_: None)
+    monkeypatch.setattr(pad_transfer, 'STEP_WAIT_SECONDS', 0)
+    from zzz_od.application.bagel.vision.pad_transfer import pad_store_to_safe
+    from onedragon.base.geometry.point import Point
+    xs = (1353, 1453, 1554, 1655, 1756)
+    ys = (256, 377)
+    centers = tuple(Point(x, y) for y in ys for x in xs)
+    rows = _ocr_rows(('装备', 867, 718), ('放入安全箱', 868, 779), ('放入背包', 1070, 718), ('丢弃', 1070, 778))
+    # 帧序列：初始扫描（焦点在格0）→ RS 后（装备焦点）→ down 后（放入安全箱焦点）
+    frames = [
+        _pad_frame(grid_focus_index=0),
+        _pad_frame(button_focus=(867, 718)),
+        _pad_frame(button_focus=(868, 779)),
+    ]
+    script = _PadScript(frames, rows)
+    sent, _ = pad_store_to_safe(
+        script.ctx(), centers[0], centers, 2,
+        screenshot=script.screenshot, press=script.press,
+    )
+    assert sent is True
+    assert script.pressed == ['r_thumb', 'dpad_down', 'a']
+
+
+def test_pad_store_to_safe_navigates_the_grid_first(monkeypatch):
+    """焦点不在目标格：先在网格内逐格导航（每步核焦点移动），到位后才 RS。"""
+    from zzz_od.application.bagel.vision import pad_transfer
+    monkeypatch.setattr(pad_transfer.time, 'sleep', lambda *_: None)
+    monkeypatch.setattr(pad_transfer, 'STEP_WAIT_SECONDS', 0)
+    from zzz_od.application.bagel.vision.pad_transfer import pad_store_to_safe
+    from onedragon.base.geometry.point import Point
+    xs = (1353, 1453, 1554, 1655, 1756)
+    ys = (256, 377)
+    centers = tuple(Point(x, y) for y in ys for x in xs)
+    rows = _ocr_rows(('装备', 867, 718), ('放入安全箱', 868, 779))
+    frames = [
+        _pad_frame(grid_focus_index=0),   # 初始扫描：焦点在格0
+        _pad_frame(grid_focus_index=1),   # dpad_right 后到格1
+        _pad_frame(grid_focus_index=2),   # dpad_right 后到格2（目标）
+        _pad_frame(button_focus=(867, 718)),
+        _pad_frame(button_focus=(868, 779)),
+    ]
+    script = _PadScript(frames, rows)
+    sent, _ = pad_store_to_safe(
+        script.ctx(), centers[2], centers, 2,
+        screenshot=script.screenshot, press=script.press,
+    )
+    assert sent is True
+    assert script.pressed == ['dpad_right', 'dpad_right', 'r_thumb', 'dpad_down', 'a']
+
+
+def test_pad_store_to_safe_never_presses_a_when_focus_unverified(monkeypatch):
+    """护栏：RS 后焦点不在装备/导航后焦点不在放入安全箱——都绝不按 A。"""
+    from zzz_od.application.bagel.vision import pad_transfer
+    monkeypatch.setattr(pad_transfer.time, 'sleep', lambda *_: None)
+    monkeypatch.setattr(pad_transfer, 'STEP_WAIT_SECONDS', 0)
+    from zzz_od.application.bagel.vision.pad_transfer import pad_store_to_safe
+    from onedragon.base.geometry.point import Point
+    xs = (1353, 1453, 1554, 1655, 1756)
+    ys = (256, 377)
+    centers = tuple(Point(x, y) for y in ys for x in xs)
+    rows = _ocr_rows(('装备', 867, 718), ('放入安全箱', 868, 779))
+    # RS 后焦点不在装备（帧上没有按钮焦点环）→ 中止，不按方向更不按 A
+    frames = [
+        _pad_frame(grid_focus_index=0),
+        _pad_frame(),  # 无焦点
+    ]
+    script = _PadScript(frames, rows)
+    sent, _ = pad_store_to_safe(
+        script.ctx(), centers[0], centers, 2,
+        screenshot=script.screenshot, press=script.press,
+    )
+    assert sent is False
+    assert script.pressed == ['r_thumb']
+    assert 'a' not in script.pressed
+
+    # 方向按完焦点不在放入安全箱（worst case：落在丢弃）→ 绝不按 A
+    frames2 = [
+        _pad_frame(grid_focus_index=0),
+        _pad_frame(button_focus=(867, 718)),
+        _pad_frame(button_focus=(1070, 778)),  # 焦点在丢弃！
+    ]
+    script2 = _PadScript(frames2, rows)
+    sent2, _ = pad_store_to_safe(
+        script2.ctx(), centers[0], centers, 2,
+        screenshot=script2.screenshot, press=script2.press,
+    )
+    assert sent2 is False
+    assert script2.pressed == ['r_thumb', 'dpad_down']
+    assert 'a' not in script2.pressed
+
+
+def test_pad_store_to_safe_recovers_grid_focus_with_rs(monkeypatch):
+    """初始扫不到网格焦点（上次中止留在按钮区）：按一次 RS 尝试切回，切回后继续。"""
+    from zzz_od.application.bagel.vision import pad_transfer
+    monkeypatch.setattr(pad_transfer.time, 'sleep', lambda *_: None)
+    monkeypatch.setattr(pad_transfer, 'STEP_WAIT_SECONDS', 0)
+    from zzz_od.application.bagel.vision.pad_transfer import pad_store_to_safe
+    from onedragon.base.geometry.point import Point
+    xs = (1353, 1453, 1554, 1655, 1756)
+    ys = (256, 377)
+    centers = tuple(Point(x, y) for y in ys for x in xs)
+    rows = _ocr_rows(('装备', 867, 718), ('放入安全箱', 868, 779))
+    frames = [
+        _pad_frame(button_focus=(867, 718)),  # 焦点在按钮区，网格扫不出
+        _pad_frame(grid_focus_index=0),       # 恢复 RS 后切回网格
+        _pad_frame(button_focus=(867, 718)),  # 正式 RS 落到装备
+        _pad_frame(button_focus=(868, 779)),
+    ]
+    script = _PadScript(frames, rows)
+    sent, _ = pad_store_to_safe(
+        script.ctx(), centers[0], centers, 2,
+        screenshot=script.screenshot, press=script.press,
+    )
+    assert sent is True
+    assert script.pressed == ['r_thumb', 'r_thumb', 'dpad_down', 'a']
+
+
+def test_pad_store_to_safe_direction_comes_from_layout(monkeypatch):
+    """背包面板布局（放入安全箱在装备右边）：方向由当场 OCR 相对位置决定，按 dpad_right。"""
+    from zzz_od.application.bagel.vision import pad_transfer
+    monkeypatch.setattr(pad_transfer.time, 'sleep', lambda *_: None)
+    monkeypatch.setattr(pad_transfer, 'STEP_WAIT_SECONDS', 0)
+    from zzz_od.application.bagel.vision.pad_transfer import pad_store_to_safe
+    from onedragon.base.geometry.point import Point
+    xs = (1353, 1453, 1554, 1655, 1756)
+    ys = (256, 377)
+    centers = tuple(Point(x, y) for y in ys for x in xs)
+    rows = _ocr_rows(('装备', 867, 718), ('放入安全箱', 1060, 718), ('丢弃', 878, 779))
+    frames = [
+        _pad_frame(grid_focus_index=0),
+        _pad_frame(button_focus=(867, 718)),
+        _pad_frame(button_focus=(1060, 718)),
+    ]
+    script = _PadScript(frames, rows)
+    sent, _ = pad_store_to_safe(
+        script.ctx(), centers[0], centers, 2,
+        screenshot=script.screenshot, press=script.press,
+    )
+    assert sent is True
+    assert script.pressed == ['r_thumb', 'dpad_right', 'a']
+
+
+def test_store_pad_transfer_dispatch(monkeypatch):
+    """store 层分发：后台 ACTION_FILL 走手柄导航；SWAP/force_drag/前台仍拖拽；导航中止回退拖拽。"""
+    from zzz_od.application.bagel.operation import store as store_mod
     from zzz_od.application.bagel.operation.store import BagelStoreSafe
     from zzz_od.application.bagel.vision.item_vision import ACTION_FILL, ACTION_SWAP
     from onedragon.base.geometry.point import Point
-    from onedragon.base.geometry.rectangle import Rect
     ctx = Mock()
     ctx.controller.background_mode = True
-    button_row = Mock()
-    button_row.data = '放入安全箱'
-    button_row.rect = Rect(812, 765, 923, 793)
-    ctx.ocr_service.get_ocr_result_list.return_value = [button_row]
     ctx.controller.screenshot.return_value = (100.0, np.zeros((1080, 1920, 3), np.uint8))
     op = BagelStoreSafe(ctx)
     op._after_round_wait = Mock()
-    monkeypatch.setattr('zzz_od.application.bagel.operation.store.time.sleep', lambda *_: None)
+    op._result_centers = tuple(Point(x, y) for y in (256, 377) for x in (1353, 1453, 1554, 1655, 1756))
+    monkeypatch.setattr(store_mod.time, 'sleep', lambda *_: None)
+    pad_calls = []
 
-    source, destination = Point(1353, 245), Point(259, 898)
-    op._drag_item(source, destination, kind=ACTION_FILL)
-    # 两次点击：源格选中 + 按钮文字中心；不拖拽
-    clicks = ctx.controller.click.call_args_list
-    assert len(clicks) == 2
-    assert clicks[0] == call(source, press_time=0.08)
-    assert clicks[1].args[0].x == 867 and clicks[1].args[0].y == 779
-    ctx.controller.drag_to.assert_not_called()
-    # OCR 检索窗只罩详情面板左列
-    ocr_rect = ctx.ocr_service.get_ocr_result_list.call_args.kwargs['rect']
-    assert ocr_rect.x2 <= 990 and ocr_rect.y1 >= 700
+    def fake_pad(ctx_arg, target, centers, rows, *, screenshot, press):
+        pad_calls.append((target, rows))
+        return True, None
 
-    # 重试同样走按钮链路（后台拖拽已证实无效，没有回退价值）
-    ctx.controller.click.reset_mock()
-    op._drag_repeated = 1
+    monkeypatch.setattr(store_mod, 'pad_store_to_safe', fake_pad)
+    monkeypatch.setattr(op, '_result_rows', lambda: 2)
+
+    source, destination = Point(1353, 256), Point(259, 898)
     op._drag_item(source, destination, kind=ACTION_FILL)
-    assert len(ctx.controller.click.call_args_list) == 2
+    assert pad_calls == [(source, 2)]
     ctx.controller.drag_to.assert_not_called()
 
-    # OCR 读不到按钮：不盲点，回退拖拽
-    ctx.ocr_service.get_ocr_result_list.return_value = []
-    ctx.controller.click.reset_mock()
+    # 导航中止 → 回退拖拽兜底
+    monkeypatch.setattr(store_mod, 'pad_store_to_safe', lambda *a, **k: (False, None))
     op._drag_item(source, destination, kind=ACTION_FILL)
-    assert len(ctx.controller.click.call_args_list) == 1  # 只点源格
     assert ctx.controller.drag_to.call_count == 1
 
-    # 对换不走按钮（按钮语义未证实），强制拖拽也不走
-    ctx.ocr_service.get_ocr_result_list.return_value = [button_row]
-    ctx.controller.click.reset_mock()
+    # SWAP 与 force_drag 不走手柄导航
     ctx.controller.drag_to.reset_mock()
+    pad_calls.clear()
+    monkeypatch.setattr(store_mod, 'pad_store_to_safe', fake_pad)
     op._drag_item(source, destination, kind=ACTION_SWAP)
-    ctx.controller.click.assert_not_called()
+    assert pad_calls == []
     assert ctx.controller.drag_to.call_count == 1
     ctx.controller.drag_to.reset_mock()
     op._drag_item(destination, source, kind=ACTION_FILL, force_drag=True)
-    ctx.controller.click.assert_not_called()
+    assert pad_calls == []
     assert ctx.controller.drag_to.call_count == 1
 
     # 前台键鼠：直接拖拽
     ctx2 = Mock()
     ctx2.controller.background_mode = False
     op2 = BagelStoreSafe(ctx2)
+    pad_calls.clear()
     op2._drag_item(source, destination, kind=ACTION_FILL)
-    ctx2.controller.click.assert_not_called()
+    assert pad_calls == []
     assert ctx2.controller.drag_to.call_count == 1
 
 
-def test_store_button_ocr_reads_the_incident_frame(real_ocr):
-    """真后端真裁窗：事故帧详情面板读出「放入安全箱」，位置与标定一致。"""
+def test_pad_transfer_vision_on_probe_frames(real_ocr):
+    """真后端真夹具：probe 突破帧 OCR 出容器/背包两版布局，方向判定与实测一致。"""
     from onedragon.base.matcher.ocr.ocr_service import OcrService
-    from zzz_od.application.bagel.operation.store import BagelStoreSafe
+    from zzz_od.application.bagel.vision.pad_transfer import (
+        button_focused, direction_between, grid_focus_index, read_button_layout,
+    )
+    from onedragon.base.geometry.point import Point
     ctx = Mock()
     ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+
+    # 容器面板（p15）：放入安全箱在装备下方 → dpad_down；像素级测量焦点在装备
+    # （RS 后的落点，与 probe「RS 切到按钮区落装备」一致；宽带采样会把装备焦点
+    # 纵向出血误判给放入安全箱，所以采样窗必须小于行距——见 pad_transfer 注释）
     screen = cv2.cvtColor(
-        cv2.imread(str(FIXTURES / 'p14-store-detail-live.png')),
+        cv2.imread(str(FIXTURES / 'p15-btn-focus-container.png')),
         cv2.COLOR_BGR2RGB,
     )
-    x1, y1, x2, y2 = BagelStoreSafe._STORE_BUTTON_REGION
-    rows = ctx.ocr_service.get_ocr_result_list(image=screen, rect=Rect(x1, y1, x2, y2))
-    hits = [row for row in rows if str(row.data).replace(' ', '') == '放入安全箱']
-    assert len(hits) == 1
-    center = hits[0].rect.center
-    # 与事故帧实测中心 (867,779) 对齐，容差几个像素
-    assert abs(center.x - 867) <= 8 and abs(center.y - 779) <= 8
-    # 右列的 X 放入背包 / Y 丢弃不能被检索窗罩进来
-    assert all('丢弃' not in str(row.data) and '背包' not in str(row.data) for row in rows)
+    layout = read_button_layout(ctx, screen)
+    assert layout.equip is not None and layout.to_safe is not None
+    assert direction_between(layout.equip, layout.to_safe) == 'dpad_down'
+    assert button_focused(screen, layout.equip)
+    assert not button_focused(screen, layout.to_safe)
+
+    # 背包面板（p16）：放入安全箱在装备右方 → dpad_right；焦点同样在装备
+    screen2 = cv2.cvtColor(
+        cv2.imread(str(FIXTURES / 'p16-btn-focus-backpack.png')),
+        cv2.COLOR_BGR2RGB,
+    )
+    layout2 = read_button_layout(ctx, screen2)
+    assert layout2.equip is not None and layout2.to_safe is not None
+    assert direction_between(layout2.equip, layout2.to_safe) == 'dpad_right'
+    assert button_focused(screen2, layout2.equip)
+    assert not button_focused(screen2, layout2.to_safe)
+
+    # 确认帧（p19，按 A 前一刻）：焦点在放入安全箱、不在装备——正例核验
+    screen4 = cv2.cvtColor(
+        cv2.imread(str(FIXTURES / 'p19-confirm-frame.png')),
+        cv2.COLOR_BGR2RGB,
+    )
+    layout4 = read_button_layout(ctx, screen4)
+    assert layout4.to_safe is not None and button_focused(screen4, layout4.to_safe)
+    assert layout4.equip is not None and not button_focused(screen4, layout4.equip)
+
+    # 转存成功帧（p17）：网格焦点在第 1 格
+    screen3 = cv2.cvtColor(
+        cv2.imread(str(FIXTURES / 'p17-safebox-toast.png')),
+        cv2.COLOR_BGR2RGB,
+    )
+    centers = tuple(Point(x, y) for y in (256, 377) for x in (1353, 1453, 1554, 1655, 1756))
+    assert grid_focus_index(screen3, centers, 2) == 0

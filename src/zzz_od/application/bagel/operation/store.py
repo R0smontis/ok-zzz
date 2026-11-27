@@ -14,6 +14,8 @@ from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.utils.log_utils import log
+from src.controls import gamepad
+
 
 from ..stats import (
     QUALITY_RED,
@@ -33,6 +35,7 @@ from ..vision.item_vision import (
     inspect_occupied,
     stack_icon_unchanged,
 )
+from ..vision.pad_transfer import pad_store_to_safe
 from ..vision.quantity import read_quantity
 from ..vision.search_panel import SearchPanelGuard
 from ..vision.search_progress import BagelSearchProgress
@@ -103,8 +106,10 @@ class BagelStoreSafe(BagelOperation):
     # 真的被打断会一直成立，多等一帧不会漏判。
     INTERRUPT_ROUNDS_LIMIT: int = 2
     # 无确认进展与总用时分别限制；进展不能刷新总用时。
+    # 2026-11-27 手柄转存路径每件物品要 3-6 秒（网格导航+RS+按钮核实逐步截图），
+    # 比鼠标拖拽慢一个量级；大容器 5-10 件的总预算按 60 秒取。
     NO_PROGRESS_SECONDS: float = 10.0
-    TOTAL_TIMEOUT_SECONDS: float = 30.0
+    TOTAL_TIMEOUT_SECONDS: float = 60.0
     # 亮度和有效角标同时满足后，先留出揭示收尾时间，再用新截图复核。
     ITEM_READY_DELAY: float = 0.1
 
@@ -774,7 +779,7 @@ class BagelStoreSafe(BagelOperation):
         self, source: Point, destination: Point, *,
         kind: str | None = None, force_drag: bool = False,
     ) -> None:
-        """后台填空走「点源格 → 点放入安全箱」按钮链路，其余沿用拖拽。
+        """后台填空走手柄焦点导航（RS+十字键+A），其余沿用拖拽。
 
         核对环节只看画面，不分辨搬运方式。
         """
@@ -787,12 +792,11 @@ class BagelStoreSafe(BagelOperation):
             and not force_drag
             and (kind is None or kind == ACTION_FILL)
         ):
-            # 2026-11-27 实机：后台窗口消息拖拽在搜查面板 8/8 次画面零变化，双击也不搬；
-            # 同帧 vision 核对详情面板动作区——「放入背包」有 X 键帽、「丢弃」有 Y 键帽，
-            # 「放入安全箱」没有键帽、只是纯文字按钮（中心约 (867,779)），只能点击激活；
-            # 而窗口消息点击在退出链路 4/4 生效。按钮位置由 OCR 当场定位，读不到就不点，
-            # 绝不会凭坐标盲点到旁边的「丢弃」。
-            if self._click_store_button(source):
+            # 2026-11-27 手动 probe 实锤：手柄 UI 焦点驱动，鼠标坐标点击不生效；
+            # 「放入安全箱」永远没有键帽，唯一路径是 RS 切焦点到按钮区、十字键
+            # 按当场 OCR 出的方位导航、焦点核实后按 A。焦点核不上就中止——
+            # 「丢弃」就在旁边，按错 A 物品就没了（probe 里盲按误丢过）。
+            if self._pad_store_to_safe(source):
                 return
         timing = (
             self.BACKGROUND_DRAG_TIMING
@@ -803,42 +807,37 @@ class BagelStoreSafe(BagelOperation):
             end=destination, start=source, timing=timing,
         )
 
-    # 详情面板动作区左列：「放入安全箱」实测文字 x 812–923、y 765–793（1920×1080）。
-    # 检索窗只罩左列，右列的 X 放入背包 / Y 丢弃进不来，OCR 全字匹配后才点文字中心。
-    _STORE_BUTTON_REGION: tuple[int, int, int, int] = (760, 740, 990, 830)
-    _STORE_BUTTON_TEXT: str = '放入安全箱'
-
-    def _click_store_button(self, source: Point) -> bool:
-        """点结果格选中物品，再在详情面板里点「放入安全箱」；按钮没读到就不点，返回 False 走拖拽。
+    def _pad_store_to_safe(self, source: Point) -> bool:
+        """手柄焦点路径把源格物品直放安全箱；中止返回 False（调用方回退拖拽由画面核对兜底）。
 
         Args:
             source: 结果格心。
 
         Returns:
-            按钮已点击；未识别到按钮返回 False（调用方回退拖拽，由画面核对兜底）。
+            已在焦点核实下按 A 发出转存。
         """
-        time.sleep(0.5)
-        log.info('贝果入箱：后台点结果格 %s 选中，再点放入安全箱', source.tuple())
-        self.ctx.controller.click(source, press_time=0.08)
-        time.sleep(0.5)
-        _stamp, screen = self.ctx.controller.screenshot()
-        if screen is None:
+        rows = self._result_rows()
+        if rows is None or not self._result_centers:
+            log.info('贝果手柄入箱：结果区排数或格心未定，本次不操作')
             return False
-        x1, y1, x2, y2 = self._STORE_BUTTON_REGION
-        rows = self.ctx.ocr_service.get_ocr_result_list(
-            image=screen, rect=Rect(x1, y1, x2, y2),
+
+        def screenshot() -> MatLike:
+            _stamp, screen = self.ctx.controller.screenshot()
+            return screen if screen is not None else self.last_screenshot
+
+        def press(button: str) -> bool:
+            return gamepad.press(self.ctx, button)
+
+        sent, _focus = pad_store_to_safe(
+            self.ctx,
+            source,
+            tuple(self._result_centers),
+            rows,
+            screenshot=screenshot,
+            press=press,
         )
-        hit = next(
-            (row for row in (rows or [])
-             if str(row.data).replace(' ', '') == self._STORE_BUTTON_TEXT),
-            None,
-        )
-        if hit is None:
-            log.info('贝果入箱：详情面板未读到「%s」，本次不按按钮', self._STORE_BUTTON_TEXT)
-            return False
-        self.ctx.controller.click(hit.rect.center, press_time=0.08)
-        log.info('贝果入箱：已点击「%s」按钮 %s', self._STORE_BUTTON_TEXT, hit.rect.center)
-        return True
+        return sent
+
 
     def _drag_visually_ok(
         self,

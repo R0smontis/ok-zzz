@@ -58,7 +58,13 @@ if TYPE_CHECKING:
     from ..stats import BagelSafeLedger
 
 BACKPACK_KEY: str = 'b'
-"""局内打开背包页的按键。"""
+"""局内打开背包页的按键（键盘）。"""
+
+BACKPACK_PAD_HOLD_SECONDS: float = 0.8
+"""手柄模式开局内背包：长按 View（⧉）的时长（秒）。
+
+2026-11-27 手动 probe 实证长按 View 能开（`bind_e1_viewopen`）；HUD 键帽带 ▼
+长按标记。具体进度环时长未单独测定，参照全部拾取的 0.7 秒环取 0.8 秒。"""
 _BACKPACK_XS: tuple[int, ...] = (259, 360, 461, 562, 662)
 _BACKPACK_ROWS: int = 4
 _FIRST_ROW_OFFSET: int = 77
@@ -210,8 +216,12 @@ class BagelOrganizeBackpack(BagelOperation):
             return self.round_wait('等待背包页', wait=_PAGE_POLL_SECONDS)
         if self.in_run_hud():
             if pad_driven(self.ctx):
-                # 键盘 B 到不了后台的游戏；手柄上开局内背包的键位还没有实机核对过，不盲按。
-                return self.round_fail('后台手柄模式打开局内背包的按键尚未实机核验，未操作')
+                # 2026-11-27 手动 probe 实证：手柄模式开局内背包 = 长按 View（⧉）。
+                from src.controls import gamepad
+                if not gamepad.press(self.ctx, 'back', BACKPACK_PAD_HOLD_SECONDS):
+                    return self.round_retry('手柄输入未送达', wait=0.5)
+                self._pressed_at = time.monotonic()
+                return self.round_wait('已长按 View 打开背包', wait=_PAGE_POLL_SECONDS)
             self.ctx.controller.btn_press(BACKPACK_KEY, press_time=0.1)
             self._pressed_at = time.monotonic()
             return self.round_wait('已按 B 打开背包', wait=_PAGE_POLL_SECONDS)

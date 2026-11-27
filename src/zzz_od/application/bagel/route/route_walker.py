@@ -37,7 +37,7 @@ from onedragon.utils import cal_utils, cv2_utils, str_utils
 from onedragon.utils.i18_utils import gt
 from onedragon.utils.log_utils import log
 
-from ..defs import INTERACT_TAP_SECONDS, MAP_JANUS, pad_driven
+from ..defs import INTERACT_HOLD_SECONDS, INTERACT_TAP_SECONDS, MAP_JANUS, pad_driven
 from ..diag import diag
 from ..operation.close_search import BagelCloseSearch
 from ..operation.container import INTERACT_KEY_THRESHOLD
@@ -456,8 +456,11 @@ PICK_ALL_INITIAL_WAIT: float = 0.10
 PICK_ALL_POLL_SECONDS: float = 0.05
 """点按 F「全部拾取」后轮询结果格是否清空的间隔（秒）。"""
 
-PICK_ALL_MAX_WAIT: float = PICKUP_TAP_WAIT
-"""点按 F「全部拾取」后的最长等待上限（秒）；背包已满导致结果格仍有剩余时到此放行。"""
+PICK_ALL_MAX_WAIT: float = 2.0
+"""全部拾取后的最长等待上限（秒）；背包已满导致结果格仍有剩余时到此放行。
+
+手柄模式是长按交互：按住 0.9 秒 + 环满后的搬运动画，0.4 秒的旧上限在按住
+期间就会提前放行；键盘点按反应快，2 秒上限对它只是宽松的兜底，不变快。"""
 
 PICKUP_FAST_SECONDS: float = 0.6
 """移动中连续走「拾取快轮」的最长时长（秒）。
@@ -1744,8 +1747,17 @@ class BagelRouteWalker(BagelOperation):
         self.pickup_taps += 1
         self.pickup_presses += 1
         self.pickup_tap_at = time.monotonic()
-        self.input_worker.tap_interact(INTERACT_TAP_SECONDS)
+        # 手柄模式拾取是长按（进度环约 0.7 秒填满才生效）；键盘仍是点按 F。
+        self.input_worker.tap_interact(self._pickup_press_seconds())
         self._record_input()
+
+    def _pickup_press_seconds(self) -> float:
+        """拾取类交互的按住时长：手柄模式长按、键盘模式点按。
+
+        手柄 UI 里地面拾取与「全部拾取」都是长按交互（键帽带 ▼，进度环约 0.7 秒）；
+        键盘模式二者都是点按 F。开箱与电子保险箱 QTE 不经过这里，仍是点按。
+        """
+        return INTERACT_HOLD_SECONDS if pad_driven(self.ctx) else INTERACT_TAP_SECONDS
 
     def _give_up_pickup(self, text: str, reason: str) -> None:
         """把一条拾取物记为捡不起来，本局之后不再捡它；累计够数就按背包已满处理。
@@ -2057,7 +2069,8 @@ class BagelRouteWalker(BagelOperation):
         has_button = self._has('搜查完成')
         if not (has_title and has_button):
             return self.round_success('面板不可拾取，跳过', wait=0.2)
-        self.input_worker.tap_interact(INTERACT_TAP_SECONDS)
+        # 手柄模式「全部拾取」同样是长按（键帽带 ▼ 标记，环约 0.7 秒）。
+        self.input_worker.tap_interact(self._pickup_press_seconds())
         self.pickup_presses += 1
         self._pick_all_sent_at = now
         self._last_pick_all_at = now

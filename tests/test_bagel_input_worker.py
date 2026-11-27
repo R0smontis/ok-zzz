@@ -213,3 +213,32 @@ def test_small_turn_releases_without_still_timeout_and_big_target_preempts(
         assert tw._pending is None
     finally:
         tw.stop()
+
+
+def test_tap_interact_presses_pad_a_through_the_controller_chain() -> None:
+    """开箱与拾取的交互键：后台手柄模式下 controller.interact 解析为 xbox A，不是键盘 F。
+
+    2026-11-27 手动 probe 误判「walker 键盘 F 手柄模式失效」——实际上 input_worker
+    的 tap_interact 走 controller.interact，后台模式 enable_xbox 后 action_keys
+    的 interact 就是 XboxButtonEnum.A；开箱失败是提示闪烁时序问题，不是按错键。
+    本条锁住整条链路：配置 → 控制器 → input_worker。
+    """
+    from zzz_od.config.game_config import GameConfig
+    from onedragon.base.controller.pc_button.xbox_button_controller import XboxButtonEnum
+    from zzz_od.application.bagel.route.input_worker import BagelInputWorker, TAP_INTERACT
+
+    ctx = Mock()
+    game_config = GameConfig(instance_idx=0)
+    assert game_config.get_action_keys('xbox')['interact'] == XboxButtonEnum.A.value.value
+
+    # input_worker 的 tap 指令调用 controller.interact（press→sleep→release），
+    # 全程不接触键盘键名。
+    pressed = []
+    ctx.controller.interact = lambda press=False, release=False, **kw: pressed.append('down' if press else 'up')
+    w = BagelInputWorker(ctx)
+    try:
+        command = input_worker._Command(TAP_INTERACT, duration=0.01)
+        w._run_instant(command)
+    finally:
+        w.shutdown()
+    assert pressed[:2] == ['down', 'up']  # shutdown 还会补一次松开
