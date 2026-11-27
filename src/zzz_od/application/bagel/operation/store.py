@@ -442,6 +442,21 @@ class BagelStoreSafe(BagelOperation):
         if choice is None:
             self._safe_unknown_rounds = 0
             return self._finish_collection(self.STATUS_DONE)
+        if choice.kind == ACTION_SWAP and getattr(self.ctx.controller, 'background_mode', False) is True:
+            # 手柄模式对换不可用，跳过不计失败。2026-11-29 probe 实锤：安全箱满时
+            # 「放入安全箱」按 A 是空操作（焦点两次核实后按下，两格外观无任何变化，
+            # 也无对换选格界面/弹窗——按完焦点直接回网格），手柄面板没有任何指定
+            # 置换目标格的手段。试也试不出来，反而每件耗两次空按约 6 秒、把焦点
+            # 卡死在按钮区连累后续物品，再叠进连续失败计数把整局判死——零携带
+            # 模式安全箱只有 1 格，第 1 件之后每件都是对换候选，必爆。
+            # 跳过的物品留在容器里，由「全部拾取」扫进背包，与前台对换成功后
+            # 置换落回容器再被扫进背包是同一终态；成功局结算照入仓库。
+            give_up = self._skip_source(
+                choice.source_index, '手柄模式安全箱对换不可用', count_failure=False,
+            )
+            if give_up is not None:
+                return give_up
+            return self.round_wait('手柄模式安全箱对换不可用，跳过该格（物品随全部拾取入背包）', wait=0.2)
         self._finish_snapshot = None
         self._finish_frame_time = None
         source = self._result_centers[choice.source_index]
@@ -523,7 +538,7 @@ class BagelStoreSafe(BagelOperation):
         # 去找「逐件装入安全箱」出发的边，找不到就当成整步结束，剩下的物品全丢。
         return self.round_wait('金币不占安全箱，改选其它物品', wait=0.2)
 
-    def _skip_source(self, source_index: int, reason: str) -> OperationRoundResult | None:
+    def _skip_source(self, source_index: int, reason: str, *, count_failure: bool = True) -> OperationRoundResult | None:
         """记下搬不动的源格并跳过，不因此中断整局。
 
         一件搬不动就停机，代价远大于把它留在搜索结果里：金币本来就不进安全箱，
@@ -532,6 +547,8 @@ class BagelStoreSafe(BagelOperation):
 
         当场复核到金币的不算失败（金币不占安全箱，本来就不该搬），也不计入连续
         失败；其它原因才算，连续失败到上限就返回 _give_up 的结果退出本局重开。
+        ``count_failure=False`` 用于「根本不可能成功」的跳过（手柄模式对换不可用——
+        平台限制而不是搬运失败），不计入连续失败。
         返回 None 表示只是跳过这一格，怎么继续由调用方决定（见 `_recheck_source`
         与 `核对入箱变化`）。
         """
@@ -547,7 +564,7 @@ class BagelStoreSafe(BagelOperation):
             reason,
         )
         self._clear_pending()
-        if observed_type == ITEM_TYPE_CURRENCY:
+        if observed_type == ITEM_TYPE_CURRENCY or not count_failure:
             return None
         self._consecutive_failures += 1
         if self._consecutive_failures >= self.CONSECUTIVE_FAILURE_LIMIT:
@@ -790,15 +807,15 @@ class BagelStoreSafe(BagelOperation):
         if (
             self.ctx.controller.background_mode
             and not force_drag
-            and (kind is None or kind in (ACTION_FILL, ACTION_SWAP))
+            and (kind is None or kind == ACTION_FILL)
         ):
             # 2026-11-27 手动 probe 实锤：手柄 UI 焦点驱动，鼠标坐标点击不生效；
             # 「放入安全箱」永远没有键帽，唯一路径是 RS 切焦点到按钮区、十字键
             # 按当场 OCR 出的方位导航、焦点核实后按 A。焦点核不上就中止——
             # 「丢弃」就在旁边，按错 A 物品就没了（probe 里盲按误丢过）。
-            # 对换（probe 7 暴露）：手柄面板没有指定目标格的手段，同一枚
-            # 「放入安全箱」就是对换的唯一入口——游戏自行决定置换哪一格。
-            # 是否置换成效由画面核对裁决：换不进与拖拽一样跳过该格，不会更糟。
+            # 对换不走这条路：安全箱满时同一枚按钮按 A 是空操作
+            # （2026-11-29 probe 实锤，见 store_next 的对换跳过注释），
+            # 对换候选在挑选节点就被诚实跳过，到不了这里。
             if self._pad_store_to_safe(source):
                 return
         timing = (

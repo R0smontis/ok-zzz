@@ -878,10 +878,10 @@ def test_pad_store_to_safe_direction_comes_from_layout(monkeypatch):
 
 
 def test_store_pad_transfer_dispatch(monkeypatch):
-    """store 层分发：后台 FILL/SWAP 走手柄导航；force_drag/前台仍拖拽；导航中止回退拖拽。
+    """store 层分发：后台 FILL 走手柄导航；force_drag/前台仍拖拽；导航中止回退拖拽。
 
-    probe 7 暴露对换仍走拖拽在手柄模式全灭——手柄面板没有指定目标格的手段，
-    同一枚「放入安全箱」就是对换的唯一入口，游戏自行决定置换哪一格。"""
+    SWAP 不再走手柄导航（2026-11-29 probe 实锤安全箱满时按 A 是空操作），
+    对换候选在挑选节点就被诚实跳过，见 test_store_swap_skipped_in_pad_mode。"""
     from zzz_od.application.bagel.operation import store as store_mod
     from zzz_od.application.bagel.operation.store import BagelStoreSafe
     from zzz_od.application.bagel.vision.item_vision import ACTION_FILL, ACTION_SWAP
@@ -912,13 +912,14 @@ def test_store_pad_transfer_dispatch(monkeypatch):
     op._drag_item(source, destination, kind=ACTION_FILL)
     assert ctx.controller.drag_to.call_count == 1
 
-    # SWAP 同样走手柄导航（probe 7：对换拖拽在手柄 UI 不生效；「放入安全箱」是唯一入口）
+    # SWAP 不走手柄导航（安全箱满时「放入安全箱」按 A 是空操作，2026-11-29 probe 实锤），
+    # 对换在挑选节点已被跳过根本到不了这里；万一到达也只能回退拖拽
     ctx.controller.drag_to.reset_mock()
     pad_calls.clear()
     monkeypatch.setattr(store_mod, 'pad_store_to_safe', fake_pad)
     op._drag_item(source, destination, kind=ACTION_SWAP)
-    assert pad_calls == [(source, 2)]
-    ctx.controller.drag_to.assert_not_called()
+    assert pad_calls == []
+    assert ctx.controller.drag_to.call_count == 1
     ctx.controller.drag_to.reset_mock()
     pad_calls.clear()
     # force_drag 不走手柄导航
@@ -935,18 +936,161 @@ def test_store_pad_transfer_dispatch(monkeypatch):
     assert pad_calls == []
     assert ctx2.controller.drag_to.call_count == 1
 
+def test_pad_store_to_safe_nonequippable_layout(monkeypatch):
+    """不可装备物品布局（无装备，放入背包/放入安全箱同排）：RS 后焦点在放入背包，
+    自适应锚点判定方向 dpad_right 到放入安全箱。2026-11-29 probe 事故帧布局。"""
+    from zzz_od.application.bagel.vision import pad_transfer
+    monkeypatch.setattr(pad_transfer.time, 'sleep', lambda *_: None)
+    monkeypatch.setattr(pad_transfer, 'STEP_WAIT_SECONDS', 0)
+    from zzz_od.application.bagel.vision.pad_transfer import pad_store_to_safe
+    from onedragon.base.geometry.point import Point
+    xs = (1353, 1453, 1554, 1655, 1756)
+    ys = (256, 377)
+    centers = tuple(Point(x, y) for y in ys for x in xs)
+    # 事故帧实测坐标：放入背包 (878,630)、放入安全箱 (1060,631)、丢弃 (878,691)
+    rows = _ocr_rows(('放入背包', 878, 630), ('放入安全箱', 1060, 631), ('丢弃', 878, 691))
+    frames = [
+        _pad_frame(grid_focus_index=0),
+        _pad_frame(button_focus=(878, 630)),   # RS 后焦点在放入背包（不是装备——没有装备）
+        _pad_frame(button_focus=(1060, 631)),  # dpad_right 后到放入安全箱
+    ]
+    script = _PadScript(frames, rows)
+    sent, _ = pad_store_to_safe(
+        script.ctx(), centers[0], centers, 2,
+        screenshot=script.screenshot, press=script.press,
+    )
+    assert sent is True
+    assert script.pressed == ['r_thumb', 'dpad_right', 'a']
+
+
+def test_pad_store_to_safe_presses_a_directly_when_rs_lands_on_target(monkeypatch):
+    """RS 后焦点已经在放入安全箱上：不按任何方向键，直接按 A。"""
+    from zzz_od.application.bagel.vision import pad_transfer
+    monkeypatch.setattr(pad_transfer.time, 'sleep', lambda *_: None)
+    monkeypatch.setattr(pad_transfer, 'STEP_WAIT_SECONDS', 0)
+    from zzz_od.application.bagel.vision.pad_transfer import pad_store_to_safe
+    from onedragon.base.geometry.point import Point
+    xs = (1353, 1453, 1554, 1655, 1756)
+    ys = (256, 377)
+    centers = tuple(Point(x, y) for y in ys for x in xs)
+    rows = _ocr_rows(('装备', 867, 718), ('放入安全箱', 868, 779))
+    frames = [
+        _pad_frame(grid_focus_index=0),
+        _pad_frame(button_focus=(868, 779)),  # RS 直接落在放入安全箱
+    ]
+    script = _PadScript(frames, rows)
+    sent, _ = pad_store_to_safe(
+        script.ctx(), centers[0], centers, 2,
+        screenshot=script.screenshot, press=script.press,
+    )
+    assert sent is True
+    assert script.pressed == ['r_thumb', 'a']
+
+
+def test_pad_store_to_safe_recovers_grid_focus_with_dpad_up(monkeypatch):
+    """RS 切不回网格时（2026-11-29 probe 实测 RS 在按钮区不循环），补一步 dpad_up 再扫。"""
+    from zzz_od.application.bagel.vision import pad_transfer
+    monkeypatch.setattr(pad_transfer.time, 'sleep', lambda *_: None)
+    monkeypatch.setattr(pad_transfer, 'STEP_WAIT_SECONDS', 0)
+    from zzz_od.application.bagel.vision.pad_transfer import pad_store_to_safe
+    from onedragon.base.geometry.point import Point
+    xs = (1353, 1453, 1554, 1655, 1756)
+    ys = (256, 377)
+    centers = tuple(Point(x, y) for y in ys for x in xs)
+    rows = _ocr_rows(('装备', 867, 718), ('放入安全箱', 868, 779))
+    frames = [
+        _pad_frame(button_focus=(867, 718)),  # 焦点在按钮区，网格扫不出
+        _pad_frame(button_focus=(867, 718)),  # RS 切不回（probe 实测行为）
+        _pad_frame(grid_focus_index=0),       # dpad_up 后回到网格
+        _pad_frame(button_focus=(867, 718)),  # 正式 RS 落到装备
+        _pad_frame(button_focus=(868, 779)),
+    ]
+    script = _PadScript(frames, rows)
+    sent, _ = pad_store_to_safe(
+        script.ctx(), centers[0], centers, 2,
+        screenshot=script.screenshot, press=script.press,
+    )
+    assert sent is True
+    assert script.pressed == ['r_thumb', 'dpad_up', 'r_thumb', 'dpad_down', 'a']
+
+
+def test_store_swap_skipped_in_pad_mode(monkeypatch):
+    """2026-11-29 probe 实锤：手柄模式安全箱满时「放入安全箱」按 A 是空操作。
+    对换候选必须在挑选节点被诚实跳过——不发拖拽、不计连续失败（否则零携带
+    模式每件物品都是对换候选，连续失败上限必爆、整局判死）；前台键鼠不受影响。"""
+    from zzz_od.application.bagel.operation import store as store_mod
+    from zzz_od.application.bagel.operation.store import BagelStoreSafe
+    from zzz_od.application.bagel.vision.item_vision import (
+        ACTION_SWAP, BagelSlotMark, StoreChoice,
+    )
+    from zzz_od.application.bagel.vision.slots import SLOT_ITEM
+    from onedragon.base.geometry.point import Point
+
+    def make_op(background):
+        ctx = Mock()
+        ctx.controller.background_mode = background
+        ctx.controller.screenshot.return_value = (100.0, np.zeros((1080, 1920, 3), np.uint8))
+        op = BagelStoreSafe(ctx)
+        op._after_round_wait = Mock()
+        op._result_centers = tuple(
+            Point(x, y) for y in (256, 377) for x in (1353, 1453, 1554, 1655, 1756)
+        )
+        op.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
+        return op
+
+    mark = BagelSlotMark(index=1, center=Point(1453, 256), quality='A', item_type='贵重物品')
+    safe_mark = BagelSlotMark(index=0, center=Point(259, 898), quality='B', item_type='战术棱镜')
+    choice = StoreChoice(ACTION_SWAP, 1, 0, mark)
+    safe = SimpleNamespace(occupied=[0], empty=[], locked=[1, 2, 3, 4])
+
+    monkeypatch.setattr(store_mod, 'inspect_occupied', lambda *a, **k: [mark])
+    monkeypatch.setattr(store_mod, 'inspect_safe_slots', lambda *a, **k: safe)
+    monkeypatch.setattr(store_mod, 'choose_store_action', lambda *a, **k: choice)
+    monkeypatch.setattr(store_mod, 'identify_type', lambda *a, **k: '贵重物品')
+    monkeypatch.setattr(store_mod, 'identify_quality', lambda *a, **k: 'A')
+    monkeypatch.setattr(store_mod.time, 'sleep', lambda *_: None)
+
+    # 后台手柄：跳过不计失败、不拖拽、不回退 drag_to
+    op = make_op(background=True)
+    op._check_search_panel = Mock(return_value=None)
+    op._search_progress.states = [SLOT_ITEM] * 10
+    op._ready_results = lambda marks: marks
+    op._drag_item = Mock()
+    result = op.store_next()
+    assert result.result == R.WAIT
+    assert '对换不可用' in result.status
+    assert 1 in op._unstorable
+    assert op._consecutive_failures == 0
+    op._drag_item.assert_not_called()
+    op.ctx.controller.drag_to.assert_not_called()
+
+    # 前台键鼠：对换照常走（拖拽在键鼠模式有效），不被跳过
+    op2 = make_op(background=False)
+    op2._check_search_panel = Mock(return_value=None)
+    op2._search_progress.states = [SLOT_ITEM] * 10
+    op2._ready_results = lambda marks: marks
+    op2._recheck_source = Mock(return_value=None)
+    op2._check_collection_deadline = Mock(return_value=None)
+    op2._drag_item = Mock()
+    result2 = op2.store_next()
+    assert 1 not in op2._unstorable
+    op2._drag_item.assert_called_once()
+
 
 def test_pad_transfer_vision_on_probe_frames(real_ocr):
-    """真后端真夹具：probe 突破帧 OCR 出容器/背包两版布局，方向判定与实测一致。"""
+    """真后端真夹具：probe 突破帧 OCR 出容器/背包/不可装备三版布局，方向判定与实测一致。"""
     from onedragon.base.matcher.ocr.ocr_service import OcrService
     from zzz_od.application.bagel.vision.pad_transfer import (
-        button_focused, direction_between, grid_focus_index, read_button_layout,
+        button_focused, direction_between, focused_button, grid_focus_index, read_button_layout,
     )
     from onedragon.base.geometry.point import Point
     ctx = Mock()
     ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
 
-    # 容器面板（p15）：放入安全箱在装备下方 → dpad_down；像素级测量焦点在装备
+    def center_of(layout, text):
+        return next((center for label, center in layout.buttons if label == text), None)
+
+    # 容器面板（p15，可装备物品）：放入安全箱在装备下方 → dpad_down；像素级测量焦点在装备
     # （RS 后的落点，与 probe「RS 切到按钮区落装备」一致；宽带采样会把装备焦点
     # 纵向出血误判给放入安全箱，所以采样窗必须小于行距——见 pad_transfer 注释）
     screen = cv2.cvtColor(
@@ -954,10 +1098,13 @@ def test_pad_transfer_vision_on_probe_frames(real_ocr):
         cv2.COLOR_BGR2RGB,
     )
     layout = read_button_layout(ctx, screen)
-    assert layout.equip is not None and layout.to_safe is not None
-    assert direction_between(layout.equip, layout.to_safe) == 'dpad_down'
-    assert button_focused(screen, layout.equip)
+    equip = center_of(layout, '装备')
+    assert equip is not None and layout.to_safe is not None
+    assert direction_between(equip, layout.to_safe) == 'dpad_down'
+    assert button_focused(screen, equip)
     assert not button_focused(screen, layout.to_safe)
+    assert focused_button(screen, layout.buttons) is not None
+    assert focused_button(screen, layout.buttons)[0] == '装备'
 
     # 背包面板（p16）：放入安全箱在装备右方 → dpad_right；焦点同样在装备
     screen2 = cv2.cvtColor(
@@ -965,9 +1112,10 @@ def test_pad_transfer_vision_on_probe_frames(real_ocr):
         cv2.COLOR_BGR2RGB,
     )
     layout2 = read_button_layout(ctx, screen2)
-    assert layout2.equip is not None and layout2.to_safe is not None
-    assert direction_between(layout2.equip, layout2.to_safe) == 'dpad_right'
-    assert button_focused(screen2, layout2.equip)
+    equip2 = center_of(layout2, '装备')
+    assert equip2 is not None and layout2.to_safe is not None
+    assert direction_between(equip2, layout2.to_safe) == 'dpad_right'
+    assert button_focused(screen2, equip2)
     assert not button_focused(screen2, layout2.to_safe)
 
     # 确认帧（p19，按 A 前一刻）：焦点在放入安全箱、不在装备——正例核验
@@ -977,7 +1125,8 @@ def test_pad_transfer_vision_on_probe_frames(real_ocr):
     )
     layout4 = read_button_layout(ctx, screen4)
     assert layout4.to_safe is not None and button_focused(screen4, layout4.to_safe)
-    assert layout4.equip is not None and not button_focused(screen4, layout4.equip)
+    equip4 = center_of(layout4, '装备')
+    assert equip4 is not None and not button_focused(screen4, equip4)
 
     # 转存成功帧（p17）：网格焦点在第 1 格
     screen3 = cv2.cvtColor(
@@ -986,6 +1135,30 @@ def test_pad_transfer_vision_on_probe_frames(real_ocr):
     )
     centers = tuple(Point(x, y) for y in (256, 377) for x in (1353, 1453, 1554, 1655, 1756))
     assert grid_focus_index(screen3, centers, 2) == 0
+
+
+def test_pad_transfer_vision_nonequippable_layout_on_incident_frame(real_ocr):
+    """2026-11-29 事故帧（电子保险箱，不可装备的储存单元）：没有「装备」按钮，
+    「放入背包/放入安全箱」同排并排，焦点环在放入背包——自适应锚点必须读出
+    放入背包并判定方向 dpad_right；旧版写死装备锚点在此帧 OCR 读不全直接中止。"""
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+    from zzz_od.application.bagel.vision.pad_transfer import (
+        direction_between, focused_button, read_button_layout,
+    )
+    ctx = Mock()
+    ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+
+    screen = cv2.cvtColor(
+        cv2.imread(str(FIXTURES / 'p22-esafe-nonequippable-btnfocus.png')),
+        cv2.COLOR_BGR2RGB,
+    )
+    layout = read_button_layout(ctx, screen)
+    assert layout.to_safe is not None
+    labels = [text for text, _center in layout.buttons]
+    assert '放入背包' in labels and '装备' not in labels
+    anchor = focused_button(screen, layout.buttons)
+    assert anchor is not None and anchor[0] == '放入背包'
+    assert direction_between(anchor[1], layout.to_safe) == 'dpad_right'
 
 
 def test_zero_carry_dialog_passes_confirm_gates_through_the_real_ocr(real_ocr):

@@ -4,12 +4,15 @@
 2026-11-27 手动 probe 实锤（`D:/Temp/bagel_live/nov27/probe.md` 突破节）：
 
 - 「放入安全箱」在容器/背包两个面板的详情区都**永远没有键帽**，
-  唯一触发路径 = RS（右摇杆按下，把焦点从格子区切到按钮区，落「装备」）
+  唯一触发路径 = RS（右摇杆按下，把焦点从格子区切到按钮区）
   → 十字键移到「放入安全箱」→ A 确认。鼠标坐标点击对手柄 UI 不生效。
-- **按钮布局因面板而异**：容器面板第 1 排「装备/放入背包」、第 2 排「放入安全箱/丢弃」
-  （放入安全箱在装备**下方**）；背包面板第 1 排「装备/放入安全箱」、第 2 排「丢弃」
-  （放入安全箱在装备**右边**，装备正下方是**丢弃**）。
-  probe 里盲按 down 把物品误丢过——所以每一步方向都由当场 OCR 的相对位置决定，
+- **按钮布局因物品类型而异**：可装备物品是 2×2（第 1 排「装备/放入背包」、
+  第 2 排「放入安全箱/丢弃」）；**不可装备物品（材料/贵重物品——大头）没有
+  「装备」**，第 1 排是「放入背包/放入安全箱」并排、第 2 排「丢弃」
+  （2026-11-29 probe 事故帧 `BagelStoreSafe_1795791144641.png` 实测）。
+  RS 后焦点落在按钮区左上角那枚——可装备时是「装备」，不可装备时是「放入背包」。
+  所以锚点不写死：当场扫全部 OCR 按钮，谁带焦点黄框谁就是锚点。
+- probe 里盲按 down 把物品误丢过——所以每一步方向都由当场 OCR 的相对位置决定，
   按完必须用焦点黄框复核，核不上就中止，绝不按 A。
 
 坐标全部是 1920×1080 参考系（框架截图已归一化）。
@@ -34,8 +37,8 @@ if TYPE_CHECKING:
 # 页脚的 A 选择/B 返回/RS 功能选择在外面（y > 880），不会混进来。
 BUTTON_SCAN_REGION: tuple[int, int, int, int] = (700, 600, 1200, 850)
 
-#: 详情区按钮文字。
-BUTTON_EQUIP: str = '装备'
+#: 详情区按钮文字：「放入安全箱」是唯一必须 OCR 到的（导航终点），其余按钮
+#: （装备/放入背包/丢弃，随物品类型有无）只作锚点候选，不逐个写常量。
 BUTTON_TO_SAFE: str = '放入安全箱'
 
 #: 焦点黄框遮罩：与导航层 `focus_mask` 同阈值（R>120,G>150,B<100）。
@@ -78,12 +81,15 @@ _NAV_STEP_LIMIT: int = 12
 
 @dataclass
 class ButtonLayout:
-    """当场 OCR 出的按钮布局；只保留自动化关心的两枚。"""
+    """当场 OCR 出的按钮布局。
 
-    equip: Point | None
+    ``to_safe`` 是唯一必须读到的按钮；其余全部收进 ``buttons`` 做锚点候选——
+    布局随物品是否可装备变化（见模块 docstring），焦点落哪枚当场扫出来才算数。
+    """
+
     to_safe: Point | None
-    equip_rect: Rect | None
     to_safe_rect: Rect | None
+    buttons: list[tuple[str, Point]]
 
 
 def _ring_density(mask: MatLike, cx: int, cy: int, hx: int, hy: int, band: int) -> float:
@@ -144,24 +150,47 @@ def button_focused(screen: MatLike, center: Point) -> bool:
     return density >= _BUTTON_FOCUS_MIN
 
 
+def focused_button(screen: MatLike, candidates: list[tuple[str, Point]]) -> tuple[str, Point] | None:
+    """候选按钮里哪枚带着焦点黄框；都没有或分不出时返回 None。
+
+    取密度最高且过阈值的那枚：邻位出血远小于聚焦密度（p15/p16 实测 0.11 vs ≤0.016），
+    取最大值比「唯一过阈值」更稳——不可装备布局里「放入背包/放入安全箱」同排相邻，
+    聚焦环边缘可能轻微溢进邻位采样窗。
+    """
+    mask = strict_focus_mask(screen)
+    best: tuple[str, Point] | None = None
+    best_density = _BUTTON_FOCUS_MIN
+    for text, center in candidates:
+        density = _ring_density(
+            mask, center.x, center.y, _BUTTON_RING_HX, _BUTTON_RING_HY, _BUTTON_RING_BAND,
+        )
+        if density >= best_density:
+            best = (text, center)
+            best_density = density
+    return best
+
+
 def read_button_layout(ctx: ZContext, screen: MatLike) -> ButtonLayout:
-    """OCR 详情面板按钮区，返回「装备」与「放入安全箱」的文字中心。
+    """OCR 详情面板按钮区，返回「放入安全箱」位置与全部按钮锚点候选。
 
     按钮在面板里的纵向位置随物品详情高度浮动（实测 718/779 与 650/689 都出现过），
-    所以每次当场 OCR，不写死坐标。读不到就返回 None 字段，调用方不得继续。
+    所以每次当场 OCR，不写死坐标。读不到「放入安全箱」就返回 None 字段，调用方不得继续。
     """
     x1, y1, x2, y2 = BUTTON_SCAN_REGION
     rows = ctx.ocr_service.get_ocr_result_list(
         image=screen, rect=Rect(x1, y1, x2, y2),
     )
-    equip = equip_rect = to_safe = to_safe_rect = None
+    to_safe = to_safe_rect = None
+    buttons: list[tuple[str, Point]] = []
+    seen: set[str] = set()
     for row in rows or []:
         text = str(row.data).replace(' ', '')
-        if text == BUTTON_EQUIP and equip is None:
-            equip, equip_rect = row.center, row.rect
-        elif text == BUTTON_TO_SAFE and to_safe is None:
+        if text == BUTTON_TO_SAFE and to_safe is None:
             to_safe, to_safe_rect = row.center, row.rect
-    return ButtonLayout(equip=equip, to_safe=to_safe, equip_rect=equip_rect, to_safe_rect=to_safe_rect)
+        if text and text not in seen:
+            seen.add(text)
+            buttons.append((text, row.center))
+    return ButtonLayout(to_safe=to_safe, to_safe_rect=to_safe_rect, buttons=buttons)
 
 
 def direction_between(anchor: Point, target: Point) -> str | None:
@@ -175,6 +204,11 @@ def direction_between(anchor: Point, target: Point) -> str | None:
     if abs(dy) >= abs(dx) * _DIRECTION_RATIO_MIN and abs(dy) >= _DIRECTION_AXIS_MIN:
         return 'dpad_down' if dy > 0 else 'dpad_up'
     return None
+
+
+#: 按钮区内导航的最大步数：布局最大 2×2，任意锚点到「放入安全箱」至多 2 步，
+#: 留一倍余量防 OCR/焦点读数抖动；走不到说明焦点模型失灵，中止。
+_BUTTON_NAV_STEP_LIMIT: int = 4
 
 
 def pad_store_to_safe(
@@ -191,8 +225,10 @@ def pad_store_to_safe(
     流程（每步都先核后按）：
     1. 焦点定位：调用方给不出可信焦点格子时当场扫描；扫不出唯一焦点格就不动。
     2. 网格内十字键导航到目标格，每按一步都复核焦点确实走了一格。
-    3. 按 RS 把焦点切到按钮区，复核焦点落在「装备」（OCR 当场定位）。
-    4. 由「装备」与「放入安全箱」的相对位置算出方向按一步十字键，复核焦点落在放入安全箱。
+    3. 按 RS 把焦点切到按钮区，当场扫出焦点落在哪枚按钮（锚点不写死——
+       布局随物品是否可装备变化，见模块 docstring）。
+    4. 由锚点与「放入安全箱」的当场相对位置逐步导航（每步重新扫锚点、重算方向），
+       焦点落在放入安全箱上为止。
     5. 按 A 确认。
 
     任何一步核不上都立即中止返回 False——宁可这次搬运失败重试，
@@ -224,12 +260,12 @@ def pad_store_to_safe(
         return index % cols, index // cols
 
     # 焦点状态不跨次信任：上一轮的终止位置、搬运后的焦点落点都没有实机证据，
-    # 每次都当场扫描；扫不出再按一次 RS 尝试把焦点从按钮区切回网格。
+    # 每次都当场扫描；扫不出先按一次 RS、再补一步 dpad_up 尝试把焦点切回网格——
+    # 2026-11-29 probe 实测 RS 在按钮区按多少次都切不回网格（焦点永久卡住），
+    # 十字键不触发任何动作，按错无害，赌的是按钮区上沿能走回网格。
     screen = screenshot()
     focus = grid_focus_index(screen, slot_centers, rows)
     if focus is None:
-        # 上次中止可能把焦点留在了按钮区。按一次 RS 尝试切回网格再扫：
-        # 焦点反正不在网格里，按 RS 不会更糟；切不回来就放弃这次搬运。
         log.info('贝果手柄入箱：扫不出网格焦点，按 RS 尝试切回')
         if not press('r_thumb'):
             return False, None
@@ -237,9 +273,15 @@ def pad_store_to_safe(
         screen = screenshot()
         focus = grid_focus_index(screen, slot_centers, rows)
     if focus is None:
+        log.info('贝果手柄入箱：RS 未切回，补一步 dpad_up 再扫')
+        if not press('dpad_up'):
+            return False, None
+        time.sleep(STEP_WAIT_SECONDS)
+        screen = screenshot()
+        focus = grid_focus_index(screen, slot_centers, rows)
+    if focus is None:
         log.info('贝果手柄入箱：扫不出唯一的网格焦点，本次不操作')
         return False, None
-
 
     # 1. 网格内导航到目标格。
     steps = 0
@@ -279,37 +321,53 @@ def pad_store_to_safe(
         log.info('贝果手柄入箱：网格内 %s 步没到目标格，中止', steps)
         return False, focus
 
-    # 2. RS 切到按钮区，必须落在「装备」。
+    # 2. RS 切到按钮区，当场扫出焦点落在哪枚按钮作为锚点。
     if not press('r_thumb'):
         return False, focus
     time.sleep(STEP_WAIT_SECONDS)
     screen = screenshot()
     layout = read_button_layout(ctx, screen)
-    if layout.equip is None or layout.to_safe is None:
-        log.info('贝果手柄入箱：按钮区 OCR 读不全（装备=%s 放入安全箱=%s），中止', layout.equip, layout.to_safe)
+    if layout.to_safe is None:
+        log.info('贝果手柄入箱：按钮区 OCR 读不到「放入安全箱」，中止')
         return False, focus
-    if not button_focused(screen, layout.equip):
-        log.info('贝果手柄入箱：RS 后焦点不在「装备」，中止（防盲按）')
+    anchor = focused_button(screen, layout.buttons)
+    if anchor is None:
+        log.info('贝果手柄入箱：RS 后按钮区扫不出焦点，中止（防盲按）')
         return False, focus
 
-    # 3. 按当场布局算方向，十字键一步到「放入安全箱」。
-    button = direction_between(layout.equip, layout.to_safe)
-    if button is None:
-        log.info(
-            '贝果手柄入箱：装备 %s 与放入安全箱 %s 的相对位置读不出方向，中止',
-            layout.equip, layout.to_safe,
-        )
-        return False, focus
-    if not press(button):
-        return False, focus
-    time.sleep(STEP_WAIT_SECONDS)
-    screen = screenshot()
-    layout = read_button_layout(ctx, screen)
-    if layout.to_safe is None:
-        log.info('贝果手柄入箱：导航后读不到「放入安全箱」，中止')
-        return False, focus
-    if not button_focused(screen, layout.to_safe):
-        log.info('贝果手柄入箱：按 %s 后焦点不在「放入安全箱」，中止（绝不按 A）', button)
+    # 3. 按钮区内逐步导航到「放入安全箱」：每步重新扫锚点、按当场相对位置重算方向。
+    #    锚点连续两步不动说明焦点模型失灵（或按钮不可达），中止。
+    nav_steps = 0
+    while nav_steps < _BUTTON_NAV_STEP_LIMIT:
+        anchor_text, anchor_center = anchor
+        if anchor_text == BUTTON_TO_SAFE:
+            break
+        button = direction_between(anchor_center, layout.to_safe)
+        if button is None:
+            log.info(
+                '贝果手柄入箱：%s %s 与放入安全箱 %s 的相对位置读不出方向，中止',
+                anchor_text, anchor_center, layout.to_safe,
+            )
+            return False, focus
+        if not press(button):
+            return False, focus
+        nav_steps += 1
+        time.sleep(STEP_WAIT_SECONDS)
+        screen = screenshot()
+        layout = read_button_layout(ctx, screen)
+        if layout.to_safe is None:
+            log.info('贝果手柄入箱：导航后读不到「放入安全箱」，中止')
+            return False, focus
+        new_anchor = focused_button(screen, layout.buttons)
+        if new_anchor is None:
+            log.info('贝果手柄入箱：按 %s 后按钮区扫不出焦点，中止（绝不按 A）', button)
+            return False, focus
+        if new_anchor[1].tuple() == anchor_center.tuple():
+            log.info('贝果手柄入箱：按 %s 焦点没动（停在 %s），中止', button, anchor_text)
+            return False, focus
+        anchor = new_anchor
+    if anchor[0] != BUTTON_TO_SAFE:
+        log.info('贝果手柄入箱：按钮区 %s 步没到「放入安全箱」，中止', nav_steps)
         return False, focus
 
     # 4. 焦点确认在放入安全箱，按 A。
@@ -317,3 +375,4 @@ def pad_store_to_safe(
         return False, focus
     log.info('贝果手柄入箱：焦点已核实在「放入安全箱」，按 A 发出转存')
     return True, focus
+
