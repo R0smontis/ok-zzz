@@ -274,6 +274,58 @@ def test_presets_open_by_held_x_only_outside_agent_focus():
     op.ctx.controller.btn_press.assert_not_called()
 
 
+def test_preset_panel_page_and_card_headers_from_the_fixture_rows():
+    """p12 回放：面板页数解析 (2/5)；卡头读出 0/6600、价值 29500、未命名方案 三条。
+
+    录制行里卡 1 的序号 `1` 本来就没被整帧 OCR 读出（真后端在裁带里也不稳定读单数字），
+    名称字段允许为空——预设按名选择以用户改名后的中文名为前提，序号行不参与。
+    """
+    from src.navigation.bagel import preset_cards, preset_page, preset_panel_visible
+    op = _operation('常规')
+    _show(op, 'p12-preset-panel')
+    assert preset_panel_visible(op, op.last_screenshot)
+    assert preset_page(op, op.last_screenshot) == (2, 5)
+    assert preset_cards(op, op.last_screenshot) == [('0', '6600'), ('', '29500'), ('未命名方案', '')]
+
+
+def test_preset_cards_through_the_real_ocr(real_ocr):
+    """真后端真裁带：键帽行被滤掉，价值与默认名仍在；单数字序号允许读不出。"""
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+    from src.navigation.bagel import preset_cards
+    ctx = _operation('常规').ctx
+    ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    op = _exit(ctx)
+    screen = cv2.cvtColor(cv2.imread(str(FIXTURES / 'p12-preset-panel.png')), cv2.COLOR_BGR2RGB)
+    cards = preset_cards(op, screen)
+    by_value = {value: name for name, value in cards}
+    assert by_value['6600'] != '详情'  # 噪声行不能进名称
+    assert '29500' in by_value
+    assert any(name == '未命名方案' for name, _value in cards)
+
+
+def test_match_preset_card_threshold_uniqueness_and_normalization():
+    """LCS ≥ 0.8 才收，双命中与零命中都拒；OCR 空格误读归一后仍能命中。"""
+    from src.navigation.bagel import match_preset_card, preset_name_ratio
+    cards = [('未命名方案', '6600'), ('跑刀一队', '29500')]
+    # 阈值边界：lcs 4/max 5 = 0.8 收；lcs 3/5 = 0.6 拒
+    assert preset_name_ratio('未命名方案', '未命名方') == 0.8
+    assert match_preset_card(cards, '未命名方') == 0
+    assert preset_name_ratio('未命名方案', '未命名') == 0.6
+    assert match_preset_card(cards, '未命名') is None
+    # 精确命中唯一一张
+    assert match_preset_card(cards, '跑刀一队') == 1
+    # 零命中拒绝
+    assert match_preset_card(cards, '不存在的队') is None
+    # 双命中拒绝：目标同时与两张卡都过阈值（两张卡只差中间一个数字）
+    twins = [('雅努斯跑刀一号', ''), ('雅努斯跑刀二号', '')]
+    assert preset_name_ratio('雅努斯跑刀一号', '雅努斯跑刀号') == pytest.approx(6 / 7)
+    assert match_preset_card(twins, '雅努斯跑刀号') is None
+    # OCR 带空格归一：去掉空格后命中
+    assert match_preset_card([('跑刀 一队', '')], '跑刀一队') == 0
+    # 空名卡不参与匹配
+    assert match_preset_card([('', '6600')], '跑刀一队') is None
+
+
 def test_pad_unloads_only_the_focused_occupied_slot_with_x():
     from zzz_od.application.bagel.operation.clear_loadout import BagelClearLoadout
     ctx = _operation('常规').ctx

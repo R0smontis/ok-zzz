@@ -114,6 +114,93 @@ def preset_panel_visible(op, screen):
                for word in _words(op, screen, _menu(op, _PRESET_TITLE)))
 
 
+# 预设卡卡头几何，按 p12-preset-panel 实机帧（16:10 客户区采样）逆换算到 16:9 参考系，
+# 经 _menu 映射回当前客户区；只有 16:10 读数有实机帧核对（与 _PRESET_TITLE 同一 caveat）。
+# 卡 0 左缘 x=60，卡距 770；页脚按钮间距核对：覆盖预设 180→948→1732，与卡距一致。
+# 头带含序号/名称行与价值行；右卡常被屏幕右缘裁掉，仍按可见部分读。
+_PRESET_CARD_X0: int = 60
+_PRESET_CARD_PITCH: int = 770
+_PRESET_CARD_WIDTH: int = 750
+_PRESET_CARD_HEADER_Y: tuple[int, int] = (160, 261)
+_PRESET_CARD_MAX: int = 3
+# 卡头里不是名称也不是价值的固定行：键帽、详情标签、乘号。
+_PRESET_HEADER_NOISE: frozenset[str] = frozenset({'LS', 'X', '×', '详情', 'x'})
+
+
+def preset_page(op, screen) -> tuple[int, int] | None:
+    """预设面板的当前页与总页数；面板不在或页数读不出时返回 None。"""
+    for word in _words(op, screen, _menu(op, _PRESET_TITLE)):
+        match = re.fullmatch(r'预设组合[(（]([0-9]+)/([0-9]+)[)）]', word)
+        if match is not None:
+            return int(match[1]), int(match[2])
+    return None
+
+
+def preset_cards(op, screen) -> list[tuple[str, str]]:
+    """当前页每张可见预设卡的（显示名, 价值）；读不到的字段为空串。
+
+    未改名的卡显示序号（`0`、`1`）或默认名 `未命名方案`，读到的就是这个显示文本；
+    价值是卡头右侧的金币数，只作核对旁证，不作选择依据。
+    """
+    cards = []
+    y1, y2 = _PRESET_CARD_HEADER_Y
+    for index in range(_PRESET_CARD_MAX):
+        x1 = _PRESET_CARD_X0 + index * _PRESET_CARD_PITCH
+        if x1 >= 1920 - 100:
+            break
+        band = _menu(op, Rect(x1, y1, min(x1 + _PRESET_CARD_WIDTH, 1920), y2))
+        rows = [row for row in ocr_rows(op, screen, band) if row.data]
+        texts = [(norm_text(row.data), row) for row in rows]
+        values = [(text, row) for text, row in texts if re.fullmatch(r'[0-9]{3,}', text)]
+        value = max(values, key=lambda item: item[1].center.x)[0] if values else ''
+        names = [
+            (text, row) for text, row in texts
+            if text and text not in _PRESET_HEADER_NOISE and not re.fullmatch(r'[0-9]{3,}', text)
+        ]
+        name = min(names, key=lambda item: item[1].center.x)[0] if names else ''
+        if name or value:
+            cards.append((name, value))
+    return cards
+
+
+def _lcs_length(a: str, b: str) -> int:
+    """两个字符串的最长公共子序列长度。"""
+    if len(a) < len(b):
+        a, b = b, a
+    previous = [0] * (len(b) + 1)
+    for ca in a:
+        current = [0]
+        for j, cb in enumerate(b, 1):
+            current.append(previous[j - 1] + 1 if ca == cb else max(previous[j], current[-1]))
+        previous = current
+    return previous[-1]
+
+
+def preset_name_ratio(name: str, target: str) -> float:
+    """归一化后的 LCS 相似度：lcs 长度占两者较长者的比例。"""
+    a = norm_text(name)
+    b = norm_text(target)
+    if not a or not b:
+        return 0.0
+    return _lcs_length(a, b) / max(len(a), len(b))
+
+
+PRESET_NAME_MATCH_MIN: float = 0.8
+"""预设名命中阈值：LCS 相似度达到它才算同一张卡。"""
+
+
+def match_preset_card(cards: list[tuple[str, str]], target: str) -> int | None:
+    """按显示名找唯一命中的卡序号（列表下标）；零命中或双命中都返回 None。
+
+    反幻觉护栏：匹配不唯一或缺失时调用方不得按 A，宁可停止也不猜位置。
+    """
+    hits = [
+        index for index, (name, _value) in enumerate(cards)
+        if name and preset_name_ratio(name, target) >= PRESET_NAME_MATCH_MIN
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
 def open_presets(op, screen):
     """Held X opens the presets; a short X on a focused agent removes that agent, so leave the agent column first."""
     if preset_panel_visible(op, screen):
