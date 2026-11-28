@@ -83,4 +83,6 @@ OPTION_DESCRIPTIONS = {
     'keycard_reserve': '仓库里该房间的卡不多于此数时结束任务；0 表示用到没卡为止',
     'auto_buy_keycard': '开房卡模式下仓库没有可用门禁卡时到商店购买',
     'buy_keycard_count': '自动购买房卡时每次购买的张数，上限 30',
+    'record_keys_text': '录制打点、撤销、保存用的按键；填 1、q、f8、backspace、numpad_0 这类按键名，各键不能重复',
+    'record_overlay_show': '录制时显示状态悬浮窗；拖动或拉伸边缘调整位置大小并自动记忆，游戏切出时自动隐藏',
 }

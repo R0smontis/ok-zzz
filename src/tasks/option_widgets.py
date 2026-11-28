@@ -103,6 +103,106 @@ class AppPriorityWidget(ConfigLabelAndWidget):
             box.setCurrentIndex(self.options.index(value) if value in self.options else -1)
             box.blockSignals(False)
 
+class BagelRecordKeysWidget(ConfigLabelAndWidget):
+    """录制按键绑定编辑：逐键一个文本框，填 pynput 按键名（1、q、f8、backspace、numpad_0…）。
+
+    失焦或回车时校验并立即写回应用配置；重复或无效键名弹红色提示且不保存。
+    """
+
+    def __init__(self, description, config, key, schema, task):
+        super().__init__(description, config, key)
+        self.task = task
+        from PySide6.QtWidgets import QGridLayout, QLabel, QWidget
+        from qfluentwidgets import LineEdit
+        from zzz_od.application.bagel.route.route_model import POINT_KIND_LIST
+
+        holder = QWidget(self)
+        grid = QGridLayout(holder)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(4)
+        self.edits = {}
+        fields = [(kind, label) for kind, label in POINT_KIND_LIST]
+        fields.append(('undo', '撤销'))
+        fields.append(('save', '保存'))
+        for index, (field, label) in enumerate(fields):
+            row, column = divmod(index, 2)
+            grid.addWidget(QLabel(label, holder), row, column * 2)
+            edit = LineEdit(holder)
+            edit.setFixedWidth(90)
+            edit.editingFinished.connect(lambda field=field: self._commit(field))
+            grid.addWidget(edit, row, column * 2 + 1)
+            self.edits[field] = edit
+        self.add_widget(holder, stretch=0)
+        self.update_value()
+
+    def _app_config(self):
+        """录制绑定直接写应用配置（账号隔离）；任务配置只存 JSON 镜像供界面复原。"""
+        ctx = getattr(self.task, 'ctx', None)
+        if ctx is None or getattr(ctx, 'run_context', None) is None:
+            return None
+        try:
+            return ctx.run_context.get_config('bagel', instance_idx=ctx.current_instance_idx)
+        except Exception:
+            return None
+
+    def _bindings_from_edits(self):
+        from zzz_od.application.bagel.route.recorder_bindings import RecorderBindings
+        keys = {kind: self.edits[kind].text().strip().lower() for kind, _label in self._kind_fields()}
+        return RecorderBindings(
+            kind_keys=keys,
+            undo_key=self.edits['undo'].text().strip().lower(),
+            save_key=self.edits['save'].text().strip().lower(),
+        )
+
+    @staticmethod
+    def _kind_fields():
+        from zzz_od.application.bagel.route.route_model import POINT_KIND_LIST
+        return POINT_KIND_LIST
+
+    def _commit(self, field):
+        edit = self.edits[field]
+        bindings = self._bindings_from_edits()
+        problem = bindings.validate()
+        if problem is not None:
+            self._show_error(edit, problem)
+            self.update_value()
+            return
+        app_config = self._app_config()
+        if app_config is None:
+            return
+        try:
+            app_config.record_keys = bindings.to_config()
+        except ValueError as error:
+            self._show_error(edit, str(error))
+            self.update_value()
+            return
+        self.update_config(json.dumps(bindings.to_config(), ensure_ascii=False, sort_keys=True))
+
+    @staticmethod
+    def _show_error(edit, problem):
+        from qfluentwidgets import InfoBar, InfoBarPosition
+        edit.setFocus()
+        InfoBar.error(title='按键无效', content=problem, parent=edit.window(),
+                      position=InfoBarPosition.TOP, duration=3000)
+
+    def update_value(self):
+        app_config = self._app_config()
+        if app_config is not None:
+            from zzz_od.application.bagel.route.recorder_bindings import RecorderBindings
+            bindings = RecorderBindings.from_config(app_config.record_keys)
+        else:
+            from zzz_od.application.bagel.route.recorder_bindings import RecorderBindings
+            try:
+                raw = json.loads(self.config.get(self.key) or '{}')
+            except (ValueError, TypeError):
+                raw = {}
+            bindings = RecorderBindings.from_config(raw)
+        for kind, _label in self._kind_fields():
+            self.edits[kind].setText(bindings.kind_keys[kind])
+        self.edits['undo'].setText(bindings.undo_key)
+        self.edits['save'].setText(bindings.save_key)
+
 
 def _install_start_card_status():
     """首页状态栏只显示运行、断开等真实状态；空闲时的「点击选择任务开始」提示不显示。"""
@@ -150,6 +250,8 @@ def install_option_widgets():
         elif isinstance(schema, dict) and schema.get('type') == 'charge_plans':
             from src.tasks.plan_widgets import ChargePlanWidget
             widget = ChargePlanWidget(description, config, key, schema)
+        elif isinstance(schema, dict) and schema.get('type') == 'bagel_record_keys':
+            widget = BagelRecordKeysWidget(description, config, key, schema, task)
         elif isinstance(schema, dict) and schema.get('type') == 'ordered_choices':
             widget = AppPriorityWidget(description, config, key, schema)
         elif isinstance(schema, dict) and schema.get('localized_choices'):

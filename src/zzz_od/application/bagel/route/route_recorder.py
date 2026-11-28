@@ -3,14 +3,14 @@
 # 来源: https://github.com/Cora093/zzz-bagel-plugin (commit e49672b)
 # 路径: bagel/route/route_recorder.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
-"""贝果路线打点录制：按数字键打不同类型的点，按退格删掉上一个点。
+"""贝果路线打点录制：按绑定键打不同类型的点，按撤销键删掉上一个点。
 
 打点只记坐标与所在分层，不记动作。走到点上该做什么，等回放到那个点再识别交互物决定，
 所以旧机制里「先 interact 再 unlock 再 store」这套写死的顺序不再存在。
 
-按键沿用插件那套：
-- 1 途径点、2 电子保险箱、3 机械保险箱、4 普通箱子、5 门、6 电梯，按下即在当前位置打一个点。
-- 7 房卡门、8 撤离点；退格删上一个点，F8 保存并结束。
+按键默认沿用插件那套：1 途径点、2 电子保险箱、3 机械保险箱、4 普通箱子、5 门、6 电梯、
+7 房卡门、8 撤离点；退格删上一个点，F8 保存并结束。绑定可以在贝果配置里按账号
+自定义，规则见 ``recorder_bindings``。
 
 录制前必须选定出生点：首个点只接受该出生点识别半径内的途径点。
 停止后保存为绑定该出生点的自定义路线，路线数据定义与写盘见
@@ -31,11 +31,11 @@ from pynput import keyboard
 
 from ..vision.map_locator import MultiMapLocator, crop_minimap, load_map_locators
 from ..vision.minimap_angle import analyze
+from .recorder_bindings import RecorderBindings
 from .route_model import (
     BEACON,
     EXTRACT,
     KIND_LABELS,
-    POINT_KINDS,
     BagelKeycardTag,
     BagelRoute,
     BagelRoutePoint,
@@ -70,10 +70,8 @@ SHAKE_TOLERANCE = 1
 GAME_FOREGROUND_TIMEOUT: float = 5.0
 """定位与试跑切到游戏前台的最长等待秒数。"""
 
-UNDO_KEY = 'backspace'
-"""删除上一个点的按键。"""
-SAVE_KEY = 'f8'
 SAVE_PENDING_SECONDS = 1.0
+"""按下保存键后等最后一个点定位完成的时长（秒）。"""
 
 
 def is_foreground(hwnd: int) -> bool:
@@ -112,7 +110,7 @@ def wait_foreground(hwnd: int, timeout: float, stop: Event | None = None) -> boo
 class BagelPointRecorder:
     """打点录制器；调用方在后台线程里跑 ``run``，用回调拿状态与点。
 
-    逐帧定位持续运行，只有按下数字键才打点，退格删掉上一个点。
+    逐帧定位持续运行，只有按下绑定的打点键才打点，撤销键删掉上一个点。
     """
 
     def __init__(
@@ -129,6 +127,7 @@ class BagelPointRecorder:
         on_angles: Callable[[float | None, float | None], None] | None = None,
         on_stats: Callable[[dict[str, Any]], None] | None = None,
         keycard: BagelKeycardTag | None = None,
+        bindings: RecorderBindings | None = None,
         map_layers: list[MapLocator] | None = None,
     ) -> None:
         """
@@ -146,6 +145,7 @@ class BagelPointRecorder:
             on_angles: 每帧回调（镜头朝向, 角色朝向），识别不出时为 None。
             on_stats: 每帧回调定位统计，字段见 ``_build_stats``。
             keycard: 开房卡段标记；None 表示录制跑刀路线。
+            bindings: 打点/撤销/保存的按键绑定；None 用默认键位（1-8、退格、F8）。
         """
         self.ctx: ZContext = ctx
         self.name: str = name
@@ -153,6 +153,8 @@ class BagelPointRecorder:
         self.activate: bool = activate
         self.map_layers = map_layers
         self.keycard: BagelKeycardTag | None = keycard
+        self.bindings: RecorderBindings = bindings if bindings is not None else RecorderBindings.defaults()
+        self._key_to_kind: dict[str, tuple[str, str]] = self.bindings.key_to_kind()
         self.on_point: Callable[[BagelRoutePoint], None] = on_point or (lambda _p: None)
         self.on_undo: Callable[[], None] = on_undo or (lambda: None)
         self.on_status: Callable[[str], None] = on_status or (lambda _t: None)
@@ -187,7 +189,7 @@ class BagelPointRecorder:
         self.stop_requested.set()
 
     def run(self) -> None:
-        """持续定位，按数字键打点、按退格删掉上一个点。"""
+        """持续定位，按绑定的打点键打点、按撤销键删掉上一个点。"""
         controller = self.ctx.controller
         if controller is None or not controller.init_game_win():
             self.failure = '游戏窗口未就绪，请先启动游戏'
@@ -222,7 +224,9 @@ class BagelPointRecorder:
                 self.failure = '录制未开始'
                 return
             self._start_key_listener(hwnd)
-            self.on_status(f'录制中：在{self.spawn.name}按 1 打点，按 F8 保存')
+            beacon_key = self.bindings.display(self.bindings.key_of(BEACON))
+            save_key = self.bindings.display(self.bindings.save_key)
+            self.on_status(f'录制中：在{self.spawn.name}按 {beacon_key} 打点，按 {save_key} 保存')
             self.stop_reason = self._sample_loop(hwnd, area.pc_rect)
         except Exception as error:
             log.error('贝果路线打点异常', exc_info=True)
@@ -259,7 +263,8 @@ class BagelPointRecorder:
     def _first_point_problem(self, point: BagelRoutePoint) -> str | None:
         """首个点的限制：必须是出生点识别半径内、同一分层的途径点。"""
         if point.kind != BEACON:
-            return f'首个点必须是途径点（按 1），当前是{KIND_LABELS.get(point.kind, point.kind)}'
+            beacon_key = self.bindings.display(self.bindings.key_of(BEACON))
+            return f'首个点必须是途径点（按 {beacon_key}），当前是{KIND_LABELS.get(point.kind, point.kind)}'
         if point.layer != self.spawn.layer:
             return f'首个点不在{self.spawn.name}所在分层'
         distance = self.spawn.distance_to(point.x, point.y)
@@ -456,7 +461,7 @@ class BagelPointRecorder:
         """
         while self._pending:
             key = self._pending.pop(0)
-            if key == UNDO_KEY:
+            if key == self.bindings.undo_key:
                 removed = self.route.pop_point()
                 if removed is not None:
                     self.on_undo()
@@ -465,7 +470,7 @@ class BagelPointRecorder:
             if self.route.points and self.route.points[-1].kind == EXTRACT:
                 self.on_status('撤离点只能作为路线末点')
                 continue
-            kind = POINT_KINDS.get(key)
+            kind = self._key_to_kind.get(key)
             if kind is None:
                 continue
             point = BagelRoutePoint(float(center[0]), float(center[1]), layer, kind[0])
@@ -521,9 +526,9 @@ class BagelPointRecorder:
             name = _key_name(key)
             if self._save_at is not None:
                 return
-            if name == SAVE_KEY:
+            if name == self.bindings.save_key:
                 self._save_at = time.monotonic()
-            elif name in POINT_KINDS or name == UNDO_KEY:
+            elif name in self._key_to_kind or name == self.bindings.undo_key:
                 self._pending.append(name)
 
         self._listener = keyboard.Listener(on_press=on_press)
@@ -538,9 +543,16 @@ class BagelPointRecorder:
 
 
 def _key_name(key: keyboard.Key | keyboard.KeyCode) -> str | None:
-    """把 pynput 按键统一成小写名字，非字符键返回 None。"""
+    """把 pynput 按键统一成小写名字；无法识别的返回 None。
+
+    字符键取 ``char``；无字符的键码按小键盘 vk 96-105 归成 ``numpad_N``，
+    其余取 ``name``（f8、backspace 等）。
+    """
     char = getattr(key, 'char', None)
     if isinstance(char, str) and char:
         return char.lower()
+    vk = getattr(key, 'vk', None)
+    if isinstance(vk, int) and 96 <= vk <= 105:
+        return f'numpad_{vk - 96}'
     name = getattr(key, 'name', None)
     return name.lower() if isinstance(name, str) else None

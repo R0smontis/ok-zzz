@@ -52,6 +52,7 @@ OPTION_LABELS = {
     'keycard_room': '房卡房间', 'keycard_reserve': '房卡保留数',
     'auto_buy_keycard': '自动购买房卡', 'buy_keycard_count': '每次购买房卡数',
     'route_override': '指定路线',
+    'record_keys_text': '录制按键绑定', 'record_overlay_show': '录制悬浮窗',
     'Dodge Key': '闪避按键', 'Normal Attack Key': '普通攻击按键',
     'Special Attack Key': '特殊技按键', 'Ultimate Key': '终结技按键',
     'Switch Agent Key': '切换角色按键',
@@ -226,6 +227,19 @@ def configure_app_options(task):
             task.config_description[key] = f'主战第 {key[-1]} 槽；未选择时留空'
         elif key == 'matrix_team_mode':
             task.config_description[key] = '仅矩阵行动生效；按角色一、二、三的顺序组成主战队伍'
+    if task.app_id == 'bagel' and 'record_keys_text' in task.config_type:
+        # 录制按键绑定：专用逐键控件直接读写应用配置，文本域换成控件后不再当 JSON 编。
+        task.config_type['record_keys_text'] = {'type': 'bagel_record_keys'}
+        try:
+            import json as _json
+            app_config = task.ctx.run_context.get_config('bagel', instance_idx=task.ctx.current_instance_idx)
+            task.config['record_keys_text'] = _json.dumps(
+                app_config.record_keys, ensure_ascii=False, sort_keys=True)
+        except Exception:
+            pass
+        # 悬浮窗几何没有界面控件：拖面板自动记忆，需要复位时删掉配置里的 x/y/w/h。
+        task.config_description['record_overlay_show'] = OPTION_DESCRIPTIONS.get('record_overlay_show', '')
+        task.config_description['record_keys_text'] = OPTION_DESCRIPTIONS.get('record_keys_text', '')
     if task.app_id == 'lost_void':
         task.config_description['extra_task'] = '完成悬赏委托：按画面当前目标判断，满额后领取并结束；需要继续刷本可选“完成周计划次数”'
     if task.app_id in PLAN_LIST_APPS:

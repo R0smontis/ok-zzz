@@ -15,6 +15,9 @@ from src.tasks.zzz_base_task import ZzzBaseTask, after_done_request
 from src.controls.application_input import application_inputs
 
 
+_SKIP_OPTION_WRITE = object()
+"""``_parse_option`` 返回值：该键由专用通路写配置，任务写回跳过。"""
+
 class AppTaskBase(ZzzBaseTask, BaseTask):
     """单应用运行任务（app_id 由子类声明）。"""
 
@@ -54,7 +57,12 @@ class AppTaskBase(ZzzBaseTask, BaseTask):
             if not isinstance(parsed, expected):
                 raise ValueError(f'{label}：需要 JSON {"对象" if expected is dict else "数组"}')
             return parsed
+        if self.app_id == 'bagel' and key in ('record_keys', 'record_overlay'):
+            # 结构化配置由专用控件/悬浮窗直接写入应用配置；即使生成器曾把它们
+            # 列入任务选项，也不能把界面上的 JSON 文本覆盖回字典键。
+            return _SKIP_OPTION_WRITE
         return value
+
 
     def apply_options(self):
         """把任务配置写回应用配置（JSON 文本 → list/dict）。"""
@@ -71,7 +79,10 @@ class AppTaskBase(ZzzBaseTask, BaseTask):
                 continue
             if key == 'plan_list' and self.app_id in PLAN_LIST_APPS and self.config.get(key) in ('', None):
                 continue  # 尚未从引擎读取计划，保留引擎中的计划。
-            updates[key] = self._parse_option(key, self.config.get(key))
+            parsed = self._parse_option(key, self.config.get(key))
+            if parsed is _SKIP_OPTION_WRITE:
+                continue
+            updates[key] = parsed
         from zzz_od.application.charge_plan.charge_plan_config import ChargePlanItem
         if self.app_id == 'charge_plan':
             from zzz_od.application.charge_plan.charge_plan_config import ChargePlanConfig

@@ -682,12 +682,41 @@ class BagelApp(ZApplication):
             return self.round_fail('未确认录制出生点')
         name = f'{spawn.name}-{datetime.now():%Y%m%d-%H%M%S}'
 
+        from .route.recorder_bindings import RecorderBindings
+        bindings = RecorderBindings.from_config(self.config.record_keys)
+        key_problem = bindings.validate()
+        if key_problem is not None:
+            return self.round_fail(self.STATUS_RECORD_END, data=f'录制按键绑定：{key_problem}')
+
+        overlay = None
+        close_overlay = None
+        try:
+            from src.tasks.bagel_recorder_overlay import close_recorder_overlay, open_recorder_overlay
+            close_overlay = close_recorder_overlay
+            overlay = open_recorder_overlay(self.ctx, self.config, bindings, name)
+        except Exception:
+            log.warning('贝果录制悬浮窗初始化失败，本次录制不显示悬浮窗', exc_info=True)
+
         def status(message):
             self.ctx.run_context.report_progress('录制路线', message)
             log.info('贝果录制：%s', message)
+            if overlay is not None:
+                overlay.on_status(message)
 
-        recorder = BagelPointRecorder(self.ctx, name, spawn, on_status=status, map_layers=self._map_layers)
-        recorder.run()
+        recorder = BagelPointRecorder(
+            self.ctx, name, spawn,
+            on_status=status,
+            on_point=overlay.on_point if overlay is not None else None,
+            on_undo=overlay.on_undo if overlay is not None else None,
+            on_stats=overlay.on_stats if overlay is not None else None,
+            bindings=bindings,
+            map_layers=self._map_layers,
+        )
+        try:
+            recorder.run()
+        finally:
+            if close_overlay is not None:
+                close_overlay()
         if recorder.saved_route is None:
             return self.round_fail(self.STATUS_RECORD_END, data=recorder.failure)
         self._round_route = recorder.saved_route

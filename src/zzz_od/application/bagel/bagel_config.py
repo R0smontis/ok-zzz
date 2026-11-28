@@ -118,6 +118,51 @@ class BagelConfig(ApplicationConfig):
         self.update('route_override', value.strip())
 
     @property
+    def record_keys_text(self) -> str:
+        """录制按键绑定的 JSON 镜像；真实编辑经设置界面的绑定控件写 ``record_keys``。
+
+        任务界面的文本域只做展示与复原载体，录制读取的始终是 ``record_keys``。
+        """
+        from .route.recorder_bindings import RecorderBindings
+        import json
+        value = self.get('record_keys_text', '')
+        if type(value) is not str or not value.strip():
+            return json.dumps(RecorderBindings.defaults().to_config(), ensure_ascii=False, sort_keys=True)
+        return value
+
+    @record_keys_text.setter
+    def record_keys_text(self, value: str) -> None:
+        """保存绑定镜像文本；内容同时校验并写进 ``record_keys``。"""
+        from .route.recorder_bindings import RecorderBindings
+        import json
+        if type(value) is not str:
+            raise ValueError('record_keys_text 必须是文本')
+        try:
+            data = json.loads(value) if value.strip() else {}
+        except ValueError:
+            raise ValueError('录制按键绑定：JSON 格式错误') from None
+        bindings = RecorderBindings.from_config(data)
+        problem = bindings.validate()
+        if problem is not None:
+            raise ValueError(f'录制按键绑定：{problem}')
+        self.update('record_keys', bindings.to_config(), save=False)
+        self.update('record_keys_text', json.dumps(bindings.to_config(), ensure_ascii=False, sort_keys=True))
+
+    @property
+    def record_overlay_show(self) -> bool:
+        """录制悬浮窗是否显示；关闭时录制照常进行，只是不弹面板。"""
+        return bool(self.record_overlay.get('show', True))
+
+    @record_overlay_show.setter
+    def record_overlay_show(self, value: bool) -> None:
+        """保存悬浮窗显示开关，保留已记忆的位置尺寸。"""
+        if type(value) is not bool:
+            raise ValueError('record_overlay_show 必须是布尔值')
+        overlay = self.record_overlay
+        overlay['show'] = value
+        self.record_overlay = overlay
+
+    @property
     def map(self) -> str:
         """进入的地图。缺项或不认识时按模式取默认地图，旧配置的跑刀仍是雅努斯幻境。
 
@@ -294,6 +339,74 @@ class BagelConfig(ApplicationConfig):
         self.update('sell_interval', value)
 
     @property
+    def record_keys(self) -> dict[str, object]:
+        """录制打点/撤销/保存的按键绑定；默认与插件原版一致，见 ``recorder_bindings``。
+
+        只返回字典；读取时不校验，无效项由录制器按默认键位回落，
+        语义冲突（重复绑定）由启动校验拒绝。
+        """
+        from .route.recorder_bindings import RecorderBindings
+        value = self.get('record_keys', None)
+        if type(value) is not dict:
+            return RecorderBindings.defaults().to_config()
+        return value
+
+    @record_keys.setter
+    def record_keys(self, value: dict[str, object]) -> None:
+        """保存录制按键绑定；写入前校验键名有效且互不重复。"""
+        from .route.recorder_bindings import RecorderBindings
+        if type(value) is not dict:
+            raise ValueError('record_keys 必须是对象')
+        bindings = RecorderBindings.from_config(value)
+        problem = bindings.validate()
+        if problem is not None:
+            raise ValueError(problem)
+        self.update('record_keys', bindings.to_config())
+
+    @property
+    def record_overlay(self) -> dict[str, object]:
+        """录制悬浮窗设置：show 是否显示、x/y 位置、w/h 尺寸。
+
+        读取时逐项回落：show 默认开（悬浮窗是可选辅助，关掉也能正常录制），
+        位置尺寸默认空（由界面取默认值）；无效项按缺项处理。
+        """
+        raw = self.get('record_overlay', None)
+        raw = raw if type(raw) is dict else {}
+        result: dict[str, object] = {'show': True, 'x': None, 'y': None, 'w': None, 'h': None}
+        show = raw.get('show')
+        if type(show) is bool:
+            result['show'] = show
+        for key in ('x', 'y', 'w', 'h'):
+            value = raw.get(key)
+            if type(value) is int and value >= 0:
+                result[key] = value
+        return result
+
+    @record_overlay.setter
+    def record_overlay(self, value: dict[str, object]) -> None:
+        """保存录制悬浮窗设置；只接受 show 布尔与 x/y/w/h 非负整数。"""
+        if type(value) is not dict:
+            raise ValueError('record_overlay 必须是对象')
+        show = value.get('show')
+        if type(show) is not bool:
+            raise ValueError('record_overlay.show 必须是布尔值')
+        stored: dict[str, object] = {'show': show}
+        for key in ('x', 'y', 'w', 'h'):
+            item = value.get(key)
+            if item is None:
+                continue
+            if type(item) is not int or item < 0:
+                raise ValueError(f'record_overlay.{key} 必须是非负整数')
+            stored[key] = item
+        self.update('record_overlay', stored)
+
+    def update_record_overlay_geometry(self, x: int, y: int, w: int, h: int) -> None:
+        """只更新悬浮窗位置尺寸，保留 show 设置；供面板拖拽/缩放结束时回写。"""
+        overlay = self.record_overlay
+        overlay.update({'x': x, 'y': y, 'w': w, 'h': h})
+        self.record_overlay = overlay
+
+    @property
     def clean_mode(self) -> str:
         """default 用两步默认方案；custom 按 clean_steps 顺序多次出售。"""
         return self._text_mode('clean_mode', CLEAN_MODE_DEFAULT)
@@ -464,6 +577,22 @@ class BagelConfig(ApplicationConfig):
                 raise ValueError('清理品质不在快速选择里')
             if len(set(step.types)) != len(step.types) or len(set(step.qualities)) != len(step.qualities):
                 raise ValueError('清理筛选不能重复')
+        stored_keys = self.get('record_keys', None)
+        if stored_keys is not None:
+            if type(stored_keys) is not dict:
+                raise ValueError('record_keys 必须是对象；请删掉该配置项或改正后重试')
+            from .route.recorder_bindings import RecorderBindings
+            key_problem = RecorderBindings.from_config(stored_keys).validate()
+            if key_problem is not None:
+                raise ValueError(f'录制按键绑定：{key_problem}')
+        overlay = self.get('record_overlay', None)
+        if overlay is not None:
+            if type(overlay) is not dict or type(overlay.get('show', True)) is not bool:
+                raise ValueError('record_overlay.show 必须是布尔值')
+            for key in ('x', 'y', 'w', 'h'):
+                item = overlay.get(key)
+                if item is not None and (type(item) is not int or item < 0):
+                    raise ValueError(f'record_overlay.{key} 必须是非负整数')
         if (
             self.auto_clean_warehouse
             and self.clean_mode == CLEAN_MODE_CUSTOM

@@ -53,17 +53,17 @@ KEYCARD_DOOR: str = 'keycard_door'
 EXTRACT: str = 'extract'
 
 
-POINT_KINDS: dict[str, tuple[str, str]] = {
-    '1': (BEACON, '途径点'),
-    '2': ('electronic_safe', '电子保险箱'),
-    '3': ('mechanical_safe', '机械保险箱'),
-    '4': ('box', '普通箱子'),
-    '5': ('door', '门'),
-    '6': (ELEVATOR, '电梯'),
-    '7': (KEYCARD_DOOR, '房卡门'),
-    '8': (EXTRACT, '撤离点'),
-}
-"""打点键到（类型标识, 中文名）的映射。"""
+POINT_KIND_LIST: list[tuple[str, str]] = [
+    (BEACON, '途径点'),
+    ('electronic_safe', '电子保险箱'),
+    ('mechanical_safe', '机械保险箱'),
+    ('box', '普通箱子'),
+    ('door', '门'),
+    (ELEVATOR, '电梯'),
+    (KEYCARD_DOOR, '房卡门'),
+    (EXTRACT, '撤离点'),
+]
+"""可打点的类型清单，（类型标识, 中文名）；与按键的绑定是录制配置，不在这里。"""
 
 BOX_CATEGORIES: dict[str, str] = {
     'cardboard_box': '纸箱',
@@ -90,7 +90,7 @@ KIND_ALIASES: dict[str, str] = {
 }
 """旧路线文件里的类型名到当前类型名；改名后仍能读回。"""
 
-KIND_LABELS: dict[str, str] = dict(POINT_KINDS.values())
+KIND_LABELS: dict[str, str] = dict(POINT_KIND_LIST)
 KIND_LABELS.update(BOX_CATEGORIES)
 """类型标识到中文名，供界面与网页显示；普通箱子的具体类别也在这里。"""
 
