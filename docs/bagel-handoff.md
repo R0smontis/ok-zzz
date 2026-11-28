@@ -13,7 +13,7 @@
 | S5 `run` 实机验收 V3 | 阻塞 | 账号困难/高危未解锁（主线「首要委托」）。常规零携带循环已 16 连跑，但**出生点全部是改建工程区、没有开启路线**，所以局内搜刮、入仓、出售都没有观测；不能用常规冒充 V3 高危 |
 | S6 `extract` | 离线实现完成（b7f2edc），未实机验收 | 结算页已能区分 `VICTORY`/`DEFEAT` 并路由成 `已撤离`（`50ef240`；`VICTORY` 只有第三方录像的 OCR 行，本账号没见过）；局内计时按点亮段读，16:9 与 16:10 都有回放（`e3d8eef`）；`ExtractionBudget` 已接进 `BagelRouteWalker(budget=…)`、`时间不足` 走正常局退出（`8f2e6b0`），但没有调用方构造它；没有 `extract` 模式、预设选择或撤离交互。2026-11-27 离线修正：`_remaining_interactions` 只数 `CONTAINER_KINDS`（门/电梯/房卡门不再计入）；补「碎步移动 → 已到点 → 点调度」断链边（预算在碎步逼近途中翻 skip 时容器点变途径点，原来整条路线会在这里断掉）；skip 锁存在时路线末尾现场交互只接门、不再发起容器交互，误开的电子保险箱解锁界面按 esc 退出而不再接着解锁。回归测试在 `tests/test_bagel_route_interaction.py`（4 个新用例） |
 | S7 `combat` | 离线实现完成（`292673b` + 注册），未实机验收 | `operation/combat.py::BagelCombatGuard` 已写并接进 `BagelRouteWalker(combat=…)`；`build_combat_guard(ctx, op_name)` 构造工厂（默认模板 `全配队通用`）、`seen()` 确认超时诊断日志、walker 交权前的搜查/解锁面板否决（`搜查容器标题`/`电子保险箱标题`/`大保险解锁提示` 任一开者暂不把输入交给战斗引擎，防止普攻打进 UI；面板由既有恢复路径关闭后下一轮照常交权）。**模式注册已完成**：`MODE_COMBAT` 进 `MODES`、难度限常规/困难、`uses_loadout` 复用撤离链路（预设入场 + 撤离时间预算 + 路线末点撤离点校验 + 收尾锚点撤离）；`run_flow` 按模式构造守卫传 `combat=`，模板加载失败在 `check_ready` 与 `run_flow` 两处都拒绝进局；`gen_app_tasks` 已重新生成。回归全部在 `tests/test_bagel_combat.py`（26 条：守卫判据、面板否决、结局映射、续走、注册配置、run_flow 分派、模板失败拒绝）。清场仍是「攻击 HUD 可见且 3 秒无敌人证据」；按宿主 10 秒租约重放也分不出优劣（见下），规则未改。**实机验收阻塞项见下「S7 实机证据清单」** |
-| S8 `record` | 离线完成 | 热键 1–6、8（撤离点）、退格、F8 保存；三点离线录制与 Qt 下拉已测；未实机录制 |
+| S8 `record` | 离线完成 | 默认热键 1–8（8=撤离点）、退格删点、F8 保存，均可按账号自定义；录制悬浮窗已上线（离线验证）；三点离线录制与 Qt 下拉已测；未实机录制 |
 
 ### S7 清场规则重放
 
@@ -154,7 +154,10 @@ powershell -NoProfile -Command "(Get-Process -Id <pid>).CloseMainWindow()"
 | `.../route/input_worker.py`（1165） | 手柄输入线程（串行化、脉冲、松键） |
 | `.../route/route_model.py`（656） | `BagelRoute`/点位/`check_run_points`/`check_route_start` |
 | `.../route/route_store.py`（915） | 路线目录、开启选择读写、损坏文件处理 |
-| `.../route/route_recorder.py`（546） | 前台录制（热键 1–6/8、退格、F8） |
+| `.../route/route_recorder.py`（560） | 前台录制（按键绑定走 `recorder_bindings`，默认 1–8/退格/F8） |
+| `.../route/recorder_bindings.py`（150） | 录制按键绑定：默认值、键名校验、重复拒绝、配置还原/序列化 |
+| `.../route/recorder_overlay.py`（543） | 录制悬浮窗面板与快照桥：无边框置顶不抢焦、拖拽/边缘缩放、排除截图、游戏失焦自动隐藏 |
+| `src/tasks/bagel_recorder_overlay.py`（228） | 悬浮窗宿主：GUI 线程创建/销毁的编组（Signal+事件握手），Qt 不可用时静默降级 |
 | `.../route/route_stats.py`（304） | 路线统计与收益 |
 | `.../route/tuning.py`（39） | 后台死区/碎步/到点半径（实测值都在这里） |
 | `.../vision/timer.py` | 局内倒计时读数（点亮段）与 `ExtractionBudget` |

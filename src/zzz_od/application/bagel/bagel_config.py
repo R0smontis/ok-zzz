@@ -606,7 +606,7 @@ class BagelMode(Enum):
 
     RUN = ConfigItem('跑刀', MODE_RUN, '零携带、零投资入场')
     KEYCARD = ConfigItem('开房卡', MODE_KEYCARD, '安全箱带 1 张门禁卡')
-    RECORD = ConfigItem('录制路线', MODE_RECORD, '手动打点，按 F8 保存')
+    RECORD = ConfigItem('录制路线', MODE_RECORD, '手动打点，打完保存成路线')
     EXTRACT = ConfigItem('撤离', MODE_EXTRACT, '预设组合入场，撤离点撤离')
     COMBAT = ConfigItem('战斗', MODE_COMBAT, '预设组合入场，遇敌自动战斗，撤离点撤离')
 

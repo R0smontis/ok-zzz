@@ -72,7 +72,7 @@ OPTION_DESCRIPTIONS = {
     'selected_sign': '选择一条龙每日签到所前往的地点',
     'operation_template': '选择用于指令调试的动作模板',
     'repeat_enabled': '指令模板执行完毕后再次执行，直到手动停止',
-    'mode': '跑刀：零携带搜刮；开房卡：携门禁卡搜指定房间；录制路线：手动打点，F8 保存',
+    'mode': '跑刀：零携带搜刮；开房卡：携门禁卡搜指定房间；录制路线：手动打点，按键可在下方自定义',
     'max_success_rounds': '成功入仓达到该局数后结束；0 表示不限',
     'max_consecutive_failures': '全局或同一路线连续失败达到该局数后结束；成功入仓后清零',
     'blueprint_priority': '蓝图先于全部非蓝图物品放入安全箱',
