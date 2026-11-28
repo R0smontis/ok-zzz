@@ -118,6 +118,20 @@ def _gui_owner() -> _GuiOwner | None:
         return None
     return _owner
 
+def prime_recorder_overlay_owner() -> bool:
+    """在 GUI 主线程预建悬浮窗宿主；之后任务线程的首次录制就能开面板。
+
+    Qt 不可用、无 QApplication 或不在主线程时什么都不做。
+    启动时调用一次即可（见 ``src.globals.Globals``）。
+
+    Returns:
+        宿主就绪（新建或已有）时为 True。
+    """
+    try:
+        return _gui_owner() is not None
+    except Exception:
+        return False
+
 
 def _open_in_gui(ctx: ZContext, config: BagelConfig, bindings: RecorderBindings,
                  owner: _GuiOwner) -> RecorderOverlayBridge | None:
