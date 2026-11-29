@@ -753,6 +753,18 @@ def test_combat_simulation_without_unique_focus_sends_nothing():
 SKILL_MISSIONS=['刚性测试','升温测试','冰结测试','电流测试','风切测试','共鸣测试','琢光测试']  # 图鉴顺序
 
 
+def test_combat_simulation_ignores_double_drop_tags_inside_every_tile():
+    """2026-11-29 实战模拟室：五张怪物卡都有双倍标签（每张副本卡内两个黄色「双倍」）。
+    旧的整块黄色占比把五个副本卡都当成焦点，报「未核验唯一副本焦点」；焦点边框才是副本级大连通块。"""
+    from src.navigation.menus import combat_simulation_mission
+    op=store();fixture(op,'combat-sim-skill-wrap')  # 焦点电流测试
+    for x in (183,527,871,1213,1557):
+        op.last_screenshot[755:785,x-70:x-5]=(247,219,0)
+        op.last_screenshot[755:785,x+5:x+70]=(247,219,0)
+    assert combat_simulation_mission(op,op.last_screenshot,'升温测试',SKILL_MISSIONS).result==R.WAIT
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_dpad_left',press_time=.12)
+
+
 def test_combat_simulation_off_screen_target_searches_one_way_and_reverses_at_row_end():
     """真实画面：焦点在电流测试，风切测试不在屏上；图鉴里风切排在电流之后、共鸣之前，
     游戏行序不同。旧逻辑按图鉴序号在电流/共鸣之间来回，永远到不了风切测试。"""

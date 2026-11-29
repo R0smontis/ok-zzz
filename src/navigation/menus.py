@@ -201,6 +201,27 @@ def compendium_card(op, screen, is_target, label):
     return op.round_wait(f'手柄查找{label}，等待实际焦点',wait=.6)
 
 
+def mission_tile_focus(screen, rows):
+    """Mission names whose tile carries the controller focus outline.
+
+    The outline is a card-sized connected yellow-green region. Buffed event cards also
+    print two small yellow 双倍 tags inside every tile (live 2026-11-29), so summing the
+    focus colour over a wide box made all five tiles look focused and blocked selection.
+    Match the card-sized outline component instead; 双倍 tags and NEW! badges are smaller.
+    """
+    top,bottom=650,min(screen.shape[0],950)
+    mask=focus_mask(screen[top:bottom]).astype(np.uint8)
+    _,_,stats,_=cv2.connectedComponentsWithStats(mask)
+    boxes=[]
+    for x,y,w,h,area in stats[1:]:
+        if (200<=w<=480 and 110<=h<=240 and 1.3<=w/h<=3.0
+                and .025<=area/(w*h)<=.5):
+            boxes.append((int(x),int(x+w),int(y+top),int(y+h+top)))
+    return [name for name,row in rows.items()
+            if any(x0-30<=row.center.x<=x1-15 and y0-25<=row.center.y<=y1+15
+                   for x0,x1,y0,y1 in boxes)]
+
+
 def combat_simulation_mission(op, screen, target, names):
     """Focus the 实战模拟室 mission tile; the focused tile is the selection, so nothing is confirmed.
 
@@ -210,19 +231,17 @@ def combat_simulation_mission(op, screen, target, names):
     """
     from difflib import get_close_matches
     rows=ocr_rows(op, screen, Rect(80,700,1850,900))
-    focused=[]; visible={}
+    matched={}
     for row in rows:
         # Close names such as 击破演练/命破演练 need a strict cutoff.
         match=get_close_matches(norm_text(row.data),names,n=1,cutoff=.8)
-        if not match:
-            continue
-        x=row.center.x
-        visible[match[0]]=x
-        part=screen[700:880,max(0,x-90):x+250]
-        if part.size and np.mean(focus_mask(part))>.04:
-            focused.append(match[0])
+        if match and match[0] not in matched:
+            matched[match[0]]=row
+    visible={name:row.center.x for name,row in matched.items()}
+    focused=mission_tile_focus(screen,matched)
     if len(focused)!=1:
-        return op.round_retry('未核验唯一副本焦点，未操作',wait=.6)
+        read=' / '.join(visible) or '无'
+        return op.round_retry(f'未核验唯一副本焦点（读到：{read}；焦点 {len(focused)} 个），未操作',wait=.6)
     current=focused[0]
     if current==target:
         return op.round_success('已核验副本焦点：'+target)
