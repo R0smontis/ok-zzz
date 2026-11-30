@@ -165,7 +165,6 @@ jobs:
         uses: ./.github/actions/install-vigembus
 
       - name: Verify config version matches release tag
-        if: needs.synchronize.outputs.is_release == 'true'
         shell: pwsh
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -192,9 +191,30 @@ jobs:
         run: ./tools/launcher/build.ps1 -BuildDir "$env:RUNNER_TEMP/p"
 
       - name: Build launcher and installers
+        env:
+          PYAPPIFY_SETUP_TAG: ${{ github.ref_name }}
         uses: ok-oldking/pyappify-action@c5cc8fe5c9bd5c732969018694a2645474c48b7e # master 2026-10-18
         with:
           version: v1.2.3
+
+      - name: Verify bundled application matches the tag
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $app = Join-Path $env:RUNNER_TEMP 'p/src-tauri/data/apps/ok-zzz'
+          $head = git -C "$app/repo" rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tag = git -C "$app/repo" rev-parse "refs/tags/$($env:RELEASE_TAG)^{commit}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $workingConfig = "$app/working/src/config.py"
+          if ($head -ne $tag -or (Get-FileHash $workingConfig).Hash -ne (Get-FileHash "$app/repo/src/config.py").Hash) {
+            throw "完整安装包内容不是 $env:RELEASE_TAG"
+          }
+          $versionLine = 'version = "{0}"' -f $env:RELEASE_TAG
+          if (-not (Select-String -LiteralPath $workingConfig -Pattern $versionLine -SimpleMatch -Quiet)) {
+            throw "完整安装包应用版本不是 $env:RELEASE_TAG"
+          }
 
       - name: Stage release assets
         uses: actions/upload-artifact@v4
