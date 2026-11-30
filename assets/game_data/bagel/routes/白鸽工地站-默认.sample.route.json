@@ -1,0 +1,88 @@
+{
+ "version": 2,
+ "route_id": "白鸽工地站-默认",
+ "name": "白鸽工地站-默认",
+ "spawn_id": "janus_worksite_station",
+ "started_at": "2026-11-03T08:45:21-08:00",
+ "ended_at": "2026-11-06T08:59:55-08:00",
+ "points": [
+  {
+   "x": 341,
+   "y": 432,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 383,
+   "y": 400,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 376,
+   "y": 400,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "box"
+  },
+  {
+   "x": 387,
+   "y": 435,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 568,
+   "y": 435,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 586,
+   "y": 484,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 714,
+   "y": 483,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 733,
+   "y": 516,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 812,
+   "y": 517,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 848,
+   "y": 328,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 913,
+   "y": 333,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 934,
+   "y": 358,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 947,
+   "y": 358,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "electronic_safe"
+  }
+ ]
+}

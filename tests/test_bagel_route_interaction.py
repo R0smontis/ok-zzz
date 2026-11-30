@@ -1,0 +1,1054 @@
+# -*- coding: utf-8 -*-
+# 移植自 zzz-bagel-plugin (GPL-3.0)
+# 来源: https://github.com/Cora093/zzz-bagel-plugin (commit e49672b)
+# 路径: tests/test_route_interaction.py
+# 本文件随 ok-zzz 以 GPL-3.0 继续分发。
+"""逐帧驱动真实路线节点，检查鼠标和 F 的顺序、次数与停止条件。"""
+
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from unittest.mock import Mock, call
+
+import numpy as np
+import pytest
+from onedragon.base.geometry.point import Point
+from onedragon.base.geometry.rectangle import Rect
+from onedragon.base.operation.operation_base import OperationResult
+from onedragon.base.operation.operation_round_result import OperationRoundResultEnum
+
+from zzz_od.application.bagel.defs import INTERACT_HOLD_SECONDS, INTERACT_TAP_SECONDS
+from zzz_od.application.bagel.operation import container, organize_backpack
+from zzz_od.application.bagel.operation.container import ContainerRecovery
+from zzz_od.application.bagel.operation import operation as bagel_operation
+from zzz_od.application.bagel.operation.operation import BagelOperation
+from zzz_od.application.bagel.operation.organize_backpack import BagelOrganizeBackpack
+from zzz_od.application.bagel.operation.unlock_safe import BagelUnlockSafe
+from zzz_od.application.bagel.route import route_walker
+from zzz_od.application.bagel.route.input_worker import STEP_REST_SECONDS, BagelInputWorker
+from zzz_od.application.bagel.route.route_model import BEACON, EXTRACT, KEYCARD_DOOR, BagelRoute, BagelRoutePoint
+from zzz_od.application.bagel.route.route_walker import BagelRouteWalker
+from zzz_od.application.bagel.vision.prompt_list import PromptRow
+
+from bagel_prompt_frames import ObservedFrame
+
+DOOR = PromptRow(555, 'door', '金属单开门')
+READER = PromptRow(634, 'card_reader', '芝邦邦餐厅1/1')
+KEYCARD = PromptRow(555, 'pickup', '六昏街录像店一楼')
+SEARCHED = PromptRow(634, 'searched', '公文包')
+MECHANICAL = PromptRow(555, 'mechanical_safe', '机械保险箱')
+ELECTRONIC = PromptRow(634, 'electronic_safe', '电子保险箱')
+
+
+@dataclass
+class Scene:
+    walker: BagelRouteWalker
+    worker: Mock
+    panels: set[str] = field(default_factory=set)
+    now: float = 100.0
+
+    def time(self) -> float:
+        return self.now
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def show(self, stamp: float, selected: PromptRow | None, *others: PromptRow) -> None:
+        """时间由用例指定。同一时间戳代表同一张截图。"""
+        self.now = stamp
+        self.walker.last_screenshot_time = stamp
+        self.walker.prompt_frame = ObservedFrame(stamp, selected, *others)
+
+    def target(self, kind: str) -> None:
+        point = BagelRoutePoint(0, 0, '测试层', kind)
+        self.walker.routes = [BagelRoute('test', '测试路线', 'spawn', points=[point])]
+
+
+@pytest.fixture
+def scene(monkeypatch: pytest.MonkeyPatch) -> Scene:
+    """替换窗口、输入线程、地图加载和等待。选行、节点和计数使用插件实现。"""
+    ctx = Mock()
+    ctx.controller.game_config.turn_dx = 1.0
+    ctx.controller.game_win.get_hwnd.return_value = None
+    worker = Mock(spec_set=BagelInputWorker)
+    worker.instant_idle = True
+    monkeypatch.setattr(route_walker, 'BagelInputWorker', Mock(return_value=worker))
+    monkeypatch.setattr(route_walker, 'BagelRouteStore', Mock())
+    monkeypatch.setattr(route_walker, 'load_map_locators', Mock(return_value=[Mock()]))
+    monkeypatch.setattr(route_walker, 'save_screenshot', Mock(return_value=None))
+    monkeypatch.setattr(BagelOperation, '_after_round_wait', Mock())
+    walker = BagelRouteWalker(ctx)
+    result = Scene(walker, worker)
+    walker.last_screenshot = np.zeros((1, 1, 3), np.uint8)
+    monkeypatch.setattr(route_walker, 'time', result)
+    monkeypatch.setattr(container, 'time', result)
+    monkeypatch.setattr(walker, '_has', lambda area: area in result.panels)
+    return result
+
+
+@pytest.mark.parametrize(('item', 'neighbor'), [
+    (KEYCARD, SEARCHED),
+    (PromptRow(515, 'pickup', '纳米纤维×4'), ELECTRONIC),
+], ids=['round-182', 'round-186'])
+def test_moving_pickup_taps_once_without_stopping(scene: Scene, item: PromptRow, neighbor: PromptRow) -> None:
+    walker = scene.walker
+    scene.show(100, item, neighbor)
+    walker._try_pickup(moving=True)
+    walker._try_pickup(moving=True)
+    assert scene.worker.method_calls == []
+    scene.show(100.2, item, neighbor)
+    walker._try_pickup(moving=True)
+    scene.show(100.3, item, neighbor)
+    walker._try_pickup(moving=True)
+    assert scene.worker.method_calls == [call.tap_interact(INTERACT_TAP_SECONDS)]
+    assert walker.pickup_presses == 1
+
+
+def test_moving_past_loot_on_another_row_sends_no_input(scene: Scene) -> None:
+    for stamp in (100, 100.2, 100.4):
+        scene.show(stamp, SEARCHED, KEYCARD)
+        scene.walker._try_pickup(moving=True)
+    assert scene.worker.method_calls == []
+
+
+def test_round_175_stop_at_reader_then_scroll_off_door_and_hold(scene: Scene) -> None:
+    walker = scene.walker
+    scene.target(KEYCARD_DOOR)
+    scene.show(100, DOOR, READER)
+    assert walker._prompt_stop(41) is None
+    assert walker._prompt_stop(40).is_success
+    assert walker.current_kind == 'card_reader'
+    for stamp in (100.1, 100.2, 100.2):
+        scene.show(stamp, DOOR, READER)
+        walker.interact()
+    scene.worker.scroll_prompt.assert_called_once_with(True)
+    scene.worker.hold_interact.assert_not_called()
+    for stamp in (100.5, 100.6, 101.0):
+        scene.show(stamp, READER, DOOR)
+        walker.interact()
+        scene.worker.hold_interact.assert_not_called()
+    scene.show(101.2, READER, DOOR)
+    walker.interact()
+    scene.worker.hold_interact.assert_called_once_with()
+    scene.worker.tap_interact.assert_not_called()
+    assert scene.worker.scroll_prompt.call_count == 1
+
+
+def test_missing_keycard_stops_before_any_hold(scene: Scene) -> None:
+    scene.walker.current_kind = 'card_reader'
+    scene.show(100, PromptRow(555, 'card_reader', '芝邦邦餐厅0/1'))
+    result = scene.walker.interact()
+    assert result.is_fail and result.status == scene.walker.STATUS_KEYCARD_MISSING
+    scene.worker.hold_interact.assert_not_called()
+    scene.worker.tap_interact.assert_not_called()
+
+
+def test_mechanical_timeout_reselects_before_retry_and_releases_on_panel(scene: Scene) -> None:
+    walker = scene.walker
+    walker.current_kind = 'mechanical_safe'
+    scene.show(100, MECHANICAL)
+    walker.interact()
+    scene.worker.hold_interact.assert_not_called()
+    scene.show(100.1, MECHANICAL)
+    walker.interact()
+    scene.worker.hold_interact.assert_called_once_with()
+    scene.show(105.2, ELECTRONIC, MECHANICAL)
+    walker.interact()
+    scene.worker.release_interact.assert_called_once_with()
+    for stamp in (105.5, 105.6):
+        scene.show(stamp, ELECTRONIC, MECHANICAL)
+        walker.interact()
+    scene.worker.scroll_prompt.assert_called_once_with(False)
+    scene.worker.hold_interact.assert_called_once_with()
+    scene.show(106, MECHANICAL)
+    walker.interact()
+    scene.worker.hold_interact.assert_called_once_with()
+    scene.show(106.1, MECHANICAL)
+    walker.interact()
+    assert scene.worker.hold_interact.call_count == 2
+    scene.panels.add('搜查安全箱')
+    scene.show(107, None)
+    assert walker.interact().is_success
+    assert scene.worker.release_interact.call_count == 2
+    scene.worker.tap_interact.assert_not_called()
+
+
+def test_cleanup_selects_off_row_loot_then_advances_without_walking(scene: Scene) -> None:
+    walker = scene.walker
+    for stamp in (100, 100.2):
+        scene.show(stamp, SEARCHED, KEYCARD)
+        walker.advance()
+    scene.worker.scroll_prompt.assert_called_once_with(False)
+    scene.show(100.5, KEYCARD, SEARCHED)
+    walker.advance()
+    scene.worker.tap_interact.assert_not_called()
+    scene.show(100.6, KEYCARD, SEARCHED)
+    walker.advance()
+    scene.worker.tap_interact.assert_called_once_with(INTERACT_TAP_SECONDS)
+    assert walker.cursor == 0
+    scene.show(101.5, None)
+    assert walker.advance().is_success
+    assert walker.cursor == 1
+    assert all(c[0] in {'stop_forward', 'stop_backward', 'tap_interact', 'scroll_prompt'}
+               or c == call.submit_turn(None) for c in scene.worker.method_calls)
+
+
+def test_repeated_pickup_failure_skips_item_and_eventually_treats_bag_as_full(scene: Scene) -> None:
+    walker = scene.walker
+    for item in ('诡异药粉', '纳米纤维', '弱酸液滴', '特化支撑件'):
+        for _ in range(10):
+            scene.show(scene.now + 0.5, PromptRow(555, 'pickup', item))
+            walker._try_pickup(moving=True)
+    assert walker.pickup_ignored == {'诡异药粉', '纳米纤维', '弱酸液滴'}
+    assert walker.pickup_failures == 3
+    assert scene.worker.method_calls == [call.tap_interact(INTERACT_TAP_SECONDS)] * 9
+
+
+def test_electronic_safe_spends_budget_only_on_confirmed_f_and_rechecks_after_timeout(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    walker = scene.walker
+    budget = ContainerRecovery(scene.monotonic)
+    op = BagelUnlockSafe(walker.ctx, recovery=budget, prepare_open=walker._prepare_safe_open)
+    monkeypatch.setattr(bagel_operation, 'bagel_result', lambda *_: None)
+    monkeypatch.setattr(op, '_has', lambda area, *_: area == '按键-普通攻击')
+
+    def open_frame(stamp: float, selected: PromptRow, other: PromptRow) -> None:
+        scene.show(stamp, selected, other)
+        op.last_screenshot = walker.last_screenshot
+        op.last_screenshot_time = stamp
+        op._open_container()
+
+    for stamp in (100, 100.2):
+        open_frame(stamp, MECHANICAL, ELECTRONIC)
+    assert budget.interactions == 0
+    scene.worker.scroll_prompt.assert_called_once_with(True)
+    for stamp in (100.5, 100.6, 100.6, 101.0):
+        open_frame(stamp, ELECTRONIC, MECHANICAL)
+    assert budget.interactions == 1
+    for stamp in (102.7, 102.8):
+        open_frame(stamp, MECHANICAL, ELECTRONIC)
+    assert budget.interactions == 1
+    assert scene.worker.scroll_prompt.call_args_list == [call(True), call(True)]
+    for stamp in (103.1, 103.2):
+        open_frame(stamp, ELECTRONIC, MECHANICAL)
+    assert budget.interactions == 2
+    assert walker.ctx.controller.interact.call_args_list == [call(press=True, press_time=INTERACT_TAP_SECONDS, release=True)] * 2
+
+
+NANO = PromptRow(555, 'pickup', '纳米纤维×4')
+POWDER = PromptRow(555, 'pickup', '诡异药粉')
+
+
+def test_moving_pickup_has_no_fixed_cooldown_except_same_item(scene: Scene) -> None:
+    """换成别的拾取物两帧判稳就按；同名条目 0.4 秒内不重按。"""
+    frames = [(100, POWDER), (100.1, POWDER), (100.15, None), (100.2, NANO), (100.25, NANO),
+              (100.3, NANO), (100.4, NANO), (100.7, NANO)]
+    taps = []
+    for stamp, row in frames:
+        scene.show(stamp, row)
+        scene.walker._try_pickup(moving=True)
+        taps.append(len(scene.worker.method_calls))
+    assert taps == [0, 1, 1, 1, 2, 2, 2, 3]
+    assert scene.walker.pickups == 1
+
+
+def test_fast_round_skips_locate_until_time_limit(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
+    """拾取物在选中行时只走快轮，不定位；满 0.6 秒交回完整一轮。"""
+    walker = scene.walker
+    scene.target('box')
+    walker.last_position = (50.0, 0.0)
+    monkeypatch.setattr(walker, 'locate', Mock(side_effect=RuntimeError('完整一轮')))
+    monkeypatch.setattr(walker, '_check_hud', Mock(return_value=None))
+    statuses = []
+    for stamp, row in ((100, POWDER), (100.1, POWDER), (100.2, None), (100.3, NANO)):
+        scene.show(stamp, row)
+        statuses.append(walker._move_toward().status)
+    assert statuses == ['快轮等拾取物判稳', '快轮已点按F拾取', '快轮等列表重排', '快轮等拾取物判稳']
+    scene.show(100.7, NANO)
+    with pytest.raises(RuntimeError, match='完整一轮'):
+        walker._move_toward()
+
+
+def test_fast_round_off_near_beacon_while_holding_forward(scene: Scene) -> None:
+    """按住前进走向 20px 内的途径点时不走快轮，避免冲过到点半径。"""
+    walker = scene.walker
+    scene.target('beacon')
+    scene.worker.forward_step_active.return_value = False
+    scene.worker.forward_held_seconds.return_value = 1.0
+    scene.show(100, POWDER)
+    walker.last_position = (15.0, 0.0)
+    assert walker._pickup_fast_round(walker._current_point()) is None
+    walker.last_position = (30.0, 0.0)
+    assert walker._pickup_fast_round(walker._current_point()) is not None
+
+
+def test_hud_throttled_when_located_but_forced_on_locate_fail(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """定位成功时暂停菜单检查按 0.5 秒节流；定位失败那一轮不看节流，必查。"""
+    walker = scene.walker
+    find = Mock(return_value=Mock(is_success=False))
+    monkeypatch.setattr(walker, 'round_by_find_area', find)
+    checks = []
+    for stamp, force in ((100, False), (100.2, False), (100.45, False), (100.5, False),
+                         (100.6, True), (100.7, False), (101.1, False)):
+        scene.show(stamp, None)
+        walker._check_hud(force=force)
+        checks.append(find.call_count)
+    assert checks == [1, 1, 1, 2, 3, 3, 4]
+
+
+def test_pause_menu_found_on_locate_fail_round(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
+    """节流期内定位失败，当轮就查到暂停菜单并停下。"""
+    walker = scene.walker
+    scene.target('beacon')
+    walker.last_position = (5.0, 0.0)
+    walker.hud_checked_at = 100.0
+    paused = Mock(is_success=True)
+    find = Mock(return_value=paused)
+    monkeypatch.setattr(walker, 'round_by_find_area', find)
+    monkeypatch.setattr(bagel_operation, 'bagel_result', lambda *_: None)
+    monkeypatch.setattr(walker, 'locate', Mock(return_value=None))
+    scene.show(100.1, None)
+    assert walker._move_toward().status == '移动中打开了暂停菜单'
+    find.assert_called_once()
+
+
+def test_short_step_waits_for_frame_after_rest(scene: Scene) -> None:
+    """碎步只在松键加停顿之后拍的截图上迈步，主线轮次再快也不提前。"""
+    walker = scene.walker
+    scene.worker.forward_step_active.return_value = False
+    scene.worker.forward_released_at = 100.0
+    statuses = []
+    for stamp in (100.01, 100.05, 100.09, 100.1):
+        scene.show(stamp, None)
+        statuses.append(walker._short_step().status)
+    assert statuses == ['前进停顿中'] * 4
+    scene.worker.step_forward.assert_not_called()
+    scene.show(100.0 + STEP_REST_SECONDS + 0.005, None)
+    assert walker._short_step().status == '短步前进'
+    scene.worker.step_forward.assert_called_once_with(0.10)
+
+
+def test_box_f_not_retapped_while_panel_opening(scene: Scene) -> None:
+    """面板开着时再按 F 是全部拾取：点按后 0.4 秒内只轮询，提示还在也不重按。"""
+    box = PromptRow(555, 'box', '公文包')
+    walker = scene.walker
+    for stamp in (100, 100.1, 100.2, 100.3, 100.4):
+        scene.show(stamp, box)
+        walker._press_f('box')
+    scene.worker.tap_interact.assert_called_once_with(INTERACT_TAP_SECONDS)
+    for stamp in (100.6, 100.7):
+        scene.show(stamp, box)
+        walker._press_f('box')
+    assert scene.worker.tap_interact.call_count == 2
+
+
+def test_pick_all_rest_skips_empty_and_finishes_early_when_cleared(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """结果区已空跳过全部拾取；有物时按一次 F，清空后提前放行，未清空到上限放行。"""
+    walker = scene.walker
+    walker.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
+    walker._last_result_centers = (Point(1353, 256),)
+    scene.panels.update({'搜查容器标题', '搜查完成'})
+    occupied = [False]
+    monkeypatch.setattr(route_walker, 'slot_occupied', lambda *_: occupied[0])
+
+    # 结果区已空：直接跳过
+    assert walker.pick_all_rest().status == '结果区已空，跳过'
+    assert walker.pickup_presses == 0
+    scene.worker.tap_interact.assert_not_called()
+
+    # 有物 → 点按 F，0.10s 清空即提前放行
+    occupied[0] = True
+    scene.now = 200.0
+    assert walker.pick_all_rest().result == OperationRoundResultEnum.WAIT
+    assert walker.pickup_presses == 1
+    scene.worker.tap_interact.assert_called_once_with(INTERACT_TAP_SECONDS)
+    occupied[0] = False
+    scene.now = 200.10
+    assert walker.pick_all_rest().status == '全部拾取已清空'
+
+    # 背包满一直未清空 → 满 2.0s 上限放行（手柄长按占用 0.9s，旧 0.4s 会在按住期间提前放行）
+    occupied[0] = True
+    scene.now = 300.0
+    assert walker.pick_all_rest().result == OperationRoundResultEnum.WAIT
+    scene.now = 301.20
+    assert walker.pick_all_rest().result == OperationRoundResultEnum.WAIT
+    scene.now = 302.01
+    assert walker.pick_all_rest().status == '已点按全部拾取'
+
+
+def test_organize_in_panel_last_container_and_followup_pickup(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """非末容器跳过；末容器就地整理；后续途径点再拾取重新触发兜底；DEFEAT 透传。"""
+    walker = scene.walker
+    walker.organize_backpack = True
+    walker.pickup_presses = 1
+    walker.routes = [BagelRoute('r', '测试', 's', points=[
+        BagelRoutePoint(0, 0, '测试/L', 'box'),
+        BagelRoutePoint(10, 0, '测试/L', 'box'),
+        BagelRoutePoint(20, 0, '测试/L', BEACON),
+    ])]
+    outcomes: list[OperationResult] = []
+    calls: list[dict[str, object]] = []
+
+    def fake_op(ctx, **kwargs):
+        calls.append(kwargs)
+        op = Mock()
+        op.last_screenshot = None
+        op.execute.return_value = outcomes.pop(0)
+        return op
+
+    monkeypatch.setattr(route_walker, 'BagelOrganizeBackpack', fake_op)
+
+    # 第 1 个容器后面还有容器：不整理
+    walker.cursor = 0
+    assert walker.organize_in_panel().status == '无需容器内整理'
+    assert calls == []
+
+    # 第 2 个容器后面只有途径点：就地整理成功
+    walker.cursor = 1
+    outcomes.append(OperationResult(True, BagelOrganizeBackpack.STATUS_DONE))
+    assert walker.organize_in_panel().status == '容器内背包整理完成'
+    assert calls[-1]['in_search_panel'] is True
+    assert not walker.needs_backpack_organize
+
+    # 收尾途径点路上又捡了东西：退出前重新需要兜底整理
+    walker.pickup_presses += 1
+    assert walker.needs_backpack_organize
+
+    # 末尾现场容器：整理失败保留兜底；DEFEAT 透传失败
+    walker.cursor = 3
+    outcomes.append(OperationResult(False, '搜查面板已关闭'))
+    assert walker.organize_in_panel().status == '容器内整理跳过'
+    assert walker.needs_backpack_organize
+
+    outcomes.append(OperationResult(False, BagelOperation.STATUS_DEFEATED))
+    defeat = walker.organize_in_panel()
+    assert defeat.is_fail and defeat.status == BagelOperation.STATUS_DEFEATED
+
+
+def test_organize_backpack_in_search_panel_and_empty_recheck(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """容器内模式不按 B/esc，失败直接透传；刚全部拾取后 0 件先复核一帧再跳过。"""
+    ctx = Mock()
+    clock = [100.0]
+    monkeypatch.setattr(organize_backpack.time, 'monotonic', lambda: clock[0])
+    op = BagelOrganizeBackpack(ctx, in_search_panel=True, pickup_at=99.9)
+    op.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
+    monkeypatch.setattr(bagel_operation, 'bagel_result', lambda *_: None)
+
+    # 面板已关闭：直接失败、不按 B/esc，关闭节点透传失败
+    monkeypatch.setattr(op, '_has', lambda *_: False)
+    opened = op.open_backpack()
+    assert opened.is_fail
+    op._previous_round_result = opened
+    assert op.close_backpack().is_fail
+    ctx.controller.btn_press.assert_not_called()
+
+    # 面板开着、刚按过全部拾取且读到 0 件：先复核一帧再完成，结束不按 esc
+    monkeypatch.setattr(op, '_has', lambda area, *_: area in {'搜查安全箱', '搜查容器标题'})
+    monkeypatch.setattr(op, '_find_header', lambda: (480, 0))
+    assert op.open_backpack().is_success
+    assert op.locate_grid().result == OperationRoundResultEnum.WAIT
+    done = op.locate_grid()
+    assert done.is_success and done.status == op.STATUS_DONE
+    op._previous_round_result = done
+    monkeypatch.setattr(organize_backpack, 'record_safe_items', Mock())
+    assert op.close_backpack().is_success
+    ctx.controller.btn_press.assert_not_called()
+
+
+def test_container_title_single_ocr_matches_all_variants() -> None:
+    """「搜查容器标题」五个同坐标关键词合并为单次 OCR 识别。"""
+    ctx = Mock()
+    areas = {
+        '搜查容器标题': Mock(pc_rect=(1290, 140, 1745, 195), color_range=None, text='箱', lcs_percent=0.7),
+        '搜查容器标题_包': Mock(text='包', lcs_percent=0.7),
+        '搜查容器标题_柜': Mock(text='柜', lcs_percent=0.7),
+        '搜查容器标题_搜索物资': Mock(text='搜索物资', lcs_percent=0.6),
+        '搜查容器标题_医疗站': Mock(text='医疗站', lcs_percent=0.6),
+    }
+    ctx.screen_loader.get_area.side_effect = lambda _screen, name: areas.get(name)
+    ctx.ocr_service.get_ocr_result_list.return_value = [Mock(data='搜索物资')]
+    op = BagelOperation(ctx, op_name='test')
+    op.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
+    assert op._has('搜查容器标题') is True
+    assert ctx.ocr_service.get_ocr_result_list.call_count == 1
+
+
+def test_cruise_stop_turn_hysteresis(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
+    """巡航偏差 >16 度才停车，停车后降回 <=10 度恢复前进；未停车时按边走边转提交。"""
+    walker = scene.walker
+    pt = BagelRoutePoint(100.0, 0.0, '测试层', BEACON)
+    scene.worker.hold_forward.return_value = False
+    scene.worker.forward_held_seconds.return_value = None
+    angle = [14.0]
+    monkeypatch.setattr(walker, 'player_angle', lambda: angle[0])
+
+    # 行进中 14 度（<=16）：不停车，cruise_only=True
+    assert walker._cruise(pt, (0.0, 0.0)).status == '冲刺前进'
+    assert scene.worker.submit_turn.call_args.kwargs['cruise_only'] is True
+
+    # 偏到 17 度（>16）：松键停车，cruise_only=False
+    angle[0] = 17.0
+    assert walker._cruise(pt, (0.0, 0.0)).status.startswith('停车等转向')
+    assert scene.worker.submit_turn.call_args.kwargs['cruise_only'] is False
+
+    # 回到 12 度（仍 >10）：保持停车，不反复启停
+    angle[0] = 12.0
+    assert walker._cruise(pt, (0.0, 0.0)).status.startswith('停车等转向')
+
+    # 降回 9 度（<=10）：恢复前进
+    angle[0] = 9.0
+    assert walker._cruise(pt, (0.0, 0.0)).status == '冲刺前进'
+
+
+def test_slow_step_turn_dispatch_during_step_wait(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """慢步等待期：8px 外按键态分流；8px 内临近到点不抢发微调，仅停顿期 >60 度提前全速转。"""
+    walker = scene.walker
+    pt_far = BagelRoutePoint(9.0, 0.0, '测试层', BEACON)
+    pt_near = BagelRoutePoint(5.0, 0.0, '测试层', BEACON)
+    angle = [10.0]
+    monkeypatch.setattr(walker, 'player_angle', lambda: angle[0])
+
+    # 8px 外 + 短按进行中 + 小偏差（10 度 <=16）：提交边走边转
+    scene.worker.forward_step_active.return_value = True
+    assert walker._slow_step(pt_far, (0.0, 0.0)).status == '等待本次前进短按结束'
+    scene.worker.submit_turn.assert_called_once_with(0.0, cruise_only=True, deadband=5.0)
+
+    # 8px 外 + 短按进行中 + 大偏差（136 度 >16）：不抢发 15 度碎转
+    scene.worker.submit_turn.reset_mock()
+    angle[0] = 136.0
+    assert walker._slow_step(pt_far, (0.0, 0.0)).status == '等待本次前进短按结束'
+    scene.worker.submit_turn.assert_not_called()
+
+    # 8px 外 + 已松键进入停顿期 + 大偏差（136 度）：直接提交全速停车转（cruise_only=False）
+    scene.worker.forward_step_active.return_value = False
+    scene.worker.forward_released_at = 100.0
+    walker.last_screenshot_time = 100.05
+    assert walker._slow_step(pt_far, (0.0, 0.0)).status == '前进停顿中'
+    scene.worker.submit_turn.assert_called_once_with(0.0, cruise_only=False, deadband=5.0)
+
+    # 8px 内 + 短按进行中 + 小偏差（10 度）：不抢发微调占坑
+    scene.worker.submit_turn.reset_mock()
+    scene.worker.forward_step_active.return_value = True
+    angle[0] = 10.0
+    assert walker._slow_step(pt_near, (0.0, 0.0)).status == '等待本次前进短按结束'
+    scene.worker.submit_turn.assert_not_called()
+
+    # 8px 内 + 已松键停顿期 + <=60 度偏差（25 度）：不抢发微调占坑
+    scene.worker.forward_step_active.return_value = False
+    angle[0] = 25.0
+    assert walker._slow_step(pt_near, (0.0, 0.0)).status == '前进停顿中'
+    scene.worker.submit_turn.assert_not_called()
+
+    # 8px 内 + 已松键停顿期 + >60 度大偏差（95 度）：提前全速停车转
+    angle[0] = 95.0
+    assert walker._slow_step(pt_near, (0.0, 0.0)).status == '前进停顿中'
+    scene.worker.submit_turn.assert_called_once_with(0.0, cruise_only=False, deadband=5.0)
+
+
+def test_encounter_waits_for_navigation_and_resumes_same_point(scene: Scene):
+    walker, worker = scene.walker, scene.worker
+    scene.target(BEACON)
+    scene.show(100, None)
+    walker._enter_point(0, 0)
+    layer = walker.locator.locators[0]
+    layer.map_id = '雅努斯幻境'
+    walker.locator.lock_map(layer.map_id)
+    old_locator = walker.locator
+    old_locator._current = 0
+    old_locator._last_center = (42, 42)
+    walker.combat = Mock()
+    walker.combat.seen.return_value = True
+    worker.movement_idle = False
+
+    assert walker.navigate().status == '等待路线按键释放'
+    walker.combat.fight.assert_not_called()
+    worker.submit_turn.assert_called_once_with(None)
+    worker.release_all.assert_called_once()
+
+    scene.show(100.1, None)
+    worker.movement_idle = True
+    worker.instant_idle = False
+    assert walker.navigate().status == '等待路线按键释放'
+    walker.combat.fight.assert_not_called()
+
+    scene.show(100.2, None)
+    worker.instant_idle = True
+    walker.combat.fight.return_value = 'cleared'
+    assert walker.navigate().status == '战斗结束，重新定位'
+    assert walker.cursor == 0 and walker.route_index == 0
+    assert walker.locator is not old_locator and walker.locator.map_id == layer.map_id
+    assert walker.locator.current is None
+    worker.hold_forward.assert_not_called()
+
+
+def test_result_page_stops_the_walker_as_extraction_or_defeat(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A VICTORY page is an extraction, not a defeat; only the title tells them apart."""
+    import json
+    from pathlib import Path
+
+    walker = scene.walker
+    walker.ctx.controller.background_mode = True
+    scene.target('pickup')
+    walker.last_position = (0.0, 0.0)
+    monkeypatch.setattr(walker, 'locate', lambda: None)
+    monkeypatch.setattr(walker, '_pickup_fast_round', lambda point: None)
+    monkeypatch.setattr(walker, '_recover_pickup_panel', lambda: None)
+
+    def show(name: str) -> None:
+        path = Path(__file__).parent / 'fixtures/bagel' / f'{name}.json'
+        data = json.loads(path.read_text(encoding='utf-8'))
+        rows = [(row['text'], Rect(x, y, x + w, y + h))
+                for row in data.get('result', data)['ocr'] for x, y, w, h in [row['rect']]]
+
+        def read_rows(image, rect, **_):
+            return [SimpleNamespace(data=text, center=box.center) for text, box in rows
+                    if rect.x1 <= box.x1 and box.x2 <= rect.x2 and rect.y1 <= box.y1 and box.y2 <= rect.y2]
+
+        walker.ctx.ocr_service.get_ocr_result_list = read_rows
+
+    show('result-victory-pad')
+    result = walker._move_toward()
+    assert result.is_fail and result.status == BagelOperation.STATUS_EXTRACTED
+    show('p9-run-result')
+    result = walker._move_toward()
+    assert result.is_fail and result.status == BagelOperation.STATUS_DEFEATED
+
+
+def test_time_budget_skips_containers_as_waypoints_and_latches(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """预算返回 skip 后容器点按途径点走；预算读不到时仍然保持跳过。"""
+    walker = scene.walker
+    walker.routes = [BagelRoute('r', '测试', 's', points=[
+        BagelRoutePoint(0, 0, '测试层', 'box'),
+        BagelRoutePoint(10, 0, '测试层', 'box'),
+        BagelRoutePoint(20, 0, '测试层', EXTRACT),
+    ])]
+    walker.cursor = 0
+    walker.route_index = 0
+    walker.last_position = (0.0, 0.0)
+    budget = Mock()
+    budget.decision.return_value = 'skip'
+    walker.budget = budget
+    monkeypatch.setattr(walker, '_check_hud', Mock(return_value=None))
+    monkeypatch.setattr(walker, 'result_fail_status', lambda: None)
+    monkeypatch.setattr(walker, 'locate',
+                        lambda: (walker._current_point().x, walker._current_point().y))
+
+    scene.show(100, None)
+    result = walker._move_toward()
+    assert result.is_success and result.status == '已到点'
+    assert walker.cursor == 1
+    scene.worker.tap_interact.assert_not_called()
+    scene.worker.hold_interact.assert_not_called()
+
+    # 第二个容器：预算仍说 skip，这一轮定位丢失，游标不能推进
+    monkeypatch.setattr(walker, 'locate', lambda: None)
+    scene.show(100.2, None)
+    assert walker._move_toward().result == OperationRoundResultEnum.WAIT
+    assert walker.cursor == 1
+
+    # 预算读不到（None）也不再交互，照样当途径点走到
+    budget.decision.return_value = None
+    monkeypatch.setattr(walker, 'locate', lambda: (10.0, 0.0))
+    scene.show(100.3, None)
+    result = walker._move_toward()
+    assert result.is_success and result.status == '已到点'
+    assert walker.cursor == 2
+    assert [args.args for args in budget.decision.call_args_list] == [
+        (100, 2), (100.2, 1), (100.3, 1),
+    ]
+    budget.observe.assert_called_with(walker.ctx, walker.last_screenshot, 100.3)
+
+
+def test_time_budget_exit_stops_inputs_and_returns_time_low(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """预算判定 exit 时先松键清空输入，再返回时间不足；读不到预算时照常移动。"""
+    walker = scene.walker
+    walker.routes = [BagelRoute('r', '测试', 's', points=[
+        BagelRoutePoint(0, 0, '测试层', BEACON),
+    ])]
+    walker.cursor = 0
+    walker.route_index = 0
+    walker.last_position = (0.0, 0.0)
+    budget = Mock()
+    budget.decision.return_value = 'exit'
+    walker.budget = budget
+    monkeypatch.setattr(walker, '_check_hud', Mock(return_value=None))
+    monkeypatch.setattr(walker, 'locate', lambda: (0.0, 0.0))
+
+    scene.show(100, None)
+    result = walker._move_toward()
+    assert result.is_fail and result.status == walker.STATUS_TIME_LOW
+    assert walker.cursor == 0
+    scene.worker.stop_forward.assert_called()  # _release_forward() + _stop_sprint()
+    scene.worker.stop_backward.assert_called_once_with()
+    scene.worker.submit_turn.assert_called_with(None)
+    scene.worker.release_all.assert_called_once_with()
+    scene.worker.hold_forward.assert_not_called()
+    scene.worker.step_forward.assert_not_called()
+    scene.worker.tap_interact.assert_not_called()
+
+    budget.decision.return_value = None
+    scene.show(100.2, None)
+    result = walker._move_toward()
+    assert result.is_success and result.status == '已到点'
+
+
+def test_dispatch_accepts_arrival_from_small_step_node() -> None:
+    """碎步移动到点必须能回点调度：跳过锁存在碎步逼近途中把容器点变成途径点，
+    到点状态从「碎步移动」发出，点调度没有这条边就会断链判走完。"""
+    edges = getattr(BagelRouteWalker.dispatch, 'operation_edge_annotation', [])
+    incoming = {(edge.node_from_name, edge.status) for edge in edges}
+    assert ('碎步移动', '已到点') in incoming
+    assert ('碎步移动', '跳过此点') in incoming
+
+
+def test_budget_skip_mid_small_step_arrives_as_waypoint(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """碎步逼近容器途中预算翻 skip：同一轮起按途径点处理，到点回 '已到点'，
+    不点按 F，游标推进；之后真实点调度节点把下一个点分派出去。"""
+    walker = scene.walker
+    walker.routes = [BagelRoute('r', '测试', 's', points=[
+        BagelRoutePoint(2.5, 0, '测试层', 'box'),
+        BagelRoutePoint(30, 0, '测试层', 'beacon'),
+    ])]
+    walker.cursor = 0
+    walker.route_index = 0
+    walker.last_position = (0.0, 0.0)
+    walker.skip_containers = True  # 锁在上一轮已翻，本轮进碎步后第一轮移动
+    budget = Mock()
+    budget.decision.return_value = None
+    walker.budget = budget
+    monkeypatch.setattr(walker, '_check_hud', Mock(return_value=None))
+    monkeypatch.setattr(walker, 'result_fail_status', lambda: None)
+    monkeypatch.setattr(walker, 'locate', lambda: (0.2, 0.0))
+
+    scene.show(100, MECHANICAL)  # 提示即便可见也不许转入交互
+    result = walker._move_toward()
+    assert result.is_success and result.status == '已到点'
+    assert walker.cursor == 1
+    scene.worker.tap_interact.assert_not_called()
+    scene.worker.hold_interact.assert_not_called()
+
+    dispatched = walker.dispatch()
+    assert dispatched.is_success and dispatched.status == '下一格是途径点'
+
+
+def test_budget_counts_only_containers_not_doors_or_elevators(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """剩余交互数只算容器点：门、电梯、房卡门、途径点、撤离点都不算。"""
+    walker = scene.walker
+    walker.routes = [BagelRoute('r', '测试', 's', points=[
+        BagelRoutePoint(0, 0, '测试层', 'box'),
+        BagelRoutePoint(10, 0, '测试层', 'door'),
+        BagelRoutePoint(20, 0, '测试层', 'elevator'),
+        BagelRoutePoint(30, 0, '测试层', KEYCARD_DOOR),
+        BagelRoutePoint(40, 0, '测试层', 'mechanical_safe'),
+        BagelRoutePoint(50, 0, '测试层', 'crate'),
+        BagelRoutePoint(60, 0, '测试层', 'beacon'),
+        BagelRoutePoint(70, 0, '测试层', EXTRACT),
+    ])]
+    walker.cursor = 0
+    walker.route_index = 0
+    # box + mechanical_safe + crate = 3；door、elevator、keycard_door、beacon、extract 不计入
+    assert walker._remaining_interactions() == 3
+    walker.cursor = 1
+    assert walker._remaining_interactions() == 2
+    walker.cursor = 5
+    assert walker._remaining_interactions() == 1
+    walker.cursor = 6
+    assert walker._remaining_interactions() == 0
+
+    # 走一轮真实移动，确认预算收到的就是容器数而不是全部交互点
+    walker.routes = [BagelRoute('r', '测试', 's', points=[
+        BagelRoutePoint(0, 0, '测试层', 'beacon'),
+        BagelRoutePoint(10, 0, '测试层', 'door'),
+        BagelRoutePoint(20, 0, '测试层', 'box'),
+    ])]
+    walker.cursor = 0
+    walker.last_position = (0.0, 0.0)
+    budget = Mock()
+    budget.decision.return_value = None
+    walker.budget = budget
+    monkeypatch.setattr(walker, '_check_hud', Mock(return_value=None))
+    monkeypatch.setattr(walker, 'result_fail_status', lambda: None)
+    monkeypatch.setattr(walker, 'locate', lambda: (0.0, 0.0))
+
+    scene.show(100, None)
+    walker._move_toward()
+    assert budget.decision.call_args_list[0].args == (100, 1)
+
+
+def test_skip_latch_blocks_route_end_container_but_not_door(
+    scene: Scene,
+) -> None:
+    """路线末尾的现场交互判断：跳过锁存在时只看到门，容器不再发起交互。"""
+    walker = scene.walker
+    walker.routes = [BagelRoute('r', '测试', 's', points=[
+        BagelRoutePoint(0, 0, '测试层', 'beacon'),
+    ])]
+    walker.cursor = 1  # 游标已走过末点，_current_point() 为 None
+    walker.route_index = 0
+    walker.skip_containers = True
+
+    scene.show(100, None, PromptRow(555, 'box', '公文包'))
+    assert walker._nearby_kind() is None
+    scene.show(100.1, None, DOOR)
+    assert walker._nearby_kind() == 'door'
+
+    walker.skip_containers = False
+    scene.show(100.2, None, PromptRow(555, 'box', '公文包'))
+    assert walker._nearby_kind() == 'box'
+
+
+def _box_scene(scene: Scene) -> BagelRouteWalker:
+    """游标停在普通箱子点上，按类型交互节点正在处理它。"""
+    walker = scene.walker
+    scene.target('box')
+    walker.cursor = 0
+    walker.route_index = 0
+    return walker
+
+
+def test_box_prompt_vanish_returns_to_small_step(scene: Scene) -> None:
+    """2026-11-27 二次实机：4.5px 处提示出现后点按 F 一次，提示随即消失。
+
+    不再原地空转等选中行到超时判失败，提示整列稳定消失 0.5 秒即回碎步移动重新靠近。
+    """
+    walker = _box_scene(scene)
+    box = PromptRow(555, 'box', '普通箱子')
+    # 提示可见、选中行稳定后点按 F 一次（事故时序）。
+    for stamp in (100.0, 100.1, 100.2):
+        scene.show(stamp, box)
+        walker._press_f('box')
+    scene.worker.tap_interact.assert_called_once_with(INTERACT_TAP_SECONDS)
+    # 提示整列消失：先等满 0.4 秒点按结果窗，再持续 0.5 秒无提示才判消失。
+    scene.show(100.9, None)
+    result = walker._press_f('box')
+    assert result.status != '提示消失'
+    scene.show(101.3, None)
+    assert walker._press_f('box').status != '提示消失'
+    scene.show(101.5, None)
+    result = walker._press_f('box')
+    assert result.status == '提示消失'
+    assert result.is_success
+    assert walker.box_reapproach_count == 1
+    # 重新靠近要的现场：种类清空、选行重计、移动节点的小步计时重来。
+    assert walker.current_kind is None
+    assert walker.select_since is None
+    assert walker.small_step_since is None
+
+
+def test_box_prompt_single_frame_flicker_is_not_vanish(scene: Scene) -> None:
+    """提示整列消失不足 0.5 秒就回来，不触发重新靠近。"""
+    walker = _box_scene(scene)
+    scene.show(100.0, None)
+    walker._press_f('box')
+    scene.show(100.3, None)
+    walker._press_f('box')
+    scene.show(100.4, PromptRow(555, 'box', '普通箱子'))
+    result = walker._press_f('box')
+    assert result.status != '提示消失'
+    assert walker.box_reapproach_count == 0
+    assert walker.box_prompt_missing_since is None
+
+
+def test_box_prompt_vanish_needs_a_real_route_point(scene: Scene) -> None:
+    """路线走完后的现场交互没有可回的点：提示消失也维持原等待逻辑。"""
+    walker = scene.walker
+    walker.routes = [BagelRoute('r', '测试', 's', points=[BagelRoutePoint(0, 0, '测试层', 'box')])]
+    walker.cursor = 1  # 游标已走过末点，_current_point() 为 None
+    walker.route_index = 0
+    for stamp in (100.0, 100.3, 100.6, 101.0):
+        scene.show(stamp, None)
+        result = walker._press_f('box')
+    assert result.status != '提示消失'
+    assert walker.box_reapproach_count == 0
+
+
+def test_box_reapproach_limit_falls_back_to_wait(scene: Scene) -> None:
+    """重新靠近次数用完后不再回碎步移动，按原逻辑等选中行直到超时。"""
+    walker = _box_scene(scene)
+    walker.box_reapproach_count = 3  # BOX_PROMPT_LOST_LIMIT
+    scene.show(100.0, None)
+    walker._press_f('box')
+    scene.show(100.6, None)
+    result = walker._press_f('box')
+    assert result.status != '提示消失'
+    assert walker.box_reapproach_count == 3
+
+
+def test_box_reapproach_count_resets_per_point(scene: Scene) -> None:
+    """换点（面板打开后）时重新靠近次数清零，不带进下一个箱子。"""
+    walker = _box_scene(scene)
+    walker.box_reapproach_count = 2
+    walker.box_prompt_missing_since = 100.0
+    walker._reset_point_state()
+    assert walker.box_reapproach_count == 0
+    assert walker.box_prompt_missing_since is None
+
+
+def test_box_prompt_vanish_close_waits_in_place(scene: Scene) -> None:
+    """2026-11-27 四次实机：2.0px 处提示消失是闪烁不是缺席，原地等复现；
+    回移动节点反而在贴脸距离上镜头狂转、角色被搅到 19px 外。"""
+    walker = _box_scene(scene)
+    walker.position = (1.0, 1.0)  # 距 (0,0) 点约 1.4px，贴脸
+    walker.current_kind = 'box'
+    box = PromptRow(555, 'box', '普通箱子')
+    for stamp in (100.0, 100.1, 100.2):
+        scene.show(stamp, box)
+        walker._press_f('box')
+    scene.worker.tap_interact.assert_called_once_with(INTERACT_TAP_SECONDS)
+    # 提示消失：0.5 秒确认窗内不动作
+    scene.show(100.9, None)
+    assert walker._press_f('box').status != '提示消失'
+    # 确认窗满、进入原地等复现：不回碎步移动、不计重靠近次数
+    scene.show(101.5, None)
+    result = walker._press_f('box')
+    assert result.status == '提示消失，原地等待复现'
+    assert walker.box_reapproach_count == 0
+    assert walker.current_kind == 'box'  # 原地等不清交互种类，只有移动重靠近才清
+    scene.worker.submit_turn.assert_called_with(None)
+    # 等待中提示复现：照常重新选行，等待状态清零
+    scene.show(101.7, box)
+    walker._press_f('box')
+    assert walker.box_prompt_wait_since is None
+    assert walker.box_prompt_missing_since is None
+
+
+def test_box_prompt_close_wait_expiry_falls_back_to_reapproach(scene: Scene) -> None:
+    """原地等满 2 秒提示仍不复现，才回碎步移动重新靠近。"""
+    walker = _box_scene(scene)
+    walker.position = (1.0, 1.0)
+    box = PromptRow(555, 'box', '普通箱子')
+    for stamp in (100.0, 100.1, 100.2):
+        scene.show(stamp, box)
+        walker._press_f('box')
+    scene.show(100.9, None)
+    walker._press_f('box')
+    # 原地等复现期间
+    scene.show(101.5, None)
+    assert walker._press_f('box').status == '提示消失，原地等待复现'
+    # 等满 2 秒（从提示消失算起）：转为移动重靠近，计第 1 次
+    scene.show(103.0, None)
+    result = walker._press_f('box')
+    assert result.status == '提示消失'
+    assert walker.box_reapproach_count == 1
+    assert walker.box_prompt_wait_since is None
+
+
+def test_box_prompt_vanish_far_skips_the_close_wait(scene: Scene) -> None:
+    """距离超过 6px 时提示消失是离席不是闪烁，直接回移动节点，不原地等。"""
+    walker = _box_scene(scene)
+    walker.position = (10.0, 10.0)  # 距 (0,0) 点约 14px
+    box = PromptRow(555, 'box', '普通箱子')
+    for stamp in (100.0, 100.1, 100.2):
+        scene.show(stamp, box)
+        walker._press_f('box')
+    scene.show(100.9, None)
+    walker._press_f('box')
+    scene.show(101.5, None)
+    result = walker._press_f('box')
+    assert result.status == '提示消失'
+    assert walker.box_reapproach_count == 1
+    assert walker.box_prompt_wait_since is None
+
+
+def test_press_f_saves_the_decision_frame_for_the_first_taps(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
+    """点按 F 的决策帧逐次存盘（每点前 3 次），供实机分辨吃键/打断/闪避。"""
+    walker = _box_scene(scene)
+    saved = []
+    monkeypatch.setattr(
+        route_walker, 'save_screenshot',
+        lambda ctx, image, prefix: saved.append(prefix) or None,
+    )
+    box = PromptRow(555, 'box', '普通箱子')
+    # 第一次点按：两帧判稳后发出，存第一张决策帧
+    for stamp in (100.0, 100.1):
+        scene.show(stamp, box)
+        walker._press_f('box')
+    assert saved == ['BagelTapF']
+    # 结果窗满后再次判稳点按：存第二张
+    for stamp in (100.7, 100.8, 100.9):
+        scene.show(stamp, box)
+        walker._press_f('box')
+    assert saved == ['BagelTapF', 'BagelTapF']
+
+
+def test_pickup_press_duration_is_long_in_pad_mode_and_tap_on_keyboard(scene: Scene) -> None:
+    """手柄模式拾取/全部拾取按 0.9 秒长按（进度环实证约 0.7s），键盘模式仍 0.12 秒点按。"""
+    walker = scene.walker
+    # 场景 harness 的 ctx 是 Mock：background_mode 是 Mock 而非 True → 键盘路径
+    assert walker._pickup_press_seconds() == INTERACT_TAP_SECONDS
+    walker.ctx.controller.background_mode = True
+    assert walker._pickup_press_seconds() == INTERACT_HOLD_SECONDS
+
+
+def test_angle_miss_closes_occluding_search_panel_on_positive_evidence(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-11-29 probe 9 实机事故：跳点后箱子交互迟到触发，面板在转向途中打开遮住
+    罗盘条，朝向连读 10s 失败整局判死。朝向丢失期间证据确凿（标题+安全箱标记都在）
+    必须就地关闭——先停前进清转向，关完朝向计时清零、游标不动继续导航。"""
+    walker = scene.walker
+    scene.panels.update(('搜查容器标题', '搜查安全箱'))
+    closed = []
+
+    class FakeClose:
+        def __init__(self, ctx):
+            self.last_screenshot = None
+            self.last_screenshot_time = 0.0
+
+        def execute(self):
+            closed.append(True)
+            return OperationResult(True, '已关闭搜查面板')
+
+    monkeypatch.setattr(route_walker, 'BagelCloseSearch', FakeClose)
+    scene.show(100.0, None)
+    result = walker._angle_miss_result(None)
+    assert result.status == '已关闭遮挡导航的搜查面板'
+    assert closed == [True]
+    # 关面板前必须停住：前进松开、转向清空（排队的转向不会在面板里乱打）
+    assert scene.worker.submit_turn.call_args.args[0] is None
+    # 朝向计时清零：下一轮读不到重新计满一个失败窗口，不会沿用关面板前的累计
+    assert walker.angle_miss_since is None
+
+
+def test_angle_miss_never_closes_without_positive_evidence(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
+    """未知画面（朝向读不到但没有任何面板证据）绝不调用关闭、绝不按 B——
+    贴墙/转视角的普通丢失行为不变：只松键等待，满 10s 才判失败。"""
+    walker = scene.walker
+    close_cls = Mock()
+    monkeypatch.setattr(route_walker, 'BagelCloseSearch', close_cls)
+    # 完全无证据
+    scene.show(100.0, None)
+    result = walker._angle_miss_result(None)
+    assert result.status.startswith('未识别到朝向')
+    close_cls.assert_not_called()
+    walker.ctx.controller.btn_press.assert_not_called()
+    # 部分证据（只有标题没有安全箱标记）也不算确凿，同样不碰
+    scene.panels.add('搜查容器标题')
+    scene.show(100.5, None)
+    walker._angle_miss_result(None)
+    close_cls.assert_not_called()
+    # 超时时限行为不变：无证据时满 10s 仍判失败
+    scene.panels.clear()
+    scene.show(111.0, None)
+    result = walker._angle_miss_result(None)
+    assert '识别不到镜头朝向' in result.status
+    close_cls.assert_not_called()
+    walker.ctx.controller.btn_press.assert_not_called()

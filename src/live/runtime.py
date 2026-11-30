@@ -336,7 +336,7 @@ class GameRuntime:
         if op == 'scroll':
             return backend.scroll(int(c['amount']), Point(c['x'], c['y']))
 
-    def analyze(self, image, command):
+    def analyze(self, image, command, source_size):
         from src.runtime.frame_geometry import normalize_bgr
         from src.diagnostics.recorder import private_frame
         from zzz_od.auto_battle.battle_presence import (align_combat_hud, find_enemy_health_bar,
@@ -344,7 +344,7 @@ class GameRuntime:
         context = self.gui.call(lambda: self.app.context)
         context.auto_battle_context.init_screen_area()
         screen = normalize_bgr(private_frame(image))
-        hud_screen = align_combat_hud(screen, image.shape[1::-1])
+        hud_screen = align_combat_hud(screen, source_size)
         # Use the same HUD gate as the running assistant, not an independent heuristic.
         hud = context.auto_battle_context.is_normal_attack_btn_available(hud_screen)
         result = {'attack_hud_visible': bool(hud), 'enemy_detection_skipped': not hud,

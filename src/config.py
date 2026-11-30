@@ -112,6 +112,7 @@ config = {
         ["src.tasks.app_tasks", "App_WitheredDomain"],        # 🕳️ 枯萎之都
         ["src.tasks.app_tasks", "App_LostVoid"],              # 🌌 迷失之地
         ["src.tasks.app_tasks", "App_WorldPatrol"],           # 🌍 锄大地
+        ["src.tasks.app_tasks", "App_Bagel"],                 # 🥯 贝果计划
         ["src.tasks.app_tasks", "App_SuibianTemple"],         # 🏪 随便观
         ["src.tasks.app_tasks", "App_IntelBoard"],            # 📋 情报板
         ["src.tasks.app_tasks", "App_CommissionAssistant"],   # 🤝 委托助手

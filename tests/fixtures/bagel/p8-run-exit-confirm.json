@@ -1,0 +1,106 @@
+{
+  "frame": {
+    "id": 10361,
+    "hwnd": 1445424,
+    "captured_at": 1795515376.4589732,
+    "source_size": [
+      3024,
+      1898
+    ],
+    "geometry": [
+      0,
+      0,
+      3024,
+      1898
+    ],
+    "age_seconds": 0.304,
+    "coordinate_size": [
+      1920,
+      1080
+    ]
+  },
+  "attack_hud_visible": false,
+  "enemy_detection_skipped": true,
+  "enemy_panel": null,
+  "enemy_arrow": null,
+  "chain_timer_visible": false,
+  "normal_world": false,
+  "capture_ready": true,
+  "interaction_class": "BackgroundGamepad",
+  "controller_frame_geometry": {
+    "source": [
+      3024,
+      1898
+    ],
+    "recognition": [
+      1920,
+      1080
+    ],
+    "scale": [
+      1.575,
+      1.7574074074074073
+    ]
+  },
+  "ocr": [
+    {
+      "text": "是否确认退出战斗？",
+      "confidence": 0.9921841025352478,
+      "rect": [
+        830,
+        488,
+        250,
+        32
+      ]
+    },
+    {
+      "text": "退出后仅保留安全箱内物资，其他物资将全部丢失",
+      "confidence": 0.9932075142860413,
+      "rect": [
+        708,
+        530,
+        500,
+        32
+      ]
+    },
+    {
+      "text": "取消",
+      "confidence": 0.9995907545089722,
+      "rect": [
+        798,
+        621,
+        58,
+        30
+      ]
+    },
+    {
+      "text": "确认",
+      "confidence": 0.9980578422546387,
+      "rect": [
+        1102,
+        621,
+        54,
+        30
+      ]
+    },
+    {
+      "text": "A",
+      "confidence": 0.7198043465614319,
+      "rect": [
+        922,
+        697,
+        28,
+        26
+      ]
+    },
+    {
+      "text": "选择",
+      "confidence": 0.997949481010437,
+      "rect": [
+        964,
+        699,
+        42,
+        22
+      ]
+    }
+  ]
+}

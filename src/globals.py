@@ -53,6 +53,13 @@ class Globals:
         if hasattr(exit_event, 'bind_stop'):
             exit_event.bind_stop(self)
         self._stop_on_session_end()
+        # 悬浮窗宿主必须在 GUI 主线程预建；录制节点跑在任务线程，首次录制前这里先碰一次。
+        # Qt 不可用/无界面时内部静默不建，不影响启动。
+        try:
+            from src.tasks.bagel_recorder_overlay import prime_recorder_overlay_owner
+            prime_recorder_overlay_owner()
+        except Exception as error:
+            logger.debug(f'预建贝果录制悬浮窗宿主跳过: {error}')
 
     def _stop_on_session_end(self):
         """Windows logoff/shutdown can end the process before the normal exit path runs."""

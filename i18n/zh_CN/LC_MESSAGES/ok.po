@@ -636,3 +636,90 @@ msgstr "洛克茜"
 
 msgid "reset_plan_times_each_run"
 msgstr "每次执行重置计划次数"
+
+msgid "mode"
+msgstr "运行模式"
+
+msgid "map"
+msgstr "地图"
+
+msgid "difficulty"
+msgstr "难度"
+
+msgid "max_success_rounds"
+msgstr "成功局数上限"
+
+msgid "max_consecutive_failures"
+msgstr "连续失败上限"
+
+msgid "blueprint_priority"
+msgstr "图纸优先"
+
+msgid "auto_clean_warehouse"
+msgstr "自动出售"
+
+msgid "sell_interval"
+msgstr "出售间隔局数"
+
+msgid "clean_mode"
+msgstr "出售规则"
+
+msgid "keycard_room"
+msgstr "房卡房间"
+
+msgid "keycard_reserve"
+msgstr "房卡保留数"
+
+msgid "auto_buy_keycard"
+msgstr "自动购买房卡"
+
+msgid "buy_keycard_count"
+msgstr "每次购买房卡数"
+
+msgid "default"
+msgstr "默认"
+
+msgid "custom"
+msgstr "自定义"
+
+msgid "windworn_motel_2f"
+msgstr "风蚀公路汽车旅馆二层"
+
+msgid "bunless_zhibangbang"
+msgstr "无力野人镇芝邦邦餐厅"
+
+msgid "bunless_storage_2f"
+msgstr "无力野人镇仓储中心二层板房"
+
+msgid "run"
+msgstr "跑刀"
+
+msgid "keycard"
+msgstr "开房卡"
+
+msgid "route_override"
+msgstr "指定路线"
+
+msgid "record"
+msgstr "录制路线"
+
+msgid "default:六昏街南站-默认"
+msgstr "六昏街南站-默认"
+
+msgid "default:工地深处-默认"
+msgstr "工地深处-默认"
+
+msgid "default:录像店-非高危"
+msgstr "录像店-非高危"
+
+msgid "default:录像店-默认"
+msgstr "录像店-默认"
+
+msgid "default:改建工程区-默认"
+msgstr "改建工程区-默认"
+
+msgid "default:白鸽工地站-非高危"
+msgstr "白鸽工地站-非高危"
+
+msgid "default:白鸽工地站-默认"
+msgstr "白鸽工地站-默认"

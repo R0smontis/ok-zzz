@@ -195,3 +195,38 @@ def test_invalid_matrix_options_do_not_save_or_activate_game(ui_task, monkeypatc
     saved.update.assert_not_called()
     saved.save.assert_not_called()
     ctx.init_for_application.assert_not_called()
+
+
+def test_bagel_panel_selects_recording_and_saved_route(ui_task, monkeypatch, tmp_path):
+    from PySide6.QtCore import QCoreApplication, QEvent, Qt
+    from PySide6.QtTest import QTest
+    from src.tasks.app_tasks import App_Bagel
+    from zzz_od.application.bagel.route import route_store
+    from zzz_od.application.bagel.route.route_model import BEACON, BagelRoutePoint
+
+    monkeypatch.setattr(route_store, 'get_plugin_data_dir', lambda _: tmp_path)
+    store = route_store.BagelRouteStore(None)
+    spawn = store.load_spawns()[0]
+    task, card = ui_task(App_Bagel)
+    card.show()
+    card.setExpand(True)
+    selected = card.config_widget_by_key['route_override'].combo_box
+    assert selected.findText('新录制路线') == -1
+    route = store.create_custom_route(
+        '新录制路线', spawn.spawn_id, points=[BagelRoutePoint(spawn.x, spawn.y, spawn.layer, BEACON)],
+    )
+    mode = card.config_widget_by_key['mode'].combo_box
+    assert mode.currentText() == '跑刀'
+    mode.setCurrentText('录制路线')
+    assert task.config['mode'] == 'record'
+    QTest.mouseClick(selected, Qt.MouseButton.LeftButton)
+    assert selected.dropMenu is not None
+    action = next(action for action in selected.dropMenu.actions() if action.text() == route.name)
+    item = selected.dropMenu.view.item(selected.findText(action.text()))
+    rect = selected.dropMenu.view.visualItemRect(item)
+    QTest.mouseClick(selected.dropMenu.view.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+    assert task.config['route_override'] == str(route.ref)
+    # 菜单设了 WA_DeleteOnClose；在卡片删除前先删掉它，避免长套件里延迟删除先访问已释放的父控件。
+    selected._closeComboMenu()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    _QT_APP.processEvents()

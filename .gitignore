@@ -20,6 +20,8 @@ cache/
 # Per-instance runtime state written by the app and tests.
 config/[0-9][0-9]/
 config/model.yml
+# 贝果计划的运行数据：自定义路线、路线记录、现场截图。
+/plugin_data/
 
 # 账号实例列表由应用首次启动时创建，属于用户数据，不随版本更新覆盖
 /config/one_dragon.yml

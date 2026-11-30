@@ -1,0 +1,206 @@
+{
+  "frame": {
+    "id": 10195,
+    "hwnd": 1445424,
+    "captured_at": 1795515289.4238517,
+    "source_size": [
+      3024,
+      1898
+    ],
+    "geometry": [
+      0,
+      0,
+      3024,
+      1898
+    ],
+    "age_seconds": 0.463,
+    "coordinate_size": [
+      1920,
+      1080
+    ]
+  },
+  "attack_hud_visible": false,
+  "enemy_detection_skipped": true,
+  "enemy_panel": null,
+  "enemy_arrow": null,
+  "chain_timer_visible": false,
+  "normal_world": false,
+  "capture_ready": true,
+  "interaction_class": "BackgroundGamepad",
+  "controller_frame_geometry": {
+    "source": [
+      3024,
+      1898
+    ],
+    "recognition": [
+      1920,
+      1080
+    ],
+    "scale": [
+      1.575,
+      1.7574074074074073
+    ]
+  },
+  "ocr": [
+    {
+      "text": "454/454",
+      "confidence": 0.9985189437866211,
+      "rect": [
+        250,
+        71,
+        72,
+        22
+      ]
+    },
+    {
+      "text": "121000PTG",
+      "confidence": 0.622189462184906,
+      "rect": [
+        77,
+        124,
+        344,
+        83
+      ]
+    },
+    {
+      "text": "UPROAR",
+      "confidence": 0.9841980338096619,
+      "rect": [
+        202,
+        185,
+        78,
+        14
+      ]
+    },
+    {
+      "text": "寻找携带信号探测器的敌人",
+      "confidence": 0.9978662133216858,
+      "rect": [
+        102,
+        220,
+        232,
+        26
+      ]
+    },
+    {
+      "text": "单次调查收益达到100K0/1",
+      "confidence": 0.9929637908935547,
+      "rect": [
+        72,
+        246,
+        284,
+        32
+      ]
+    },
+    {
+      "text": "助战物资",
+      "confidence": 0.998790442943573,
+      "rect": [
+        420,
+        280,
+        88,
+        26
+      ]
+    },
+    {
+      "text": "2",
+      "confidence": 0.6207572221755981,
+      "rect": [
+        1626,
+        274,
+        14,
+        24
+      ]
+    },
+    {
+      "text": "26.9m",
+      "confidence": 0.9976400136947632,
+      "rect": [
+        996,
+        296,
+        78,
+        28
+      ]
+    },
+    {
+      "text": "0",
+      "confidence": 0.9385309219360352,
+      "rect": [
+        1790,
+        339,
+        18,
+        20
+      ]
+    },
+    {
+      "text": "LT",
+      "confidence": 0.9640663862228394,
+      "rect": [
+        1218,
+        578,
+        34,
+        22
+      ]
+    },
+    {
+      "text": "助战物资",
+      "confidence": 0.9995828866958618,
+      "rect": [
+        1398,
+        576,
+        88,
+        26
+      ]
+    },
+    {
+      "text": "RT",
+      "confidence": 0.9821316599845886,
+      "rect": [
+        1763,
+        900,
+        26,
+        22
+      ]
+    },
+    {
+      "text": "隐匿",
+      "confidence": 0.9873055219650269,
+      "rect": [
+        178,
+        945,
+        32,
+        16
+      ]
+    },
+    {
+      "text": "X",
+      "confidence": 0.7959128022193909,
+      "rect": [
+        1444,
+        1030,
+        22,
+        16
+      ]
+    },
+    {
+      "text": "v",
+      "confidence": 0.6091172695159912,
+      "rect": [
+        1660,
+        1030,
+        20,
+        16
+      ]
+    },
+    {
+      "text": "RB",
+      "confidence": 0.9939082860946655,
+      "rect": [
+        1762,
+        1026,
+        32,
+        22
+      ]
+    }
+  ]
+}
