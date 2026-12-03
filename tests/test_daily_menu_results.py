@@ -1099,10 +1099,61 @@ def test_title_loading_states_route_through_enter_game(monkeypatch):
     assert result.is_fail and result.status==op.STATUS_AT_TITLE
 
 
+@pytest.mark.parametrize('hide_function_guide', [False, True])
+def test_daily_start_accepts_exploration_without_a_function_guide(monkeypatch, ctx, hide_function_guide):
+    from zzz_od.application.one_dragon_app.zzz_one_dragon_app import ZOneDragonApp
+    from zzz_od.operation.enter_game import game_startup
+
+    op = operation(ZOneDragonApp)
+    op.ctx.is_game_window_ready = True
+    op.ctx.screen_loader, op.ctx.tm = ctx.screen_loader, ctx.tm
+    op.screenshot = lambda: op.last_screenshot
+    fixture(op, 'wp-hollow-map')
+    if hide_function_guide:
+        op.last_screenshot[40:105, 1790:1870] = 0
+    monkeypatch.setattr(game_startup, '_game_process', lambda ctx: (4242, 200.0))
+
+    assert op.check_game_window().is_success
+
+    # The menu alone is not enough evidence that the player is in the world.
+    del op.ctx.entered_game_pid
+    op.last_screenshot[319:415, 1696:1858] = 0
+    assert op.check_game_window().status == op.STATUS_STARTING
+
+
+@pytest.mark.parametrize('force_login,already_login', [(False, False), (True, False), (True, True)])
+def test_enter_game_observes_world_after_manual_entry_without_skipping_account_switch(
+        monkeypatch, ctx, force_login, already_login):
+    from zzz_od.operation.enter_game import game_startup
+    from zzz_od.operation.enter_game.enter_game import EnterGame
+
+    op = operation(EnterGame)
+    op.force_login, op.already_login = force_login, already_login
+    op.ctx.screen_loader, op.ctx.tm = ctx.screen_loader, ctx.tm
+    fixture(op, 'wp-hollow-map')
+    op.check_game_data_updated = Mock(return_value=None)
+    op.check_enter_click_status_text = Mock(return_value=(None, None))
+    op.check_login_related = Mock(return_value=None)
+    op.match_login_error = Mock(return_value=None)
+    op.round_by_find_area = Mock(return_value=SimpleNamespace(is_success=False))
+    monkeypatch.setattr(game_startup, '_game_process', lambda ctx: (4242, 200.0))
+
+    result = op.check_screen()
+
+    if force_login and not already_login:
+        assert result.result == R.WAIT
+    else:
+        assert result.is_success and result.status == '大世界'
+    op.ctx.controller.btn_press.assert_not_called()
+    op.ctx.controller.click.assert_not_called()
+
+
 def test_enter_game_waits_out_a_slow_startup(monkeypatch):
     from zzz_od.operation.enter_game.enter_game import EnterGame
     from zzz_od.operation.enter_game import game_startup
     op=operation(EnterGame)
+    op.force_login = op.already_login = False
+    op.is_in_big_world = Mock(return_value=None)
     op.check_game_data_updated=lambda screen,back_to_check_screen: None
     op.check_enter_click_status_text=lambda screen,include_enter_click=False: (None,None)
     op.check_login_related=lambda screen: None
