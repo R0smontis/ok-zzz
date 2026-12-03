@@ -462,6 +462,13 @@ class Operation(OperationBase):
                 if self.ctx.run_context.is_context_pause:  # 有可能触发暂停的时候仍在执行指令 执行完成后 再次触发暂停回调 保证操作的暂停回调真正生效
                     self._on_pause()
             except Exception as e:
+                from src.navigation.popups import GameDataUpdatedInterrupt
+                if isinstance(e, GameDataUpdatedInterrupt):
+                    log.warning('%s 中止：%s', self.display_name, e)
+                    self._emit_debug_timeline(category="node", title=self.display_name,
+                                              detail=f"需要重新登录: {e}", level="ERROR")
+                    op_result = self.op_fail(str(e))
+                    break
                 round_result: OperationRoundResult = self.round_retry('异常')
                 if self.last_screenshot is not None:
                     file_name = self.save_screenshot()

@@ -14,6 +14,10 @@ from onedragon.base.geometry.rectangle import Rect
 from src.controls.gamepad import press as pad
 from src.navigation.common import OCR_FIXES, bump, cjk_count, norm_text, ocr_rows
 
+
+class GameDataUpdatedInterrupt(RuntimeError):
+    """The game requires a fresh login; unwind now instead of retrying every node forever."""
+
 # The × of dialogs centred on screen lies here; full-screen menus put theirs further right (x≈1760).
 CLOSE_SEARCH = Rect(900, 120, 1740, 480)
 CLOSE_THRESHOLD = .85
@@ -150,10 +154,40 @@ def info_popup(op, screen):
     return close, title
 
 
+def confirm_game_data_updated(op):
+    """Confirm 「游戏数据已更新，请重新登录」 on any screen, then unwind this operation.
+
+    Unlike notice dialogs this prompt has no close button. The task cannot continue until the game
+    returns to its title, so confirm once and interrupt instead of retrying every node forever.
+    """
+    screen = op.last_screenshot
+    if screen is None or getattr(op.ctx, 'screen_loader', None) is None \
+            or getattr(op.ctx, 'ocr_service', None) is None:
+        return None
+    from onedragon.base.screen import screen_utils
+    if screen_utils.find_area(op.ctx, screen, '打开游戏', '游戏数据更新提示') \
+            != screen_utils.FindAreaResultEnum.TRUE:
+        return None
+    if screen_utils.find_area(op.ctx, screen, '打开游戏', '游戏数据更新-确定') \
+            != screen_utils.FindAreaResultEnum.TRUE:
+        return None
+    if getattr(op.ctx.controller, 'background_mode', False):
+        key = 'ds4_cross' if getattr(
+            op.ctx.game_config, 'background_gamepad_type', 'xbox') == 'ds4' else 'xbox_a'
+        op.ctx.controller.btn_press(key, press_time=.12)
+    else:
+        area = op.ctx.screen_loader.get_area('打开游戏', '游戏数据更新-确定')
+        op.ctx.controller.click(area.center)
+    op.ctx.game_data_updated = True
+    raise GameDataUpdatedInterrupt('游戏数据已更新，请重新登录')
+
+
 def dismiss_info_popup(op):
     """WAIT after closing an informational popup, FAIL when it does not close, None when there is none."""
     screen = op.last_screenshot
     if getattr(screen, 'shape', (0, 0))[:2] == (1080, 1920) and getattr(screen, 'ndim', 0) == 3:
+        if confirm_game_data_updated(op) is not None:
+            return None
         startup = dismiss_startup_popup(op)
         if startup is not None:
             return startup

@@ -16,6 +16,7 @@ from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_round_result import OperationRoundResult
 from onedragon.utils.log_utils import log
 from zzz_od.application.one_dragon_app import one_dragon_app_const
+from zzz_od.operation.enter_game.open_and_enter_game import OpenAndEnterGame
 from zzz_od.application.zzz_application import ZApplication
 
 STATUS_NEXT = 'next'
@@ -38,6 +39,7 @@ class ZOneDragonApp(ZApplication):
         self._executed_app_count = 0
         self._success_app_count = 0
         self._skipped_done_count = 0
+        self._recovered_app_idx: set[int] = set()
 
     def _progress(self, key: str, value: str) -> None:
         self.ctx.run_context.report_progress(key, value)
@@ -81,6 +83,7 @@ class ZOneDragonApp(ZApplication):
 
         self.ctx.switch_instance(instance.idx)
         self.current_app_idx = -1
+        self._recovered_app_idx.clear()
         queue = [app_id for app_id, enabled in self._group_app_list() if enabled]
         log.info('一条龙账号 %02d 执行队列：%s', instance.idx, ' → '.join(queue) or '未启用任何应用')
         self._progress('当前账号', f'{instance.idx:02d}（第 {self.current_instance_idx + 1}/{len(instance_list)} 个）')
@@ -134,6 +137,20 @@ class ZOneDragonApp(ZApplication):
         except Exception as exc:
             success, detail = False, str(exc)
             log.error('一条龙应用运行异常 %s', app_name, exc_info=True)
+        if success:
+            setattr(self.ctx, 'game_data_updated', False)
+        elif getattr(self.ctx, 'game_data_updated', False):
+            setattr(self.ctx, 'game_data_updated', False)
+            if self.current_app_idx not in self._recovered_app_idx:
+                self._recovered_app_idx.add(self.current_app_idx)
+                log.warning('游戏数据已更新，重新登录后重试 %s', app_name)
+                entered = OpenAndEnterGame(self.ctx).execute()
+                if entered.success:
+                    self.current_app_idx -= 1
+                    return self.round_success(status=STATUS_NEXT, wait=2)
+                detail = f'游戏数据更新后重新登录失败：{entered.status or "未进入游戏"}'
+            else:
+                detail = '游戏数据更新后重新登录仍未恢复，已停止该应用'
         label = f'账号 {self.ctx.current_instance_idx:02d} {app_name}'
         if success:
             self._success_app_count += 1
