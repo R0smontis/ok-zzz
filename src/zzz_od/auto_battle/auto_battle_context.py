@@ -113,6 +113,7 @@ class AutoBattleContext:
 
         # 自动释放终结技开关
         self.auto_ultimate_enabled: bool = True  # 是否在终结技可用时自动释放
+        self.directional_ultimate = None
         # Shared by resident assistants and scripted dungeon battles.
         self.realtime_dodge_enabled_provider = None
 
@@ -621,6 +622,11 @@ class AutoBattleContext:
         in_battle = (self.is_normal_attack_btn_available(hud_screen) if attack_hud_visible is None
                      else attack_hud_visible)
         self.last_check_in_battle = in_battle
+        pending = self.directional_ultimate
+        if pending is not None:
+            geometry = getattr(self.ctx.controller, 'frame_geometry', None)
+            pending.observe(screen, screenshot_time, in_battle,
+                            geometry['source'] if geometry else (1920, 1080))
         # Dedicated role handlers must skip the entire ultimate branch when
         # disabled, including its animation wait and attempt cooldown.
         self.state_record_service.update_state(StateRecord(
