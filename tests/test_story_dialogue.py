@@ -612,6 +612,29 @@ def test_live_skip_frame_menu_beats_decorative_center_text(scene):
     assert fallback is not None and fallback.kind == 'advance'
 
 
+def test_menu_ocr_uses_original_pixels_when_white_mask_misreads_label(scene):
+    set_dialogue(scene, body=('有一次特别可怕！我们从七层楼高的地方掉了下来。',),
+                 speaker='阿跛', controls=('菜单',))
+    original_ocr = scene.ctx.ocr_service.get_ocr_result_list
+
+    def ocr(image, rect, color_range=None, **kwargs):
+        if rect == scene.ctx.screen_loader.get_area(None, '文本-剧情右上角').rect \
+                and color_range is not None:
+            return [word('莱单', 1761, 131)]
+        return original_ocr(image, rect, color_range=color_range, **kwargs)
+
+    scene.ctx.ocr_service = SimpleNamespace(get_ocr_result_list=ocr)
+    menu = scene.core.detect(scene.frame, mode=MODE_SKIP)
+    assert menu is not None and menu.kind == 'menu'
+    assert menu.point.tuple() == (1750, 70)
+    scene.core.feedback(menu, True)
+
+    tick(scene, 0.5)
+    scene.texts['文本-剧情右上角'] = [word('跳过', 1762, 133)]
+    skip = scene.core.detect(scene.frame, mode=MODE_SKIP)
+    assert skip is not None and skip.kind == 'skip'
+
+
 def test_auto_mode_opens_menu_then_clicks_auto_button(scene):
     set_dialogue(scene, body=('自动播放。',), controls=('菜单',))
     scene.texts['按钮-自动'] = [word('自动', 1750, 210)]

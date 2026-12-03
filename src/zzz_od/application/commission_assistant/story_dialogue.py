@@ -346,7 +346,7 @@ class StoryDialogue:
 
     def _story_controls(self, screen) -> dict:
         controls = {}
-        for record in self._ocr(screen, '文本-剧情右上角', white=True):
+        for record in self._ocr(screen, '文本-剧情右上角'):
             text = self._text(record)
             if text in ('跳过', '菜单', '自动') and text not in controls:
                 controls[text] = record
