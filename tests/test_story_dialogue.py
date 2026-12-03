@@ -699,12 +699,49 @@ def _load_fixture(scene, name):
 
 @pytest.mark.parametrize('name', ['coffee-no-order', 'world-no-dialogue', 'title-keyboard-prompt',
                                   'launch-health-advisory', 'title-login-prompt',
-                                  'skill-upgrade-insufficient'])
+                                  'skill-upgrade-insufficient', 'chapter-preview-no-dialogue'])
 def test_real_non_dialogue_screens_do_not_generate_actions(scene, name):
     image = _load_fixture(scene, name)
     for mode in (MODE_CLICK, MODE_SKIP, MODE_AUTO):
         scene.core.reset()
         assert scene.core.detect(image, mode=mode) is None
+
+
+@pytest.mark.parametrize('mode', [MODE_CLICK, MODE_SKIP, MODE_AUTO])
+@pytest.mark.parametrize('after_story', [False, True])
+def test_chapter_preview_stops_story_input_and_discards_transition_clicks(scene, mode, after_story):
+    dialogue_ocr = scene.ctx.ocr_service
+    if after_story:
+        set_dialogue(scene)
+        action = scene.core.detect(scene.frame, mode=mode)
+        assert action is not None
+        scene.core.feedback(action, True)
+        tick(scene, .6)
+
+    image = _load_fixture(scene, 'chapter-preview-no-dialogue')
+    assert scene.core.detect(image, mode=mode) is None
+    assert scene.core.status == '非剧情画面，等待剧情'
+
+    # Closing the modal must not resume the previous story's grace clicks or menu wait.
+    scene.ctx.ocr_service = dialogue_ocr
+    scene.texts.clear()
+    assert scene.core.detect(scene.frame, mode=mode) is None
+    set_dialogue(scene)
+    action = scene.core.detect(scene.frame, mode=mode)
+    assert action is not None and action.kind == ('advance' if mode == MODE_CLICK else 'menu')
+
+
+@pytest.mark.parametrize('body,close_button', [
+    ('点击空白区域可直接关闭', False),
+    ('他说，点击空白区域可直接关闭。', True),
+    ('别关窗，我还有话要说。', True),
+])
+def test_dialogue_about_closing_windows_is_not_a_popup(scene, body, close_button):
+    set_dialogue(scene, body=(body,), controls=())
+    if close_button:
+        scene.texts['对话框标题'].append(word('关闭', 835, 814))
+    action = scene.core.detect(scene.frame, mode=MODE_SKIP)
+    assert action is not None and action.kind == 'advance'
 
 
 @pytest.mark.parametrize('name, kind', [('story-skip-mouse-prompts', 'skip'),

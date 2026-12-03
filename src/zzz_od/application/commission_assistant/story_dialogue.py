@@ -45,6 +45,7 @@ _OPTION_LAST = '最后一个'
 _SKIP_PROMPT_RE = re.compile(
     r'是否跳过(?:(?:当前|本段|这段)?(?:剧情|对话|动画)|「[^「」\r\n]+」的剧情)[？?]?')
 _DOTS_RE = re.compile(r'[.．。…·・\s]+')
+_DISMISS_PROMPT_RE = re.compile(r'点击空白(?:区域|处)(?:可|即可)?(?:直接)?关闭[。！!]?')
 
 # 这些文本出现在正文区域时是系统标签而不是剧情正文。只做完整匹配，避免
 # 正常的剧情台词因为提到「材料不足」等词被误伤。
@@ -160,10 +161,11 @@ class StoryDialogue:
             (bool(body_texts) and not speaker_present and self._has_dialogue_frame(screen))
             or (not body_texts and speaker_present and self._has_dialogue_frame(screen)
                 and (dots or self._has_visual_ellipsis(screen))))
-        # The upgrade modal places its explanation and button in the speaker and body areas.
-        if not controls and (speaker_present or framed_dialogue or self._session_active) and any(
-                self._text(row) == '系统优化'
-                for row in self._ocr_rect(screen, Rect(400, 200, 660, 275))):
+        # Modal buttons and explanations can occupy the speaker and dialogue regions.
+        if not controls and (speaker_present or framed_dialogue or self._session_active) and (
+                self._dismissible_popup(screen) or any(
+                    self._text(row) == '系统优化'
+                    for row in self._ocr_rect(screen, Rect(400, 200, 660, 275)))):
             self._clear_session()
             self._status = '非剧情画面，等待剧情'
             return None
@@ -391,6 +393,14 @@ class StoryDialogue:
     def _tutorial(self, screen) -> bool:
         return any(self._text(record) in ('玩法引导', '战斗引导')
                    for record in self._ocr(screen, '玩法引导'))
+
+    def _dismissible_popup(self, screen) -> bool:
+        # Require both a footer instruction and a separate close button, not a line
+        # of dialogue that merely mentions closing a window. Reuse this frame's OCR.
+        return (any(_DISMISS_PROMPT_RE.fullmatch(self._text(row))
+                    for row in self._ocr(screen, '对话框内容'))
+                and any(self._text(row) == '关闭'
+                        for row in self._ocr(screen, '对话框标题')))
 
     def _blocked_ui(self, screen) -> bool:
         return any(self._found(screen, screen_name, area_name) for screen_name, area_name in (
