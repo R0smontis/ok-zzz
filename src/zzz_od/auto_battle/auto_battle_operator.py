@@ -122,7 +122,7 @@ class AutoBattleOperator(ConditionalOperator):
         # must not keep the old no-operation behavior for an unknown portrait.
         if self._sub_dir != ['auto_battle']:
             return
-        from zzz_od.auto_battle.generic_handlers import normal_handler, event_handlers
+        from zzz_od.auto_battle.generic_handlers import normal_handler, event_handlers, unknown_chain_handlers
         for scene in self.scenes:
             if scene.triggers:
                 fallbacks = event_handlers(scene.triggers)
@@ -131,7 +131,7 @@ class AutoBattleOperator(ConditionalOperator):
                     handler.states = '[前台-未识别, 0, 1] & (' + handler.states + ')'
                     handler.original_data['states'] = handler.states
                     unknown.append(handler)
-                scene.set_handlers(unknown + scene.handlers + fallbacks)
+                scene.set_handlers(unknown_chain_handlers(scene.triggers) + unknown + scene.handlers + fallbacks)
             else:
                 scene.set_handlers([normal_handler(unknown_only=True)] + scene.handlers
                                    + [normal_handler()])

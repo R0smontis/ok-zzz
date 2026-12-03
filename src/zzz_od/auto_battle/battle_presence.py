@@ -353,6 +353,15 @@ def detect_battle_presence(screen, battle_ctx, attack_hud_visible: bool | None =
     return detect_chain_presence(screen, battle_ctx)
 
 
+def has_chain_portrait_slot(avatar):
+    """The selectable circular frame is independent of the agent drawn inside it."""
+    grey = cv2.cvtColor(avatar, cv2.COLOR_RGB2GRAY)
+    circles = cv2.HoughCircles(grey, cv2.HOUGH_GRADIENT, 1, 30,
+                               param1=100, param2=24, minRadius=42, maxRadius=58)
+    return circles is not None and any(abs(x - 59) <= 12 and abs(y - 59) <= 12
+                                      for x, y, _ in circles[0])
+
+
 def detect_chain_presence(screen, battle_ctx, timer_confirmed=False):
     """Separate UI-only probe; never scans enemies when attack HUD is absent."""
     timer = timer_confirmed or has_chain_timer(screen)
@@ -365,6 +374,7 @@ def detect_chain_presence(screen, battle_ctx, timer_confirmed=False):
         for chain_area in (battle_ctx.area_chain_1, battle_ctx.area_chain_2):
             area = chain_area.rect
             avatar = screen[area.y1:area.y2, area.x1:area.x2]
-            if battle_ctx._match_chain_agent_in(avatar, agents) is not None:
+            if (battle_ctx._match_chain_agent_in(avatar, agents) is not None
+                    or has_chain_portrait_slot(avatar)):
                 return '连携技'
     return None

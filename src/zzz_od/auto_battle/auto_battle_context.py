@@ -733,6 +733,14 @@ class AutoBattleContext:
         """
         并行识别连携技角色
         """
+        from zzz_od.auto_battle.battle_presence import has_chain_portrait_slot
+
+        if not self._check_chain_bar(screen, screenshot_time):
+            self.state_record_service.batch_update_states([
+                StateRecord(f'连携技-{slot}-不可用', screenshot_time) for slot in (1, 2)
+            ] + [StateRecord(BattleStateEnum.STATUS_CHAIN_READY.value, is_clear=True),
+                 StateRecord('连携技-准备', is_clear=True)])
+            return
         c1 = cv2_utils.crop_image_only(screen, self.area_chain_1.rect)
         c2 = cv2_utils.crop_image_only(screen, self.area_chain_2.rect)
 
@@ -744,8 +752,6 @@ class AutoBattleContext:
         future_list.append(_battle_state_check_executor.submit(self._match_chain_agent_in, c1, possible_agents))
         future_list.append(_battle_state_check_executor.submit(self._match_chain_agent_in, c2, possible_agents))
 
-        # 连携条检测（独立运行，结果在方法内部处理）
-        _battle_state_check_executor.submit(self._check_chain_bar, screen, screenshot_time)
 
         for future in future_list:
             try:
@@ -758,22 +764,26 @@ class AutoBattleContext:
 
         state_records: list[StateRecord] = []
         chain_agent_names: set[str] = set()  # 连携技上的角色名称列表
-        for i in range(len(result_agent_list)):
-            if result_agent_list[i] is None:
-                continue
-            state_records.append(StateRecord(f'连携技-{i + 1}-{result_agent_list[i].agent_name}', screenshot_time))
-            state_records.append(StateRecord(f'连携技-{i + 1}-{result_agent_list[i].agent_type.value}', screenshot_time))
-            chain_agent_names.add(result_agent_list[i].agent_name)
+        selectable = False
+        for i, (agent, portrait) in enumerate(zip(result_agent_list, (c1, c2)), 1):
+            if agent is not None:
+                state_records.append(StateRecord(f'连携技-{i}-{agent.agent_name}', screenshot_time))
+                state_records.append(StateRecord(f'连携技-{i}-{agent.agent_type.value}', screenshot_time))
+                chain_agent_names.add(agent.agent_name)
+                selectable = True
+            else:
+                visible = has_chain_portrait_slot(portrait)
+                state = '未识别' if visible else '不可用'
+                state_records.append(StateRecord(f'连携技-{i}-{state}', screenshot_time))
+                selectable = selectable or visible
 
-        if len(state_records) > 0:
-            # 有其中一个能识别时 另一个不能识别的就是邦布
-            for i in range(len(result_agent_list)):
-                if result_agent_list[i] is not None:
-                    continue
-                state_records.append(StateRecord(f'连携技-{i + 1}-邦布', screenshot_time))
+        state_records.append(StateRecord(BattleStateEnum.STATUS_CHAIN_READY.value, screenshot_time,
+                                         is_clear=not selectable))
+        self.state_record_service.batch_update_states(state_records)
 
-            state_records.append(StateRecord(BattleStateEnum.STATUS_CHAIN_READY.value, screenshot_time))
-            self.state_record_service.batch_update_states(state_records)
+        # An unrecognized slot may be a new agent, not a Bangboo. Do not infer
+        # which teammate is currently active from an incomplete chain roster.
+        if all(agent is not None for agent in result_agent_list):
 
             # 检查连携前台角色修正冷却（避免切人过程中重复检测导致误判）
             if screenshot_time - self._last_chain_front_correction_time < 1.0:
