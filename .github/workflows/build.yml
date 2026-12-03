@@ -252,6 +252,16 @@ jobs:
           name: release-assets
           path: pyappify_dist
 
+      - name: Generate release checksums
+        shell: pwsh
+        run: |
+          $lines = foreach ($file in Get-ChildItem pyappify_dist -File | Where-Object Name -ne 'win32_sha256.txt') {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          Set-Content -LiteralPath 'pyappify_dist/win32_sha256.txt' -Value $lines -Encoding ascii
+          Get-Content -LiteralPath 'pyappify_dist/win32_sha256.txt'
+
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         env:
