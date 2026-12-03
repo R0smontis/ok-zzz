@@ -60,6 +60,7 @@ def test_battle_dispatch_uses_single_flight_for_every_detection(monkeypatch):
     battle.dodge_context=Mock();battle.agent_context=Mock();battle.target_context=Mock()
     battle.check_quick_assist=Mock();battle.check_switch_backup=Mock()
     battle.state_record_service=Mock();battle.auto_op=None;battle.auto_ultimate_enabled=True
+    battle.directional_ultimate=None
     battle.recognition_checks=SingleFlightChecks()
     cpu=Mock();gpu=Mock()
     cpu.submit.side_effect=lambda *a:Future();gpu.submit.side_effect=lambda *a:Future()

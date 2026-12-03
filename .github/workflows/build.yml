@@ -44,6 +44,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check Chinese release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $notes = "docs/releases/$env:RELEASE_TAG.md"
+          if (-not (Test-Path -LiteralPath $notes)) { throw "缺少本版本中文更新说明：$notes" }
+          if ((Get-Content -LiteralPath $notes -Raw -Encoding utf8) -notmatch '[\u4e00-\u9fff]') {
+            throw "更新说明必须包含中文：$notes"
+          }
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -70,9 +82,6 @@ jobs:
     timeout-minutes: 30
     outputs:
       is_release: ${{ steps.release_version.outputs.is_release }}
-      start_tag: ${{ steps.sync.outputs.start_tag }}
-      end_tag: ${{ steps.sync.outputs.end_tag }}
-      changes: ${{ steps.sync.outputs.changes_with_asterisk }}
     steps:
       - name: Configure runner
         shell: pwsh
@@ -232,6 +241,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out release notes
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Download release assets
         uses: actions/download-artifact@v4
         with:
@@ -243,15 +257,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          body: |
-            ### 下载
-            - `ok-zzz-win32-Global-setup.exe`：完整安装包（推荐），已包含运行环境。
-            - `ok-zzz-win32-online-setup.exe`：在线安装包，首次启动时下载运行环境。
-            - 后台模式需另行安装 [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) 驱动。
-            - 安装后由启动器在线更新，无需重新下载。使用说明见 [README](https://github.com/R0smontis/ok-zzz#readme)。
-
-            ### 更新日志 ${{ needs.synchronize.outputs.start_tag }} -> ${{ needs.synchronize.outputs.end_tag }}
-            ${{ needs.synchronize.outputs.changes }}
+          body_path: docs/releases/${{ github.ref_name }}.md
           draft: false
           prerelease: ${{ needs.synchronize.outputs.is_release != 'true' }}
           files: pyappify_dist/*

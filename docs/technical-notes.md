@@ -237,12 +237,12 @@ python tools/gen_app_tasks.py --check   # 校验生成的任务选项文件无�
 
 ### 发布流程（PyAppify）
 
-线上发布由 `.github/workflows/build.yml` 自动完成。推送 `vX.Y.Z`（正式版）或 `vX.Y.Z-beta.N`（测试版）前，确保 `src/config.py` 与 `pyproject.toml` 的 `version` 和标签一致（不含 `v`）。测试版不会推送给仅自动更新正式版的用户；在线安装后可在「关于」手动切换，或选择「自动含测试版」。
+线上发布由 `.github/workflows/build.yml` 自动完成。推送 `vX.Y.Z`（正式版）或 `vX.Y.Z-beta.N`（测试版）前，确保 `src/config.py` 与 `pyproject.toml` 的 `version` 和标签一致（不含 `v`），并在 `docs/releases/<标签>.md` 撰写该版本中文更新说明；缺少说明时发布验证会停止。测试版不会推送给仅自动更新正式版的用户；在线安装后可在「关于」手动切换，或选择「自动含测试版」。
 
 1. **Run tests**：安装 ViGEmBus、锁定依赖与开发依赖，运行全量离线回归。
 2. **Synchronize update repository**：按 `deploy.txt` 与 `.update_repo_gitignore` 将运行时代码与资源同步到 `ok-zzz-update` 仓库并打标签（启动器在线更新从此拉取，工作目录位于 `<安装目录>/data/apps/ok-zzz/working`）。
 3. **Build launcher and installers**：运行 `tools/launcher/build.ps1` 编译固定版本 PyAppify 1.2.3，再生成 `ok-zzz-win32-Global-setup.exe`、`ok-zzz-win32-online-setup.exe`、`ok-zzz-win32.zip` 与 `win32_sha256.txt`。完整安装包内置本次标签对应的应用；在线安装包首次安装仍默认选择最新正式版。
-4. **Publish GitHub release**：上传安装包并附带标签间更新日志。注意：在线更新只替换 `working/` 下的 Python 工作目录，原生启动器 `ok-zzz.exe` 本身的改动需覆盖启动器或运行新版安装包生效。
+4. **Publish GitHub release**：上传安装包并读取 `docs/releases/<标签>.md` 作为更新说明，不再直接将英文提交标题作为发布正文。注意：在线更新只替换 `working/` 下的 Python 工作目录，原生启动器 `ok-zzz.exe` 本身的改动需覆盖启动器或运行新版安装包生效。
 
 ### 可选：离线独立打包（PyInstaller / NSIS）
 
