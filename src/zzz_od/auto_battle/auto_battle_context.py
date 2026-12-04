@@ -23,7 +23,7 @@ from onedragon.base.matcher.match_result import MatchResult
 from onedragon.base.screen import screen_utils
 from onedragon.base.screen.screen_area import ScreenArea
 from onedragon.base.screen.screen_utils import FindAreaResultEnum
-from onedragon.utils import cal_utils, cv2_utils, gpu_executor, str_utils, thread_utils
+from onedragon.utils import cal_utils, cv2_utils, str_utils, thread_utils
 from onedragon.utils.log_utils import log
 from zzz_od.auto_battle.atomic_op.atomic_op_factory import AtomicOpFactory
 from zzz_od.auto_battle.auto_battle_agent_context import AutoBattleAgentContext
@@ -658,10 +658,9 @@ class AutoBattleContext:
         if in_battle:
             # 闪避相关
             audio_future = submit_check('audio', _battle_state_check_executor, self.dodge_context.check_dodge_audio, screenshot_time)
-            if self.ctx.model_config.flash_classifier_gpu:
-                submit_check('flash', gpu_executor, self.dodge_context.check_dodge_flash, screen, screenshot_time, audio_future)
-            else:
-                submit_check('flash', _battle_state_check_executor, self.dodge_context.check_dodge_flash, screen, screenshot_time, audio_future)
+            # Only ONNX session creation/run belongs on the GPU queue. Recognition
+            # may take OCR locks or await other checks; doing so there can deadlock.
+            submit_check('flash', _battle_state_check_executor, self.dodge_context.check_dodge_flash, screen, screenshot_time, audio_future)
 
             # 角色状态
             submit_check('agent', _battle_state_check_executor, self.agent_context.check_agent_related, hud_screen, screenshot_time)
@@ -675,10 +674,7 @@ class AutoBattleContext:
 
             # 距离
             if check_distance:
-                if self.ctx.model_config.ocr_use_gpu:
-                    submit_check('distance', gpu_executor, self._check_distance_with_lock, screen, screenshot_time)
-                else:
-                    submit_check('distance', _battle_state_check_executor, self._check_distance_with_lock, screen, screenshot_time)
+                submit_check('distance', _battle_state_check_executor, self._check_distance_with_lock, screen, screenshot_time)
         else:
             # 连携
             if chain_ui_visible is None:
@@ -690,11 +686,7 @@ class AutoBattleContext:
             # 战斗结束
             check_battle_end = check_battle_end_normal_result or check_battle_end_hollow_result or check_battle_end_defense_result
             if check_battle_end:
-                if self.ctx.model_config.ocr_use_gpu:
-                    executor = gpu_executor
-                else:
-                    executor = _battle_state_check_executor
-                submit_check('battle_end', executor,
+                submit_check('battle_end', _battle_state_check_executor,
                     self._check_battle_end,
                     screen, screenshot_time,
                     check_battle_end_normal_result, check_battle_end_hollow_result, check_battle_end_defense_result

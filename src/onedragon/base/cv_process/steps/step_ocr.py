@@ -11,7 +11,6 @@ from cv2.typing import MatLike
 from onedragon.base.cv_process.cv_step import CvPipelineContext, CvStep
 from onedragon.base.matcher.match_result import MatchResultList
 from onedragon.base.matcher.ocr.ocr_matcher import OcrMatcher
-from onedragon.utils import gpu_executor
 
 
 class CvStepOcr(CvStep):
@@ -76,28 +75,19 @@ class CvStepOcr(CvStep):
         #     context.analysis_results.append(f"应用OCR设置: {new_options}")
         #     context.ocr.update_options(new_options)
 
-        # 执行 OCR。GPU worker 不继承调用线程的 thread-local，
-        # 因此由实际执行线程负责建立并恢复 trace 裁剪作用域。
+        # Keep OCR locks off the GPU queue; the model session serializes inference.
+        # Apply the pipeline crop offset on this thread and restore it afterwards.
         bus = getattr(context.ocr, "debug_trace_bus", None)
         parent_offset = bus.crop_offset if bus is not None else (0, 0)
         trace_offset = (
             parent_offset[0] + context.crop_offset[0],
             parent_offset[1] + context.crop_offset[1],
         )
-        if context.ocr.is_use_gpu():
-            future = gpu_executor.submit(
-                self._run_ocr_with_trace_offset,
-                context.ocr,
-                context.display_image,
-                trace_offset,
-            )
-            ocr_results = future.result()
-        else:
-            ocr_results = self._run_ocr_with_trace_offset(
-                context.ocr,
-                context.display_image,
-                trace_offset,
-            )
+        ocr_results = self._run_ocr_with_trace_offset(
+            context.ocr,
+            context.display_image,
+            trace_offset,
+        )
         context.ocr_result = ocr_results
         if not ocr_results:
             context.success = False
