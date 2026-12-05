@@ -81,6 +81,13 @@ def test_reject_invalid_without_input(live, command):
     assert game.inputs == [] and not service.owned
 
 
+def test_out_of_range_integer_is_rejected_as_validation_error(live):
+    service, _, game = live
+    with pytest.raises(LiveError, match='hwnd范围'):
+        service.submit({'op': 'key', 'key': 'w', 'hwnd': 10**400, 'frame_id': 1})
+    assert not game.inputs and not service.owned
+
+
 def test_requires_control_and_fresh_matching_frame(live):
     service, client, game = live
     command = {'op':'key','key':'w','duration':.01}
@@ -139,6 +146,63 @@ def test_release_cancels_running_and_queued_inputs(live):
     assert len(game.inputs) == 1 and not service.owned
     assert not service.job(first['id'])['result']['delivered']
     assert service.job(second['id'])['state'] == 'cancelled'
+
+
+def test_cancel_running_input_releases_without_holding_service_lock(live, monkeypatch):
+    service, client, game = live
+    client.command({'op': 'acquire'})
+    in_input = threading.Event()
+    release = game.release
+
+    finished = threading.Event()
+
+    def input_until_cancel(command, cancel):
+        in_input.set()
+        assert cancel.wait(2)
+        service.event('input_unwound')
+        finished.set()
+        return False
+
+    def release_after_worker():
+        assert finished.wait(1)
+        release()
+
+    monkeypatch.setattr(game, 'input', input_until_cancel)
+    frame = service.frame()
+    job = service.submit({'op': 'key', 'key': 'w', 'hwnd': frame['hwnd'], 'frame_id': frame['id']})
+    assert in_input.wait(2)
+    with monkeypatch.context() as patch:
+        patch.setattr(game, 'release', release_after_worker)
+        service.cancel(job['id'])
+    assert finished.is_set() and game.control_target is None
+
+
+def test_cancelled_job_eviction_does_not_stop_worker(live, monkeypatch):
+    service, client, game = live
+    entered = threading.Event()
+    resume = threading.Event()
+    analyze = game.analyze
+
+    def blocked_analysis(*args):
+        entered.set()
+        assert resume.wait(2)
+        return analyze(*args)
+
+    monkeypatch.setattr(game, 'analyze', blocked_analysis)
+    service.submit({'op': 'analyze'})
+    try:
+        assert entered.wait(2)
+        with service.lock:
+            # Fill retained history; the just-cancelled entry is the only terminal job.
+            for index in range(98):
+                service.jobs[f'old-{index}'] = {'state': 'running'}
+            cancelled = service.submit({'op': 'analyze', 'request_id': 'cancelled'})
+            service.cancel(cancelled['id'])
+            service.submit({'op': 'analyze'})
+            assert 'cancelled' not in service.jobs
+    finally:
+        resume.set()
+    assert client.command({'op': 'analyze'}, timeout=2)['result']['enemy_detection_skipped']
 
 
 def test_read_only_analysis_and_event_ring(live):
@@ -473,6 +537,35 @@ def test_release_keeps_a_controller_the_task_already_switched():
     controller.btn_controller = controller.keyboard  # 任务自行切回前台模式
     runtime.release()
     assert controller.action_keys == {'dodge': 'xbox_b'}  # 不覆盖任务当前的模式
+
+
+@pytest.mark.parametrize('interrupt', ['cancel', 'press_error'])
+def test_gamepad_combo_releases_partial_input(interrupt):
+    runtime, _, _ = _lease_runtime()
+    cancel = threading.Event()
+    sent = []
+
+    def press(key):
+        sent.append(('press', key))
+        if interrupt == 'cancel':
+            cancel.set()
+        elif key == 'xbox_b':
+            raise OSError('controller update failed')
+
+    runtime.pad = SimpleNamespace(press=press, release=lambda key: sent.append(('release', key)),
+                                  combo_press_time=0)
+    runtime.control_target_valid = lambda: True
+    runtime.control_target = {'hwnd': 101}
+    runtime.window_input = SimpleNamespace(activate=lambda _: None)
+    command = {'op': 'action', 'action': 'pad_a+b', 'duration': .01}
+    if interrupt == 'cancel':
+        assert runtime.input(command, cancel) is False
+        assert sent == [('press', 'xbox_a'), ('release', 'xbox_a')]
+    else:
+        with pytest.raises(OSError, match='controller update failed'):
+            runtime.input(command, cancel)
+        assert sent == [('press', 'xbox_a'), ('press', 'xbox_b'),
+                        ('release', 'xbox_b'), ('release', 'xbox_a')]
 
 
 @pytest.fixture

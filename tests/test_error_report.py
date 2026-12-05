@@ -62,6 +62,16 @@ def test_report_masks_uid_and_strips_secrets(tmp_path):
     assert failure.frame[1070, 1900].max() == 255  # The recorded frame itself is untouched.
 
 
+def test_reports_with_same_second_and_task_do_not_reuse_screenshot(tmp_path):
+    recorded_at = 1792400000
+    first = build_report(error_report.Failure(recorded_at, '任务', '首次失败', frame=frame_with_uid()), tmp_path)
+    second = build_report(error_report.Failure(recorded_at, '任务', '再次失败'), tmp_path)
+    assert first != second
+    with zipfile.ZipFile(first) as original, zipfile.ZipFile(second) as current:
+        assert any(name.endswith('/screenshot.jpg') for name in original.namelist())
+        assert not any(name.endswith('/screenshot.jpg') for name in current.namelist())
+
+
 @pytest.mark.parametrize('line, hidden', [
     ("Telegram 请求异常: HTTPSConnectionPool(host='api.telegram.org'): Max retries exceeded with url: "
      "/bot8382019384:AAHsecretTOKEN/sendMessage (Caused by ConnectTimeoutError)", 'AAHsecretTOKEN'),

@@ -48,6 +48,22 @@ def test_expert_unverified_battle_never_counts_completion(entered, status):
     assert op.after_battle().is_fail
     op.config.add_plan_run_times.assert_not_called()
 
+def test_expert_foreground_next_moves_pointer_and_waits_for_deploy(monkeypatch):
+    from zzz_od.screen_area.screen_normal_world import ScreenNormalWorldEnum
+
+    op = operation(ExpertChallenge)
+    op.ctx.controller.background_mode = False
+    op.ctx.controller.mouse_move = Mock()
+    op.round_by_find_area = Mock(return_value=op.round_fail('出战未显示'))
+    op.round_by_find_and_click_area = Mock(return_value=op.round_success('下一步'))
+    monkeypatch.setattr('zzz_od.operation.compendium.expert_challenge.time.sleep', lambda _: None)
+    result = op.click_next()
+    assert result.result == OperationRoundResultEnum.WAIT and result.status == '下一步'
+    op.ctx.controller.mouse_move.assert_called_once()
+    (point,), _ = op.ctx.controller.mouse_move.call_args
+    uid = ScreenNormalWorldEnum.UID.value.center
+    assert (point.x, point.y) == (uid.x, uid.y)
+
 
 def test_verified_victory_counts_once_and_retreat_routes_to_failure(monkeypatch):
     op = operation(ExpertChallenge)

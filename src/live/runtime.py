@@ -211,7 +211,7 @@ class GameRuntime:
                 # each lease leaves multiple XInput slots until cyclic bindings
                 # are collected; the game can keep listening to an older slot.
                 pad = self.gui.call(lambda: self._acquire_gamepad(context))
-                if pad.pad is None:
+                if pad is None or pad.pad is None:
                     raise LiveError('虚拟手柄不可用，请安装ViGEmBus或选择窗口消息')
             self.app.sync_game_hotkeys(context.game_config)
             with self.lock:
@@ -308,23 +308,10 @@ class GameRuntime:
                     raise LiveError('该动作需要手柄后台模式')
                 if pad:
                     backend.activate(self.control_target['hwnd'])
-                    for index, part in enumerate(key if isinstance(key,list) else [key]):
-                        if index:
-                            cancel.wait(pad.combo_press_time)
-                        pad.press(part)
             else:
                 key = c.get('key')
         if op == 'action' and pad:
-            try:
-                deadline = time.monotonic()+duration
-                while not cancel.wait(min(.025, max(0, deadline-time.monotonic()))):
-                    if time.monotonic() >= deadline or not self.control_target_valid():
-                        break
-                return not cancel.is_set() and self.control_target_valid()
-            finally:
-                with self.lock:
-                    for part in reversed(key if isinstance(key,list) else [key]):
-                        pad.release(part)
+            return self._input_pad(pad, key, duration, cancel)
         if cancel.is_set() or not self.control_target_valid():
             return False
         if op in ('key', 'action'):
@@ -335,6 +322,33 @@ class GameRuntime:
             return backend.drag(Point(c['x'], c['y']), Point(c['end_x'], c['end_y']), duration)
         if op == 'scroll':
             return backend.scroll(int(c['amount']), Point(c['x'], c['y']))
+
+    def _input_pad(self, pad, key, duration, cancel):
+        pressed = []
+        try:
+            for part in key if isinstance(key, list) else (key,):
+                if pressed and cancel.wait(pad.combo_press_time):
+                    return False
+                with self.lock:
+                    if cancel.is_set() or not self.control_target_valid():
+                        return False
+                    # Include a partially successful press in cleanup if update raises.
+                    pressed.append(part)
+                    pad.press(part)
+            deadline = time.monotonic()+duration
+            while not cancel.wait(min(.025, max(0, deadline-time.monotonic()))):
+                if time.monotonic() >= deadline or not self.control_target_valid():
+                    break
+            return not cancel.is_set() and self.control_target_valid()
+        finally:
+            with self.lock:
+                if self.pad is pad:
+                    try:
+                        for part in reversed(pressed):
+                            pad.release(part)
+                    except Exception:
+                        pad.reset()
+                        raise
 
     def analyze(self, image, command, source_size):
         from src.runtime.frame_geometry import normalize_bgr

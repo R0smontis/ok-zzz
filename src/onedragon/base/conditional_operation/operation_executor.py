@@ -13,7 +13,8 @@ from onedragon.base.controller.input_guard import execution_input_guard
 from onedragon.utils import thread_utils
 from onedragon.utils.log_utils import log
 
-# 当前执行1个 新的打断1个 即理论最多2个同时运行
+# 调度线程会等待按键完成，不能与按键共享有界线程池。
+_od_op_runner_executor = ThreadPoolExecutor(thread_name_prefix='_od_op_runner_executor', max_workers=4)
 _od_op_task_executor = ThreadPoolExecutor(thread_name_prefix='_od_op_task_executor', max_workers=4)
 
 
@@ -43,7 +44,7 @@ class OperationExecutor:
         :return:
         """
         self.running = True
-        future: Future = _od_op_task_executor.submit(self._run)
+        future: Future = _od_op_runner_executor.submit(self._run)
         future.add_done_callback(thread_utils.handle_future_result)
         return future
 
@@ -52,6 +53,11 @@ class OperationExecutor:
         执行
         :return: 是否完成所有指令了
         """
+        if not self.op_list:
+            with self._op_lock:
+                completed = self.running
+                self.running = False
+                return completed
         for idx in range(len(self.op_list)):
             with self._op_lock:
                 if not self.running:
@@ -125,4 +131,5 @@ class OperationExecutor:
         """
         整个脚本运行结束后的清理
         """
+        _od_op_runner_executor.shutdown(wait=False, cancel_futures=True)
         _od_op_task_executor.shutdown(wait=False, cancel_futures=True)

@@ -12,6 +12,7 @@ import os
 import platform
 import re
 import sys
+import tempfile
 import threading
 import time
 import zipfile
@@ -174,8 +175,10 @@ def build_report(failure: Failure, root, version=None, now=None) -> Path:
     import cv2
     root = Path(root)
     stamp = datetime.fromtimestamp(failure.time).strftime('%Y%m%d-%H%M%S')
-    folder = root/'debug/reports'/f'{stamp}-{_slug(failure.task_name)}'
-    (folder/'logs').mkdir(parents=True, exist_ok=True)
+    reports = root/'debug/reports'
+    reports.mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix=f'{stamp}-{_slug(failure.task_name)}-', dir=reports))
+    (folder/'logs').mkdir()
     secrets = _session_secrets(root)
     contents = []
     if failure.frame is not None:

@@ -116,6 +116,37 @@ def test_completed_indefinite_press_is_released_when_executor_stops():
     op.stop.assert_called_once()
 
 
+def test_parallel_operations_make_progress_with_saturated_dispatchers():
+    from onedragon.base.conditional_operation.operation_executor import OperationExecutor
+
+    # All runner slots must be occupied before any can submit its first input.
+    dispatchers = threading.Barrier(4, timeout=2)
+    operations = [Mock(async_op=False) for _ in range(4)]
+
+    class SynchronizedExecutor(OperationExecutor):
+        def _run(self):
+            dispatchers.wait()
+            return super()._run()
+
+    executors = [SynchronizedExecutor([op], time.time()) for op in operations]
+    futures = [executor.run_async() for executor in executors]
+    try:
+        assert all(future.result(timeout=2) for future in futures)
+    finally:
+        for executor in executors:
+            executor.stop()
+    for op in operations:
+        op.execute.assert_called_once_with()
+
+
+def test_empty_operation_finishes_without_leaving_dispatcher_busy():
+    from onedragon.base.conditional_operation.operation_executor import OperationExecutor
+
+    executor = OperationExecutor([], time.time())
+    assert executor.run_async().result(timeout=1)
+    assert executor.stop()
+
+
 def test_chain_gate_reaches_controller_but_blocks_other_controls(generic,monkeypatch):
     battle,ctx,recorder,_=generic
     monkeypatch.setattr(ctx.controller,'battle_action_guard',lambda action:action=='chain_left')

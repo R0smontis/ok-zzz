@@ -1077,6 +1077,24 @@ def test_store_swap_skipped_in_pad_mode(monkeypatch):
     op2._drag_item.assert_called_once()
 
 
+def test_store_retries_unchanged_stack_with_stack_action(monkeypatch):
+    from onedragon.base.geometry.point import Point
+    from zzz_od.application.bagel.operation import store as store_mod
+
+    op = store_mod.BagelStoreSafe(Mock())
+    op._after_round_wait = Mock()
+    op._drag_item = Mock()
+    op.last_screenshot = np.zeros((12, 12, 3), np.uint8)
+    monkeypatch.setattr(store_mod, 'slot_occupied', lambda frame, point: True)
+    monkeypatch.setattr(store_mod, 'stack_icon_unchanged', lambda before, after, point: True)
+    source, target = Point(9, 3), Point(3, 9)
+
+    result = op._confirm_stack(op.last_screenshot.copy(), source, 0, target, 0)
+
+    assert result.result == R.WAIT and '重拖' in result.status
+    op._drag_item.assert_called_once_with(source, target, kind=store_mod.ACTION_STACK)
+
+
 def test_late_panel_incident_frame_passes_occlusion_gates_through_the_real_ocr(real_ocr):
     """2026-11-29 probe 9 事故帧（`p23-late-panel-occludes-nav.png`，转向第10点途中
     武备箱面板迟到打开）：确凿证据三件套必须全部命中——容器标题、安全箱标记、
