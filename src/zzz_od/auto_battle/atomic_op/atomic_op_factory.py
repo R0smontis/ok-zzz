@@ -32,6 +32,7 @@ from zzz_od.auto_battle.atomic_op.state_set import AtomicSetState
 from zzz_od.auto_battle.atomic_op.wait import AtomicWait
 from zzz_od.auto_battle.atomic_op.generic_combat import AtomicGenericCombat
 from zzz_od.auto_battle.atomic_op.realtime_response import AtomicRealtimeResponse
+from zzz_od.auto_battle.atomic_op.directional_ultimate import AtomicDirectionalUltimate
 from zzz_od.auto_battle.auto_battle_state import BattleStateEnum
 
 if TYPE_CHECKING:
@@ -49,6 +50,8 @@ class AtomicOpFactory:
         :return:
         """
         op_name = op_def.op_name
+        if op_name == AtomicDirectionalUltimate.OP_NAME:
+            return AtomicDirectionalUltimate(self.auto_battle_context, op_def)
         if op_name == AtomicGenericCombat.OP_NAME:
             return AtomicGenericCombat(self.auto_battle_context)
         if op_name == AtomicRealtimeResponse.OP_NAME:

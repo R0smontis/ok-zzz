@@ -15,7 +15,7 @@ class App_Bagel(AppTaskBase):
         self.description = '运行一条龙应用：贝果计划'
         self.default_config.update({
             'auto_buy_keycard': False,
-            'auto_clean_warehouse': True,
+            'auto_clean_warehouse': False,
             'blueprint_priority': True,
             'buy_keycard_count': 1,
             'clean_mode': 'default',

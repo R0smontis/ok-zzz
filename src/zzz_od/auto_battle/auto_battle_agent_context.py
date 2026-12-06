@@ -755,53 +755,38 @@ class AutoBattleAgentContext:
             return 0, []
 
     def chain_left(self, update_time: float, update_state: bool = True) -> List[StateRecord]:
-        """
-        连携技-左
-        :return:
-        """
-        # 由于连携有邦布的存在 因此要特殊判断切换的角色
-        chain_name_list = self.get_chain_name()
-
-        # 没有识别到的情况 就默认使用上一个
-        if len(chain_name_list) < 1:
-            return self.switch_prev_agent(update_time, update_state=update_state)
-
-        if chain_name_list[0] == '邦布':
-            agent_name = chain_name_list[1]
-        else:
-            agent_name = chain_name_list[0]
-
-        # 通过状态重构逻辑强制设置正确的角色状态
-        states = self._force_reconstruct_agent_states(agent_name, update_time)
-
-        if update_state:
-            self.ctx.auto_battle_context.state_record_service.batch_update_states(states)
-
-        return states
+        return self._chain_agent_records(0, update_time, update_state)
 
     def chain_right(self, update_time: float, update_state: bool = True) -> List[StateRecord]:
-        """
-        连携技-右
-        :return:
-        """
-        # 由于连携有邦布的存在 因此要特殊判断切换的角色
-        chain_name_list = self.get_chain_name()
+        return self._chain_agent_records(1, update_time, update_state)
 
-        # 有识别到的情况 就默认使用上一个
-        if len(chain_name_list) < 2:
-            return self.switch_next_agent(update_time, update_state=update_state)
-
-        if chain_name_list[1] == '邦布':
-            agent_name = chain_name_list[0]
-        else:
-            agent_name = chain_name_list[1]
-
-        # 通过状态重构逻辑强制设置正确的角色状态
+    def _chain_agent_records(self, side: int, update_time: float, update_state: bool) -> List[StateRecord]:
+        names = self.get_chain_name()
+        agent_name = names[1 - side] if names[side] == '邦布' else names[side]
         states = self._force_reconstruct_agent_states(agent_name, update_time)
-
+        if not states:
+            # The slot was selected, but its identity/party order was not observed.
+            # Keep known portrait candidates, not stale foreground/backup positions.
+            with self.team_info.update_agent_lock:
+                for info in self.team_info.agent_list:
+                    if info.agent is not None:
+                        self._known_portrait_templates[info.agent.agent_id] = (info.agent, info.matched_template_id)
+                self.team_info.agent_list = [AgentInfo(None) for _ in self.team_info.agent_list]
+                self.team_info.agent_update_time = update_time
+            self.team_info.request_check_all_agents()
+            self._last_check_agent_time = 0
+            self._last_switch_agent_time = update_time
+            states = [StateRecord(BattleStateEnum.STATUS_UNKNOWN_FRONT.value, update_time)]
+            service = self.ctx.auto_battle_context.state_record_service
+            states.extend(StateRecord(name, is_clear=True) for name in service.all_state_event_ids
+                          if name.startswith(('前台-', '后台-'))
+                          and name != BattleStateEnum.STATUS_UNKNOWN_FRONT.value)
+            states.extend(StateRecord(state.value, is_clear=True) for state in (
+                BattleStateEnum.STATUS_SPECIAL_READY, BattleStateEnum.STATUS_ULTIMATE_READY,
+                BattleStateEnum.STATUS_QUICK_ASSIST_READY))
+            states.append(StateRecord('自定义-终结技被强制释放', is_clear=True))
         if update_state:
             self.ctx.auto_battle_context.state_record_service.batch_update_states(states)
-
         return states
 
     def get_chain_name(self) -> List[str]:
@@ -810,7 +795,7 @@ class AutoBattleAgentContext:
         :return:
         """
         result = []
-        all_name_list = ['邦布'] + [agent_enum.value.agent_name for agent_enum in AgentEnum]
+        all_name_list = ['邦布', '未识别', '不可用'] + [agent_enum.value.agent_name for agent_enum in AgentEnum]
         for i in range(1, 3):
             target_name: Optional[str] = None
             latest_recorder: Optional[StateRecorder] = None

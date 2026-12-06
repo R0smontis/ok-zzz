@@ -110,6 +110,12 @@ class EnterGame(ZOperation):
         if login_result is not None:
             return login_result
 
+        # The player may have entered the world while this operation was waiting for login.
+        if not self.force_login or self.already_login:
+            world_result = self.is_in_big_world(self.last_screenshot)
+            if world_result is not None:
+                return world_result
+
         login_result = self.match_login_error(self.last_screenshot)
         if login_result is not None:
             return login_result

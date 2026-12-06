@@ -53,6 +53,7 @@ OPTION_LABELS = {
     'loadout_preset': '预设组合',
     'auto_buy_keycard': '自动购买房卡', 'buy_keycard_count': '每次购买房卡数',
     'route_override': '指定路线',
+    'loadout_preset': '预设组合名称',
     'record_keys_text': '录制按键绑定', 'record_overlay_show': '录制悬浮窗',
     'Dodge Key': '闪避按键', 'Normal Attack Key': '普通攻击按键',
     'Special Attack Key': '特殊技按键', 'Ultimate Key': '终结技按键',

@@ -176,11 +176,18 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         self._reset_session_state()
 
     def _input_allowed(self):
-        return self._input_phase in ('normal', 'chain') and self._session_input_allowed()
+        pending = getattr(self.ctx.auto_battle_context, 'directional_ultimate', None)
+        phase_allowed = self._input_phase in ('normal', 'chain') or (
+            self._input_phase == 'ultimate' and pending is not None and pending.active)
+        return phase_allowed and self._session_input_allowed()
 
     def _action_allowed(self, action):
-        return (self._input_allowed() and (self._input_phase == 'normal'
-                or action in ('chain_left', 'chain_right', 'chain_cancel')))
+        if not self._input_allowed():
+            return False
+        if self._input_phase == 'ultimate':
+            pending = self.ctx.auto_battle_context.directional_ultimate
+            return pending is not None and pending.allows(action)
+        return self._input_phase == 'normal' or action in ('chain_left', 'chain_right', 'chain_cancel')
 
     def _session_input_allowed(self):
         return (self.enabled and self._engine_started
@@ -227,14 +234,23 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         if phase == self._input_phase:
             return
         previous = self._input_phase
+        # A running directional ultimate owns a bounded, frame-verified selection.
+        # Preserve its executor through HUD-free selection frames, but no other task.
+        pending = getattr(self.ctx.auto_battle_context, 'directional_ultimate', None)
+        continuing_ultimate = (self._actions_running and phase == 'ultimate'
+                              and pending is not None and pending.active)
         self._input_phase = phase
         self._last_screen_time = screenshot_time
         self._last_flash = None
         self._flash_absent_since = None
         self._arrow_since = None
-        self._input_generation += 1
+        if not continuing_ultimate:
+            self._input_generation += 1
         record_event('assistant_input_phase', task=self.name, previous=previous, phase=phase,
                      captured_at=screenshot_time)
+        if continuing_ultimate:
+            self._ui_paused = False
+            return
         if self._actions_running:
             # Cancel the old sequence before entering a cinematic/chain screen.
             # Keep the fixed deadline and character state across the animation.
@@ -469,13 +485,18 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         from zzz_od.auto_battle.battle_presence import align_combat_hud
         hud_frame = align_combat_hud(frame, raw_frame.shape[1::-1])
         attack_hud = battle_ctx.is_normal_attack_btn_available(hud_frame)
+        pending = getattr(battle_ctx, 'directional_ultimate', None)
+        if pending is not None:
+            pending.observe(frame, screen_time, attack_hud, raw_frame.shape[1::-1])
+        selecting_ultimate = (self.config_sub_dir != 'dodge' and self._actions_running
+                              and pending is not None and pending.active)
         with self._engine_lock:
             if not self.enabled or not self._engine_started:
                 return
-            if not attack_hud and self._input_phase == 'normal':
+            if not attack_hud and not selecting_ultimate and self._input_phase == 'normal':
                 self._set_input_phase('idle', screen_time)
         chain_ui = False
-        if not attack_hud and self.config_sub_dir != 'dodge':
+        if not attack_hud and not selecting_ultimate and self.config_sub_dir != 'dodge':
             from zzz_od.auto_battle.battle_presence import detect_chain_presence, has_chain_timer
             # A small UI probe is the only exception. No enemy/flash/role model
             # runs without the attack button; chain portraits confirm its UI.
@@ -484,7 +505,8 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         with self._engine_lock:
             if not self.enabled or not self._engine_started:
                 return
-            self._set_input_phase('normal' if attack_hud else 'chain' if chain_ui else 'idle', screen_time)
+            phase = 'ultimate' if selecting_ultimate else 'normal' if attack_hud else 'chain' if chain_ui else 'idle'
+            self._set_input_phase(phase, screen_time)
             if (self.config_sub_dir != 'dodge' and self._actions_running
                     and now >= self._input_until):
                 self._suspend_actions(preserve_states=attack_hud)

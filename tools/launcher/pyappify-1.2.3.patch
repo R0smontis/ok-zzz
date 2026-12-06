@@ -88,7 +88,22 @@ index f8c43b2..ee40048 100644
                          }
                      });
                  }
-@@ -1789,10 +1808,9 @@ pub async fn start_app(app_handle: AppHandle, app_name: String) -> Result<(), Er
+@@ -934,6 +953,14 @@ pub async fn setup_app(app_name: &str, profile_name: &str) -> Result<(), Error> {
+ 
+     ensure_repository(&app).await?;
+ 
++    // Pin the bundled payload without changing the fresh-install update channel.
++    if let Ok(tag) = std::env::var("PYAPPIFY_SETUP_TAG") {
++        if !git::is_version_tag(&tag) {
++            return Err(err!("Invalid PYAPPIFY_SETUP_TAG: {}", tag));
++        }
++        git::checkout_existing_revision(app_name, &repo_path, &format!("refs/tags/{tag}")).await?;
++    }
++
+     let working_dir_path = get_app_working_dir_path(app_name);
+     if !repo_path.exists() {
+         err!("Repo for {} not at {}", app_name, repo_path.display());
+@@ -1789,10 +1816,9 @@ pub async fn start_app(app_handle: AppHandle, app_name: String) -> Result<(), Er
              "Windows app shortcuts were created or updated successfully."
          );
      } else {

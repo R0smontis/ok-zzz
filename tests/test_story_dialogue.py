@@ -612,6 +612,29 @@ def test_live_skip_frame_menu_beats_decorative_center_text(scene):
     assert fallback is not None and fallback.kind == 'advance'
 
 
+def test_menu_ocr_uses_original_pixels_when_white_mask_misreads_label(scene):
+    set_dialogue(scene, body=('有一次特别可怕！我们从七层楼高的地方掉了下来。',),
+                 speaker='阿跛', controls=('菜单',))
+    original_ocr = scene.ctx.ocr_service.get_ocr_result_list
+
+    def ocr(image, rect, color_range=None, **kwargs):
+        if rect == scene.ctx.screen_loader.get_area(None, '文本-剧情右上角').rect \
+                and color_range is not None:
+            return [word('莱单', 1761, 131)]
+        return original_ocr(image, rect, color_range=color_range, **kwargs)
+
+    scene.ctx.ocr_service = SimpleNamespace(get_ocr_result_list=ocr)
+    menu = scene.core.detect(scene.frame, mode=MODE_SKIP)
+    assert menu is not None and menu.kind == 'menu'
+    assert menu.point.tuple() == (1750, 70)
+    scene.core.feedback(menu, True)
+
+    tick(scene, 0.5)
+    scene.texts['文本-剧情右上角'] = [word('跳过', 1762, 133)]
+    skip = scene.core.detect(scene.frame, mode=MODE_SKIP)
+    assert skip is not None and skip.kind == 'skip'
+
+
 def test_auto_mode_opens_menu_then_clicks_auto_button(scene):
     set_dialogue(scene, body=('自动播放。',), controls=('菜单',))
     scene.texts['按钮-自动'] = [word('自动', 1750, 210)]
@@ -676,12 +699,49 @@ def _load_fixture(scene, name):
 
 @pytest.mark.parametrize('name', ['coffee-no-order', 'world-no-dialogue', 'title-keyboard-prompt',
                                   'launch-health-advisory', 'title-login-prompt',
-                                  'skill-upgrade-insufficient'])
+                                  'skill-upgrade-insufficient', 'chapter-preview-no-dialogue'])
 def test_real_non_dialogue_screens_do_not_generate_actions(scene, name):
     image = _load_fixture(scene, name)
     for mode in (MODE_CLICK, MODE_SKIP, MODE_AUTO):
         scene.core.reset()
         assert scene.core.detect(image, mode=mode) is None
+
+
+@pytest.mark.parametrize('mode', [MODE_CLICK, MODE_SKIP, MODE_AUTO])
+@pytest.mark.parametrize('after_story', [False, True])
+def test_chapter_preview_stops_story_input_and_discards_transition_clicks(scene, mode, after_story):
+    dialogue_ocr = scene.ctx.ocr_service
+    if after_story:
+        set_dialogue(scene)
+        action = scene.core.detect(scene.frame, mode=mode)
+        assert action is not None
+        scene.core.feedback(action, True)
+        tick(scene, .6)
+
+    image = _load_fixture(scene, 'chapter-preview-no-dialogue')
+    assert scene.core.detect(image, mode=mode) is None
+    assert scene.core.status == '非剧情画面，等待剧情'
+
+    # Closing the modal must not resume the previous story's grace clicks or menu wait.
+    scene.ctx.ocr_service = dialogue_ocr
+    scene.texts.clear()
+    assert scene.core.detect(scene.frame, mode=mode) is None
+    set_dialogue(scene)
+    action = scene.core.detect(scene.frame, mode=mode)
+    assert action is not None and action.kind == ('advance' if mode == MODE_CLICK else 'menu')
+
+
+@pytest.mark.parametrize('body,close_button', [
+    ('点击空白区域可直接关闭', False),
+    ('他说，点击空白区域可直接关闭。', True),
+    ('别关窗，我还有话要说。', True),
+])
+def test_dialogue_about_closing_windows_is_not_a_popup(scene, body, close_button):
+    set_dialogue(scene, body=(body,), controls=())
+    if close_button:
+        scene.texts['对话框标题'].append(word('关闭', 835, 814))
+    action = scene.core.detect(scene.frame, mode=MODE_SKIP)
+    assert action is not None and action.kind == 'advance'
 
 
 @pytest.mark.parametrize('name, kind', [('story-skip-mouse-prompts', 'skip'),
@@ -691,3 +751,91 @@ def test_real_story_frames_keep_skip_actions(scene, name, kind):
     image = _load_fixture(scene, name)
     action = scene.core.detect(image, mode=MODE_SKIP)
     assert action is not None and action.kind == kind
+
+
+@pytest.fixture
+def central_choice(scene, ctx):
+    scene.frame = _load_fixture(scene, 'story-central-numbered-choice')
+    scene.ctx.screen_loader, scene.ctx.tm = ctx.screen_loader, ctx.tm
+    return scene
+
+
+@pytest.mark.parametrize('mode', [MODE_SKIP, MODE_CLICK, MODE_AUTO])
+def test_numbered_choice_without_body_advances_and_stops_repeating(central_choice, mode):
+    scene = central_choice
+    action = scene.core.detect(scene.frame, mode=mode)
+    if mode == MODE_SKIP:
+        assert action is not None and action.kind == 'menu'
+        scene.core.feedback(action, True)
+        tick(scene, 1)
+        assert scene.core.detect(scene.frame, mode=mode) is None
+        tick(scene, 4.1)
+        action = scene.core.detect(scene.frame, mode=mode)
+    assert action is not None and action.kind == 'option'
+    assert action.text == '这就许愿！'
+    assert action.point.tuple() == (960, 539)
+    scene.core.feedback(action, True)
+
+    tick(scene, 0.5)
+    retry = scene.core.detect(scene.frame, mode=mode)
+    assert retry is not None and retry.kind == 'option'
+    assert retry.point.tuple() == action.point.tuple()
+    scene.core.feedback(retry, True)
+    tick(scene, 2.1)
+    assert scene.core.detect(scene.frame, mode=mode) is None
+    assert scene.core.status == '剧情选项未变化，等待画面'
+
+
+@pytest.mark.parametrize('missing', ['marker', 'control', 'text', 'aligned_text', 'story_screen'])
+def test_unverified_central_text_is_not_selected(central_choice, missing):
+    scene = central_choice
+    rows = [word('菜单', 1763, 132), word('这就许愿！', 972, 539)]
+    if missing == 'marker':
+        scene.frame[500:580, 520:610] = 0
+    elif missing == 'control':
+        rows.pop(0)
+    elif missing == 'text':
+        rows.pop()
+    elif missing == 'aligned_text':
+        rows[-1] = word('场景装饰文字', 972, 700)
+    else:
+        scene.found.add(('委托助手', '左上角返回'))
+    scene.ctx.ocr_service.get_ocr_result_list = lambda image, rect, **_: [
+        row for row in rows if rect.x1 <= row.center.x < rect.x2 and rect.y1 <= row.center.y < rect.y2]
+    action = scene.core.detect(scene.frame, mode=MODE_SKIP)
+    if action is not None and action.kind == 'menu':
+        scene.core.feedback(action, True)
+        tick(scene, 5.1)
+        action = scene.core.detect(scene.frame, mode=MODE_SKIP)
+    assert action is None or (action.kind == 'advance' and action.point.y > 800)
+
+
+@pytest.mark.parametrize('mode', [MODE_SKIP, MODE_CLICK, MODE_AUTO])
+def test_numbered_choice_still_blocks_sensitive_options(central_choice, mode):
+    scene = central_choice
+    rows = [word('菜单', 1763, 132), word('消耗菲林许愿', 972, 539)]
+    scene.ctx.ocr_service.get_ocr_result_list = lambda image, rect, **_: [
+        row for row in rows if rect.x1 <= row.center.x < rect.x2 and rect.y1 <= row.center.y < rect.y2]
+    action = scene.core.detect(scene.frame, mode=mode)
+    if mode == MODE_SKIP:
+        assert action is not None and action.kind == 'menu'
+        scene.core.feedback(action, True)
+        tick(scene, 5.1)
+        action = scene.core.detect(scene.frame, mode=mode)
+    assert action is None
+    assert scene.core.status == '对话选项需人工确认'
+
+
+def test_skip_button_wins_over_verified_central_choice(central_choice):
+    scene = central_choice
+    original_ocr = scene.ctx.ocr_service.get_ocr_result_list
+    controls = scene.ctx.screen_loader.get_area('委托助手', '文本-剧情右上角').rect
+
+    def ocr(image, rect, **kwargs):
+        rows = original_ocr(image=image, rect=rect, **kwargs)
+        return rows + [word('跳过', 1760, 65)] if rect == controls else rows
+
+    scene.ctx.ocr_service.get_ocr_result_list = ocr
+    action = scene.core.detect(scene.frame, mode=MODE_SKIP)
+    assert action is not None and action.kind == 'skip'
+    assert action.point.tuple() == (1760, 65)

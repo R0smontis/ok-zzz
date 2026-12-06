@@ -27,10 +27,20 @@ def event_handlers(triggers):
             'operations': [{'op_name': '按键-快速支援'}],
         }))
     if '按键可用-连携技' in triggers:
-        # The timer and a known portrait have already confirmed this screen.
+        # The timer and a known portrait or selectable slot confirm this screen.
         # No normal attack, skill, turn or movement is issued on this UI.
         result.append(StateHandler({
             'states': '[按键可用-连携技, 0, 0.25]', 'debug_name': '通用角色连携技',
             'operations': [{'op_name': '按键-连携技-左'}],
         }))
     return result
+
+
+def unknown_chain_handlers(triggers):
+    if '按键可用-连携技' not in triggers:
+        return []
+    return [StateHandler({
+        'states': f'[按键可用-连携技, 0, 0.25] & [连携技-{slot}-未识别, 0, 0.25]',
+        'debug_name': f'选择未识别连携角色-{side}',
+        'operations': [{'op_name': f'按键-连携技-{side}'}],
+    }) for slot, side in ((1, '左'), (2, '右'))]

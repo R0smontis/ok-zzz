@@ -337,6 +337,33 @@ def find_enemy_direction_arrow(screen):
     return None
 
 
+def has_directional_ultimate_wheel(screen, source_size=(1920, 1080)):
+    """Four equally spaced round branches; independent of keyboard/gamepad glyphs."""
+    from src.runtime.frame_geometry import FrameGeometry
+
+    geometry = FrameGeometry(*source_size)
+    x1, y1 = geometry.ui_point(1240, 520, anchor=(1920, 1080))
+    x2, y2 = geometry.ui_point(1850, 990, anchor=(1920, 1080))
+    crop = screen[round(y1):round(y2), round(x1):round(x2)]
+    grey = cv2.resize(cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY), (305, 235),
+                      interpolation=cv2.INTER_AREA)
+    circles = cv2.HoughCircles(grey, cv2.HOUGH_GRADIENT, 1, 35,
+                               param1=80, param2=22, minRadius=18, maxRadius=32)
+    if circles is None:
+        return False
+    for top in circles[0]:
+        for bottom in circles[0]:
+            gap = bottom[1] - top[1]
+            if not (70 <= gap <= 115 and abs(top[0] - bottom[0]) <= 7
+                    and abs(top[2] - bottom[2]) <= 7):
+                continue
+            x, y, half = (top[0] + bottom[0]) / 2, (top[1] + bottom[1]) / 2, gap / 2
+            if all(any(abs(c[0] - (x + side * half)) <= 9 and abs(c[1] - y) <= 7
+                       and abs(c[2] - top[2]) <= 7 for c in circles[0]) for side in (-1, 1)):
+                return True
+    return False
+
+
 def has_chain_timer(screen):
     """The outlined bottom-center timer, including current pink/red fills."""
     bar = screen[873:903, 607:1314]
@@ -374,6 +401,15 @@ def detect_battle_presence(screen, battle_ctx, attack_hud_visible: bool | None =
     return detect_chain_presence(screen, battle_ctx)
 
 
+def has_chain_portrait_slot(avatar):
+    """The selectable circular frame is independent of the agent drawn inside it."""
+    grey = cv2.cvtColor(avatar, cv2.COLOR_RGB2GRAY)
+    circles = cv2.HoughCircles(grey, cv2.HOUGH_GRADIENT, 1, 30,
+                               param1=100, param2=24, minRadius=42, maxRadius=58)
+    return circles is not None and any(abs(x - 59) <= 12 and abs(y - 59) <= 12
+                                      for x, y, _ in circles[0])
+
+
 def detect_chain_presence(screen, battle_ctx, timer_confirmed=False):
     """Separate UI-only probe; never scans enemies when attack HUD is absent."""
     timer = timer_confirmed or has_chain_timer(screen)
@@ -386,6 +422,7 @@ def detect_chain_presence(screen, battle_ctx, timer_confirmed=False):
         for chain_area in (battle_ctx.area_chain_1, battle_ctx.area_chain_2):
             area = chain_area.rect
             avatar = screen[area.y1:area.y2, area.x1:area.x2]
-            if battle_ctx._match_chain_agent_in(avatar, agents) is not None:
+            if (battle_ctx._match_chain_agent_in(avatar, agents) is not None
+                    or has_chain_portrait_slot(avatar)):
                 return '连携技'
     return None

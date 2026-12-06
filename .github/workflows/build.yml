@@ -44,6 +44,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check Chinese release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $notes = "docs/releases/$env:RELEASE_TAG.md"
+          if (-not (Test-Path -LiteralPath $notes)) { throw "缺少本版本中文更新说明：$notes" }
+          if ((Get-Content -LiteralPath $notes -Raw -Encoding utf8) -notmatch '[\u4e00-\u9fff]') {
+            throw "更新说明必须包含中文：$notes"
+          }
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -70,9 +82,6 @@ jobs:
     timeout-minutes: 30
     outputs:
       is_release: ${{ steps.release_version.outputs.is_release }}
-      start_tag: ${{ steps.sync.outputs.start_tag }}
-      end_tag: ${{ steps.sync.outputs.end_tag }}
-      changes: ${{ steps.sync.outputs.changes_with_asterisk }}
     steps:
       - name: Configure runner
         shell: pwsh
@@ -165,7 +174,6 @@ jobs:
         uses: ./.github/actions/install-vigembus
 
       - name: Verify config version matches release tag
-        if: needs.synchronize.outputs.is_release == 'true'
         shell: pwsh
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -192,9 +200,30 @@ jobs:
         run: ./tools/launcher/build.ps1 -BuildDir "$env:RUNNER_TEMP/p"
 
       - name: Build launcher and installers
+        env:
+          PYAPPIFY_SETUP_TAG: ${{ github.ref_name }}
         uses: ok-oldking/pyappify-action@c5cc8fe5c9bd5c732969018694a2645474c48b7e # master 2026-10-18
         with:
           version: v1.2.3
+
+      - name: Verify bundled application matches the tag
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $app = Join-Path $env:RUNNER_TEMP 'p/src-tauri/data/apps/ok-zzz'
+          $head = git -C "$app/repo" rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tag = git -C "$app/repo" rev-parse "refs/tags/$($env:RELEASE_TAG)^{commit}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $workingConfig = "$app/working/src/config.py"
+          if ($head -ne $tag -or (Get-FileHash $workingConfig).Hash -ne (Get-FileHash "$app/repo/src/config.py").Hash) {
+            throw "完整安装包内容不是 $env:RELEASE_TAG"
+          }
+          $versionLine = 'version = "{0}"' -f $env:RELEASE_TAG
+          if (-not (Select-String -LiteralPath $workingConfig -Pattern $versionLine -SimpleMatch -Quiet)) {
+            throw "完整安装包应用版本不是 $env:RELEASE_TAG"
+          }
 
       - name: Stage release assets
         uses: actions/upload-artifact@v4
@@ -212,26 +241,33 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out release notes
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Download release assets
         uses: actions/download-artifact@v4
         with:
           name: release-assets
           path: pyappify_dist
 
+      - name: Generate release checksums
+        shell: pwsh
+        run: |
+          $lines = foreach ($file in Get-ChildItem pyappify_dist -File | Where-Object Name -ne 'win32_sha256.txt') {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          Set-Content -LiteralPath 'pyappify_dist/win32_sha256.txt' -Value $lines -Encoding ascii
+          Get-Content -LiteralPath 'pyappify_dist/win32_sha256.txt'
+
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          body: |
-            ### 下载
-            - `ok-zzz-win32-Global-setup.exe`：完整安装包（推荐），已包含运行环境。
-            - `ok-zzz-win32-online-setup.exe`：在线安装包，首次启动时下载运行环境。
-            - 后台模式需另行安装 [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) 驱动。
-            - 安装后由启动器在线更新，无需重新下载。使用说明见 [README](https://github.com/R0smontis/ok-zzz#readme)。
-
-            ### 更新日志 ${{ needs.synchronize.outputs.start_tag }} -> ${{ needs.synchronize.outputs.end_tag }}
-            ${{ needs.synchronize.outputs.changes }}
+          body_path: docs/releases/${{ github.ref_name }}.md
           draft: false
           prerelease: ${{ needs.synchronize.outputs.is_release != 'true' }}
           files: pyappify_dist/*

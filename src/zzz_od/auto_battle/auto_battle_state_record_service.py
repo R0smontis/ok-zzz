@@ -111,9 +111,9 @@ class AutoBattleStateRecordService(StateRecordService):
             if common_agent_state.state_name not in event_ids:
                 event_ids.append(common_agent_state.state_name)
 
-        # 特殊处理邦布
+        # Identity-independent selectable/empty slots must not inherit old agent states.
         for i in range(1, 3):
-            event_ids.append(f'连携技-{i}-邦布')
+            event_ids.extend(f'连携技-{i}-{name}' for name in ('邦布', '未识别', '不可用'))
 
         # 添加连携条状态
         event_ids.append('连携技-准备')
@@ -152,8 +152,8 @@ class AutoBattleStateRecordService(StateRecordService):
             all_mutex_list[f'后台-{agent_name}'] = [f'前台-{agent_name}']
             all_mutex_list[f'后台-1-{agent_name}'] = [f'后台-1-{i}' for i in mutex_list] + [f'后台-2-{agent_name}', f'前台-{agent_name}']
             all_mutex_list[f'后台-2-{agent_name}'] = [f'后台-2-{i}' for i in mutex_list] + [f'后台-1-{agent_name}', f'前台-{agent_name}']
-            all_mutex_list[f'连携技-1-{agent_name}'] = [f'连携技-1-{i}' for i in (mutex_list + ['邦布'])]
-            all_mutex_list[f'连携技-2-{agent_name}'] = [f'连携技-2-{i}' for i in (mutex_list + ['邦布'])]
+            all_mutex_list[f'连携技-1-{agent_name}'] = [f'连携技-1-{i}' for i in (mutex_list + ['邦布', '未识别', '不可用'])]
+            all_mutex_list[f'连携技-2-{agent_name}'] = [f'连携技-2-{i}' for i in (mutex_list + ['邦布', '未识别', '不可用'])]
             all_mutex_list[f'快速支援-{agent_name}'] = [f'快速支援-{i}' for i in mutex_list]
             all_mutex_list[f'切换角色-{agent_name}'] = [f'切换角色-{i}' for i in mutex_list]
 
@@ -183,7 +183,11 @@ class AutoBattleStateRecordService(StateRecordService):
         all_mutex_list[unknown] = front_states
         for state in front_states:
             all_mutex_list[state].append(unknown)
+        chain_names = [a.value.agent_name for a in AgentEnum] + ['邦布', '未识别', '不可用']
+        chain_types = [t.value for t in AgentTypeEnum if t != AgentTypeEnum.UNKNOWN]
         for i in range(1, 3):
-            all_mutex_list[f'连携技-{i}-邦布'] = [f'连携技-{i}-{agent_enum.value.agent_name}' for agent_enum in AgentEnum]
+            for name in ('邦布', '未识别', '不可用'):
+                all_mutex_list[f'连携技-{i}-{name}'] = [
+                    f'连携技-{i}-{other}' for other in chain_names + chain_types if other != name]
 
         return all_mutex_list

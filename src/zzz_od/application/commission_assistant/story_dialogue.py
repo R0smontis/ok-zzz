@@ -45,6 +45,7 @@ _OPTION_LAST = '最后一个'
 _SKIP_PROMPT_RE = re.compile(
     r'是否跳过(?:(?:当前|本段|这段)?(?:剧情|对话|动画)|「[^「」\r\n]+」的剧情)[？?]?')
 _DOTS_RE = re.compile(r'[.．。…·・\s]+')
+_DISMISS_PROMPT_RE = re.compile(r'点击空白(?:区域|处)(?:可|即可)?(?:直接)?关闭[。！!]?')
 
 # 这些文本出现在正文区域时是系统标签而不是剧情正文。只做完整匹配，避免
 # 正常的剧情台词因为提到「材料不足」等词被误伤。
@@ -163,19 +164,21 @@ class StoryDialogue:
             (bool(body_texts) and not speaker_present and self._has_dialogue_frame(screen))
             or (not body_texts and speaker_present and self._has_dialogue_frame(screen)
                 and (dots or self._has_visual_ellipsis(screen))))
-        # The upgrade modal places its explanation and button in the speaker and body areas.
-        if not controls and (speaker_present or framed_dialogue or self._session_active) and any(
-                self._text(row) == '系统优化'
-                for row in self._ocr_rect(screen, Rect(400, 200, 660, 275))):
+        # Modal buttons and explanations can occupy the speaker and dialogue regions.
+        if not controls and (speaker_present or framed_dialogue or self._session_active) and (
+                self._dismissible_popup(screen) or any(
+                    self._text(row) == '系统优化'
+                    for row in self._ocr_rect(screen, Rect(400, 200, 660, 275)))):
             self._clear_session()
             self._status = '非剧情画面，等待剧情'
             return None
         body_dialogue = framed_dialogue or (bool(body_texts) and (bool(controls) or speaker_present))
-        centered_narration = (not body_dialogue and not speaker_present
+        central_rows = self._central_choice_rows(screen) if controls and not body_dialogue else []
+        centered_narration = (not body_dialogue and not speaker_present and not central_rows
                               and self._has_centered_narration(screen, menu_expanded='跳过' in controls))
-        cinematic = (not body_dialogue and not centered_narration and bool(controls)
+        cinematic = (not body_dialogue and not centered_narration and not central_rows and bool(controls)
                      and self._has_cinematic_dialogue(screen))
-        has_dialogue = (body_dialogue or centered_narration or cinematic
+        has_dialogue = (body_dialogue or bool(central_rows) or centered_narration or cinematic
                         or self._ellipsis_dialogue(dots, speaker_present, controls))
 
         if has_dialogue:
@@ -210,7 +213,7 @@ class StoryDialogue:
         # 上游自动模式先处理中间的剧情选项；已经开启自动播放时也一样，
         # 否则选项画面会一直停在等待。
         if self._mode == MODE_AUTO and has_dialogue and not (centered_narration or cinematic):
-            action = self._detect_option(screen, option, now, interval, has_dialogue)
+            action = self._detect_option(screen, option, now, interval, has_dialogue, central_rows)
             if action is not None:
                 return action
             if self._option_note:
@@ -230,7 +233,7 @@ class StoryDialogue:
 
         if has_dialogue:
             if self._mode != MODE_AUTO and not (centered_narration or cinematic):
-                action = self._detect_option(screen, option, now, interval, has_dialogue)
+                action = self._detect_option(screen, option, now, interval, has_dialogue, central_rows)
                 if action is not None:
                     return action
                 if self._option_note:
@@ -349,7 +352,7 @@ class StoryDialogue:
 
     def _story_controls(self, screen) -> dict:
         controls = {}
-        for record in self._ocr(screen, '文本-剧情右上角', white=True):
+        for record in self._ocr(screen, '文本-剧情右上角'):
             text = self._text(record)
             if text in ('跳过', '菜单', '自动') and text not in controls:
                 controls[text] = record
@@ -393,6 +396,14 @@ class StoryDialogue:
     def _tutorial(self, screen) -> bool:
         return any(self._text(record) in ('玩法引导', '战斗引导')
                    for record in self._ocr(screen, '玩法引导'))
+
+    def _dismissible_popup(self, screen) -> bool:
+        # Require both a footer instruction and a separate close button, not a line
+        # of dialogue that merely mentions closing a window. Reuse this frame's OCR.
+        return (any(_DISMISS_PROMPT_RE.fullmatch(self._text(row))
+                    for row in self._ocr(screen, '对话框内容'))
+                and any(self._text(row) == '关闭'
+                        for row in self._ocr(screen, '对话框标题')))
 
     def _blocked_ui(self, screen) -> bool:
         return any(self._found(screen, screen_name, area_name) for screen_name, area_name in (
@@ -496,9 +507,9 @@ class StoryDialogue:
     # ---------------------------------------------------------------- 选项
 
     def _detect_option(self, screen, option: str, now: float, interval: float,
-                       has_dialogue: bool) -> StoryAction | None:
+                       has_dialogue: bool, central_rows) -> StoryAction | None:
         self._option_note = ''
-        rows, area_center_x = self._option_rows(screen)
+        rows, area_center_x = self._option_rows(screen, central_rows)
         option_set = frozenset(self._text(record) for record in rows)
         ignored: str | None = None
 
@@ -555,22 +566,19 @@ class StoryDialogue:
         self._chosen_point = target_point
         return self._publish(StoryAction('option', target_point, target_text, interval))
 
-    def _option_rows(self, screen):
-        """优先右侧选项；中间区域只在点击/自动模式且有剧情正文时识别。"""
+    def _option_rows(self, screen, central_rows):
+        """已核验的中央编号选项优先；其余场景保留右侧选项和各模式的限制。"""
+        if central_rows:
+            return central_rows, 960
         rows = self._option_rows_in(screen, '右侧选项区域')
         if rows:
             return rows, None
 
         if self._mode == MODE_SKIP:
-            # 跳过模式不读中间区域，避免把场景装饰文字当成选项后一直等焦点。
+            # 未核验编号的中央文字仍不当作跳过模式的选项。
             return [], None
         if self._mode == MODE_AUTO:
-            y = self._central_template_y(screen)
-            if y is None:
-                return [], None
-            rows = self._option_rows_in(screen, '中间选项区域')
-            rows = [record for record in rows if abs(record.center.y - y) <= 60]
-            return rows, 960  # 上游 center_x=True 点击画面中心，而不是模板区域中心。
+            return self._central_choice_rows(screen), 960
         rows = self._option_rows_in(screen, '中间选项区域')
         # 中间区域只有至少两个中文选项时才采用，单个装饰文字/任务追踪不当作选择。
         return (rows, 960) if len(rows) >= 2 else ([], None)
@@ -580,6 +588,13 @@ class StoryDialogue:
         # 与上游一致不限长度：「是」「否」等单字选项也必须能选。
         return [record for record in self._ocr(screen, area_name)
                 if str_utils.with_chinese(self._text(record))]
+
+    def _central_choice_rows(self, screen):
+        y = self._central_template_y(screen)
+        if y is None:
+            return []
+        return [row for row in self._option_rows_in(screen, '中间选项区域')
+                if abs(row.center.y - y) <= 60]
 
     def _central_template_y(self, screen) -> int | None:
         area = self._area('中间选项区域')

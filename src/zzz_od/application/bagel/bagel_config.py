@@ -317,7 +317,7 @@ class BagelConfig(ApplicationConfig):
     @property
     def auto_clean_warehouse(self) -> bool:
         """是否按当前出售方案清理仓库。"""
-        return self.get('auto_clean_warehouse', True)
+        return self.get('auto_clean_warehouse', False)
 
     @auto_clean_warehouse.setter
     def auto_clean_warehouse(self, value: bool) -> None:

@@ -817,6 +817,18 @@ def test_combat_simulation_without_unique_focus_sends_nothing():
 SKILL_MISSIONS=['刚性测试','升温测试','冰结测试','电流测试','风切测试','共鸣测试','琢光测试']  # 图鉴顺序
 
 
+def test_combat_simulation_ignores_double_drop_tags_inside_every_tile():
+    """2026-11-29 实战模拟室：五张怪物卡都有双倍标签（每张副本卡内两个黄色「双倍」）。
+    旧的整块黄色占比把五个副本卡都当成焦点，报「未核验唯一副本焦点」；焦点边框才是副本级大连通块。"""
+    from src.navigation.menus import combat_simulation_mission
+    op=store();fixture(op,'combat-sim-skill-wrap')  # 焦点电流测试
+    for x in (183,527,871,1213,1557):
+        op.last_screenshot[755:785,x-70:x-5]=(247,219,0)
+        op.last_screenshot[755:785,x+5:x+70]=(247,219,0)
+    assert combat_simulation_mission(op,op.last_screenshot,'升温测试',SKILL_MISSIONS).result==R.WAIT
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_dpad_left',press_time=.12)
+
+
 def test_combat_simulation_off_screen_target_searches_one_way_and_reverses_at_row_end():
     """真实画面：焦点在电流测试，风切测试不在屏上；图鉴里风切排在电流之后、共鸣之前，
     游戏行序不同。旧逻辑按图鉴序号在电流/共鸣之间来回，永远到不了风切测试。"""
@@ -1087,10 +1099,61 @@ def test_title_loading_states_route_through_enter_game(monkeypatch):
     assert result.is_fail and result.status==op.STATUS_AT_TITLE
 
 
+@pytest.mark.parametrize('hide_function_guide', [False, True])
+def test_daily_start_accepts_exploration_without_a_function_guide(monkeypatch, ctx, hide_function_guide):
+    from zzz_od.application.one_dragon_app.zzz_one_dragon_app import ZOneDragonApp
+    from zzz_od.operation.enter_game import game_startup
+
+    op = operation(ZOneDragonApp)
+    op.ctx.is_game_window_ready = True
+    op.ctx.screen_loader, op.ctx.tm = ctx.screen_loader, ctx.tm
+    op.screenshot = lambda: op.last_screenshot
+    fixture(op, 'wp-hollow-map')
+    if hide_function_guide:
+        op.last_screenshot[40:105, 1790:1870] = 0
+    monkeypatch.setattr(game_startup, '_game_process', lambda ctx: (4242, 200.0))
+
+    assert op.check_game_window().is_success
+
+    # The menu alone is not enough evidence that the player is in the world.
+    del op.ctx.entered_game_pid
+    op.last_screenshot[319:415, 1696:1858] = 0
+    assert op.check_game_window().status == op.STATUS_STARTING
+
+
+@pytest.mark.parametrize('force_login,already_login', [(False, False), (True, False), (True, True)])
+def test_enter_game_observes_world_after_manual_entry_without_skipping_account_switch(
+        monkeypatch, ctx, force_login, already_login):
+    from zzz_od.operation.enter_game import game_startup
+    from zzz_od.operation.enter_game.enter_game import EnterGame
+
+    op = operation(EnterGame)
+    op.force_login, op.already_login = force_login, already_login
+    op.ctx.screen_loader, op.ctx.tm = ctx.screen_loader, ctx.tm
+    fixture(op, 'wp-hollow-map')
+    op.check_game_data_updated = Mock(return_value=None)
+    op.check_enter_click_status_text = Mock(return_value=(None, None))
+    op.check_login_related = Mock(return_value=None)
+    op.match_login_error = Mock(return_value=None)
+    op.round_by_find_area = Mock(return_value=SimpleNamespace(is_success=False))
+    monkeypatch.setattr(game_startup, '_game_process', lambda ctx: (4242, 200.0))
+
+    result = op.check_screen()
+
+    if force_login and not already_login:
+        assert result.result == R.WAIT
+    else:
+        assert result.is_success and result.status == '大世界'
+    op.ctx.controller.btn_press.assert_not_called()
+    op.ctx.controller.click.assert_not_called()
+
+
 def test_enter_game_waits_out_a_slow_startup(monkeypatch):
     from zzz_od.operation.enter_game.enter_game import EnterGame
     from zzz_od.operation.enter_game import game_startup
     op=operation(EnterGame)
+    op.force_login = op.already_login = False
+    op.is_in_big_world = Mock(return_value=None)
     op.check_game_data_updated=lambda screen,back_to_check_screen: None
     op.check_enter_click_status_text=lambda screen,include_enter_click=False: (None,None)
     op.check_login_related=lambda screen: None
