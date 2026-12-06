@@ -30,17 +30,20 @@ def scale_input_image_u(image: MatLike, onnx_input_width: int, onnx_input_height
 
     # 缩放到目标尺寸
     if onnx_input_height != img_height or onnx_input_width != img_width:  # 需要缩放
-        input_img = np.full(shape=(onnx_input_height, onnx_input_width, 3),
-                            fill_value=114, dtype=np.uint8)
+        input_img = np.empty(shape=(onnx_input_height, onnx_input_width, 3), dtype=np.uint8)
         # OpenCV only reuses dst when its dtype matches the source.
         target = input_img[:scale_height, :scale_width]
         scaled = cv2.resize(image, (scale_width, scale_height), dst=target,
                             interpolation=cv2.INTER_LINEAR)
         if scaled is not target:
             target[:] = scaled
+        # 只填充底部/右侧 letterbox 边框，避免先写满整张图再覆盖内容区
+        if scale_height < onnx_input_height:
+            input_img[scale_height:, :] = 114
+        if scale_width < onnx_input_width:
+            input_img[:scale_height, scale_width:] = 114
     else:
         input_img = image
-
     # 直接在 float32 上完成 HWC->CHW 与归一化，避免 float64 中间数组；结果与 /255.0 后转 float32 逐位一致
     input_tensor = np.empty((1, 3, input_img.shape[0], input_img.shape[1]), dtype=np.float32)
     input_tensor[0] = input_img.transpose(2, 0, 1)

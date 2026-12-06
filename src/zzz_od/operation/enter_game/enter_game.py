@@ -27,6 +27,7 @@ from onedragon.utils.i18_utils import gt
 from onedragon.utils.log_utils import log
 from typing import ClassVar
 from src.controls.gamepad import press as pad
+from src.diagnostics.incident import sensitive_capture
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.enter_game import game_startup
 from zzz_od.operation.zzz_operation import ZOperation
@@ -200,29 +201,33 @@ class EnterGame(ZOperation):
         if len(self.ctx.game_account_config.account) <= 3 or len(self.ctx.game_account_config.password) <= 3:
             return self.round_fail('账号或密码太短, 请检查')
 
-        self.round_by_click_area('打开游戏', '国服-账号输入区域')
-        time.sleep(0.5)
-        if self.use_clipboard:
-            PcClipboard.copy_and_paste(self.ctx.game_account_config.account)
-        else:
-            self.ctx.controller.input_str(self.ctx.game_account_config.account)
-        time.sleep(1.5)
+        sensitive_capture.begin()
+        try:
+            self.round_by_click_area('打开游戏', '国服-账号输入区域')
+            time.sleep(0.5)
+            if self.use_clipboard:
+                PcClipboard.copy_and_paste(self.ctx.game_account_config.account)
+            else:
+                self.ctx.controller.input_str(self.ctx.game_account_config.account)
+            time.sleep(1.5)
 
-        self.round_by_click_area('打开游戏', '国服-密码输入区域')
-        time.sleep(0.5)
-        if self.use_clipboard:
-            PcClipboard.copy_and_paste(self.ctx.game_account_config.password)
-        else:
-            self.ctx.controller.input_str(self.ctx.game_account_config.password)
-        time.sleep(1.5)
+            self.round_by_click_area('打开游戏', '国服-密码输入区域')
+            time.sleep(0.5)
+            if self.use_clipboard:
+                PcClipboard.copy_and_paste(self.ctx.game_account_config.password)
+            else:
+                self.ctx.controller.input_str(self.ctx.game_account_config.password)
+            time.sleep(1.5)
 
-        self.round_by_click_area('打开游戏', '国服-同意按钮')
-        time.sleep(0.5)
+            self.round_by_click_area('打开游戏', '国服-同意按钮')
+            time.sleep(0.5)
 
-        screen = self.screenshot()
-        self.already_login = True
-        return self.round_by_find_and_click_area(screen, '打开游戏', '国服-账号密码进入游戏',
-                                                 success_wait=5, retry_wait=1)
+            screen = self.screenshot()
+            self.already_login = True
+            return self.round_by_find_and_click_area(screen, '打开游戏', '国服-账号密码进入游戏',
+                                                     success_wait=5, retry_wait=1)
+        finally:
+            sensitive_capture.end()
 
     @node_from(from_name='画面识别', status='国服-账号密码-新')
     @operation_node(name='国服-输入账号密码-新')
@@ -237,29 +242,33 @@ class EnterGame(ZOperation):
         if len(self.ctx.game_account_config.account) <= 3 or len(self.ctx.game_account_config.password) <= 3:
             return self.round_fail('账号或密码太短, 请检查')
 
-        self.round_by_click_area('打开游戏', '国服-账号输入区域-新')
-        time.sleep(0.5)
-        if self.use_clipboard:
-            PcClipboard.copy_and_paste(self.ctx.game_account_config.account)
-        else:
-            self.ctx.controller.input_str(self.ctx.game_account_config.account)
-        time.sleep(1.5)
+        sensitive_capture.begin()
+        try:
+            self.round_by_click_area('打开游戏', '国服-账号输入区域-新')
+            time.sleep(0.5)
+            if self.use_clipboard:
+                PcClipboard.copy_and_paste(self.ctx.game_account_config.account)
+            else:
+                self.ctx.controller.input_str(self.ctx.game_account_config.account)
+            time.sleep(1.5)
 
-        self.round_by_click_area('打开游戏', '国服-密码输入区域-新')
-        time.sleep(0.5)
-        if self.use_clipboard:
-            PcClipboard.copy_and_paste(self.ctx.game_account_config.password)
-        else:
-            self.ctx.controller.input_str(self.ctx.game_account_config.password)
-        time.sleep(1.5)
+            self.round_by_click_area('打开游戏', '国服-密码输入区域-新')
+            time.sleep(0.5)
+            if self.use_clipboard:
+                PcClipboard.copy_and_paste(self.ctx.game_account_config.password)
+            else:
+                self.ctx.controller.input_str(self.ctx.game_account_config.password)
+            time.sleep(1.5)
 
-        self.round_by_click_area('打开游戏', '国服-同意按钮-新')
-        time.sleep(0.5)
+            self.round_by_click_area('打开游戏', '国服-同意按钮-新')
+            time.sleep(0.5)
 
-        screen = self.screenshot()
-        self.already_login = True
-        return self.round_by_find_and_click_area(screen, '打开游戏', '国服-账号密码进入游戏-新',
-                                                 success_wait=5, retry_wait=1)
+            screen = self.screenshot()
+            self.already_login = True
+            return self.round_by_find_and_click_area(screen, '打开游戏', '国服-账号密码进入游戏-新',
+                                                     success_wait=5, retry_wait=1)
+        finally:
+            sensitive_capture.end()
 
     @node_from(from_name='画面识别', status='B服新-登录记录')
     @operation_node(name='B服新-点击下拉菜单')
@@ -309,27 +318,31 @@ class EnterGame(ZOperation):
         if len(self.ctx.game_account_config.account) <= 3 or len(self.ctx.game_account_config.password) <= 3:
             return self.round_fail('账号或密码太短, 请检查')
 
-        self.round_by_click_area('打开游戏', '国际服-账号输入区域')
-        time.sleep(0.5)
-        if self.use_clipboard:
-            PcClipboard.copy_and_paste(self.ctx.game_account_config.account)
-        else:
-            self.ctx.controller.input_str(self.ctx.game_account_config.account)
-        time.sleep(1.5)
+        sensitive_capture.begin()
+        try:
+            self.round_by_click_area('打开游戏', '国际服-账号输入区域')
+            time.sleep(0.5)
+            if self.use_clipboard:
+                PcClipboard.copy_and_paste(self.ctx.game_account_config.account)
+            else:
+                self.ctx.controller.input_str(self.ctx.game_account_config.account)
+            time.sleep(1.5)
 
-        self.round_by_click_area('打开游戏', '国际服-密码输入区域')
-        time.sleep(0.5)
-        if self.use_clipboard:
-            PcClipboard.copy_and_paste(self.ctx.game_account_config.password)
-        else:
-            self.ctx.controller.input_str(self.ctx.game_account_config.password)
-        time.sleep(1.5)
+            self.round_by_click_area('打开游戏', '国际服-密码输入区域')
+            time.sleep(0.5)
+            if self.use_clipboard:
+                PcClipboard.copy_and_paste(self.ctx.game_account_config.password)
+            else:
+                self.ctx.controller.input_str(self.ctx.game_account_config.password)
+            time.sleep(1.5)
 
-        screen = self.screenshot()
-        self.already_login = True
+            screen = self.screenshot()
+            self.already_login = True
 
-        return self.round_by_find_and_click_area(screen, '打开游戏', '国际服-账号密码进入游戏',
-                                                 success_wait=1)
+            return self.round_by_find_and_click_area(screen, '打开游戏', '国际服-账号密码进入游戏',
+                                                     success_wait=1)
+        finally:
+            sensitive_capture.end()
 
     @node_from(from_name='国际服-输入账号密码', status='国际服-账号密码进入游戏')
     @operation_node(name='国际服-换服')

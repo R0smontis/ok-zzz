@@ -1,4 +1,5 @@
 """从当前帧识别入口标题和详情模式，不使用点击后预填的画面名称。"""
+from functools import lru_cache
 import re
 import sys
 import time
@@ -7,6 +8,7 @@ import cv2
 import numpy as np
 
 from onedragon.base.geometry.rectangle import Rect
+from onedragon.utils import cv2_utils
 from src.controls.gamepad import press as pad
 
 MISSION_NAMES = ('战线肃清', '特遣调查')
@@ -74,23 +76,44 @@ def recover_connection(op):
     return op.round_wait('服务器连接超时，确认继续连接并等待恢复', wait=2)
 
 
+@lru_cache(maxsize=8)
+def _load_fallback_template_gray(name):
+    if getattr(sys, 'frozen', False):
+        return None
+    path = Path(__file__).resolve().parents[5] / f'assets/template/lost_void/{name}/raw.png'
+    raw = cv2_utils.read_image(str(path))
+    if not isinstance(raw, np.ndarray):
+        return None
+    return cv2.cvtColor(raw, cv2.COLOR_RGB2GRAY)
+
+
+@lru_cache(maxsize=1)
+def _focused_gear_kernel():
+    yy, xx = np.mgrid[-70:71, -70:71]
+    radius = np.sqrt(xx * xx + yy * yy)
+    kernel = ((radius > 61) & (radius < 69)).astype(np.float32)
+    kernel /= kernel.sum()
+    return kernel
+
+
 def failed_grade(ctx, screen):
     loader = getattr(ctx, 'template_loader', None)
     if loader is None or screen is None:
         return False
-    part = screen[300:850,600:1300]
+    part = screen[300:850, 600:1300]
+    part_gray = None
     for name in ('failed_grade', 'failed_grade_alt', 'failed_grade_front'):
         template = loader.get_template('lost_void', name)
         raw = getattr(template, 'raw', None)
-        if raw is None and not getattr(sys, 'frozen', False):
-            path = Path(__file__).resolve().parents[5]/f'assets/template/lost_void/{name}/raw.png'
-            image = cv2.imread(str(path))
-            if image is not None:
-                raw = cv2.cvtColor(image,cv2.COLOR_BGR2RGB)
-        if not isinstance(raw, np.ndarray) or raw.shape[0] > part.shape[0] or raw.shape[1] > part.shape[1]:
+        if isinstance(raw, np.ndarray):
+            tmpl_gray = cv2.cvtColor(raw, cv2.COLOR_RGB2GRAY) if raw.ndim == 3 else raw
+        else:
+            tmpl_gray = _load_fallback_template_gray(name)
+        if not isinstance(tmpl_gray, np.ndarray) or tmpl_gray.shape[0] > part.shape[0] or tmpl_gray.shape[1] > part.shape[1]:
             continue
-        result = cv2.matchTemplate(cv2.cvtColor(part,cv2.COLOR_RGB2GRAY),
-            cv2.cvtColor(raw,cv2.COLOR_RGB2GRAY),cv2.TM_CCOEFF_NORMED)
+        if part_gray is None:
+            part_gray = cv2.cvtColor(part, cv2.COLOR_RGB2GRAY)
+        result = cv2.matchTemplate(part_gray, tmpl_gray, cv2.TM_CCOEFF_NORMED)
         # The 3D X rotates during settlement; retain the observed silhouettes.
         if result.max() >= .8:
             return True
@@ -215,16 +238,16 @@ def black_story_caption(ctx, screen):
     loader = getattr(ctx, 'template_loader', None)
     template = loader.get_template('lost_void', 'story_confirm_xbox') if loader is not None else None
     raw = getattr(template, 'raw', None)
-    if not isinstance(raw, np.ndarray) and not getattr(sys, 'frozen', False):
-        image = cv2.imread(str(Path(__file__).resolve().parents[5] / 'assets/template/lost_void/story_confirm_xbox/raw.png'))
-        if image is not None:
-            raw = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-    if not isinstance(raw, np.ndarray):
+    if isinstance(raw, np.ndarray):
+        tmpl_gray = cv2.cvtColor(raw, cv2.COLOR_RGB2GRAY) if raw.ndim == 3 else raw
+    else:
+        tmpl_gray = _load_fallback_template_gray('story_confirm_xbox')
+    if not isinstance(tmpl_gray, np.ndarray):
         return None
-    part = screen[545:640,900:1020]
-    if raw.shape[0] > part.shape[0] or raw.shape[1] > part.shape[1]:
+    part = screen[545:640, 900:1020]
+    if tmpl_gray.shape[0] > part.shape[0] or tmpl_gray.shape[1] > part.shape[1]:
         return None
-    score = cv2.matchTemplate(cv2.cvtColor(part,cv2.COLOR_RGB2GRAY), cv2.cvtColor(raw,cv2.COLOR_RGB2GRAY),cv2.TM_CCOEFF_NORMED)
+    score = cv2.matchTemplate(cv2.cvtColor(part, cv2.COLOR_RGB2GRAY), tmpl_gray, cv2.TM_CCOEFF_NORMED)
     if score.max() < .85:
         return None
     service = getattr(ctx, 'ocr_service', None)
@@ -267,11 +290,7 @@ def focused_gear(screen):
     mask=cv2.inRange(hsv, np.array([20,145,155]), np.array([75,255,255]))
     # 图标和价格会切断圆环，不能要求单个连续轮廓。对标准化画面拟合外环，
     # 同时排除内圈黄色插画；两个分离外环同时高亮时拒绝猜测。
-    yy,xx=np.mgrid[-70:71,-70:71]
-    radius=np.sqrt(xx*xx+yy*yy)
-    kernel=((radius>61)&(radius<69)).astype(np.float32)
-    kernel/=kernel.sum()
-    response=cv2.filter2D((mask>0).astype(np.float32),-1,kernel)[65:110,150:1750]
+    response = cv2.filter2D((mask > 0).astype(np.float32), -1, _focused_gear_kernel())[65:110, 150:1750]
     y,x=np.unravel_index(response.argmax(),response.shape)
     if response[y,x] < .35:
         return None

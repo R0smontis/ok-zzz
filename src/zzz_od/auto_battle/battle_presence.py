@@ -8,9 +8,35 @@ import cv2
 import math
 import numpy as np
 from functools import lru_cache
+import os
+
+_KERNEL_1X3 = np.ones((1, 3), np.uint8)
+_KERNEL_1X7 = np.ones((1, 7), np.uint8)
+_KERNEL_1X13 = np.ones((1, 13), np.uint8)
+_KERNEL_5X5 = np.ones((5, 5), np.uint8)
+_PANEL_KERNELS = {3: _KERNEL_1X3, 7: _KERNEL_1X7}
+# 方向箭头外围条带（含 >=80px 连通笔画余量），跳过画面中央和右上角目标框以减少像素转换
+_ARROW_BANDS = (
+    (0, 160, 440, 880),       # 左侧
+    (1480, 300, 1920, 880),   # 右侧（排除 cx > 1550 且 cy < 360 的目标框）
+    (240, 690, 1680, 880),    # 底部
+)
 
 
-def align_combat_hud(screen, source_size):
+def _imread_bgr(path: str):
+    """支持非 ASCII 路径的 BGR 读图（保持与 cv2.imread 相同的通道顺序）。"""
+    if not path:
+        return None
+    try:
+        data = np.fromfile(path, dtype=np.uint8)
+        if data.size == 0:
+            return None
+        return cv2.imdecode(data, cv2.IMREAD_COLOR)
+    except (OSError, ValueError, cv2.error):
+        return None
+
+
+def align_combat_hud(screen, source_size, regions=None):
     """Restore reference geometry in the edge HUD crops used by battle recognizers."""
     from src.runtime.frame_geometry import FrameGeometry
 
@@ -23,9 +49,11 @@ def align_combat_hud(screen, source_size):
     aligned = screen.copy()
     # Party portraits and boss health are anchored to the top corners. Skill
     # buttons and their gauges are anchored to the lower right corner.
-    for x, y, w, h, ax, ay in ((0, 0, 980, 135, 0, 0),
-                              (1048, 0, 872, 110, width - 1, 0),
-                              (1340, 755, 580, 325, width - 1, height - 1)):
+    if regions is None:
+        regions = ((0, 0, 980, 135, 0, 0),
+                   (1048, 0, 872, 110, width - 1, 0),
+                   (1340, 755, 580, 325, width - 1, height - 1))
+    for x, y, w, h, ax, ay in regions:
         source_x, source_y = geometry.ui_point(x, y, anchor=(ax, ay))
         matrix = np.array([[sx, 0, source_x], [0, sy, source_y]], dtype=np.float32)
         aligned[y:y+h, x:x+w] = cv2.warpAffine(
@@ -37,8 +65,8 @@ def align_combat_hud(screen, source_size):
 def _health_shapes():
     """Color-free left edge of the L-shaped health/daze panel (no badge)."""
     from onedragon.utils import os_utils
-    image = cv2.imread(os_utils.get_path_under_work_dir('assets', 'template', 'target_state',
-                                                      'enemy_health_panel_shape', 'raw.png'))
+    image = _imread_bgr(os_utils.get_path_under_work_dir('assets', 'template', 'target_state',
+                                                         'enemy_health_panel_shape', 'raw.png'))
     if image is None:
         return []
     outline = (image.max(axis=2) < 55).astype(np.float32)
@@ -48,8 +76,8 @@ def _health_shapes():
     empty_health = outline.copy()
     empty_health[5:20, 4:25] = np.where(empty_health[5:20, 4:25] > 0, 1, .55)
     patterns = [outline, empty, empty_health]
-    empty_image = cv2.imread(os_utils.get_path_under_work_dir('assets', 'template', 'target_state',
-                                                            'enemy_health_panel_shape', 'empty.png'))
+    empty_image = _imread_bgr(os_utils.get_path_under_work_dir('assets', 'template', 'target_state',
+                                                               'enemy_health_panel_shape', 'empty.png'))
     if empty_image is not None:
         empty_hsv = cv2.cvtColor(empty_image, cv2.COLOR_BGR2HSV)
         pattern = (empty_hsv[:, :, 2] < 55).astype(np.float32)
@@ -77,8 +105,8 @@ def _health_shapes():
 def _filled_health_shapes():
     """A filled daze row uses lighter borders; retain only luminance geometry."""
     from onedragon.utils import os_utils
-    image = cv2.imread(os_utils.get_path_under_work_dir('assets', 'template', 'target_state',
-                                                      'enemy_health_panel_shape', 'filled.png'))
+    image = _imread_bgr(os_utils.get_path_under_work_dir('assets', 'template', 'target_state',
+                                                         'enemy_health_panel_shape', 'filled.png'))
     if image is None:
         return []
     pattern = (255-image.max(axis=2)).astype(np.float32)/255
@@ -139,22 +167,26 @@ def find_enemy_health_bar(screen):
     hsv = cv2.cvtColor(roi, cv2.COLOR_RGB2HSV)
     red = cv2.inRange(hsv, (0, 90, 90), (10, 255, 255))
     red |= cv2.inRange(hsv, (170, 90, 90), (179, 255, 255))
-    health = red | cv2.inRange(hsv, (35, 60, 80), (90, 255, 255))
+    green = cv2.inRange(hsv, (35, 60, 80), (90, 255, 255))
+    health = red | green
     daze = cv2.inRange(hsv, (10, 100, 100), (35, 255, 255))
     candidates = []
     for mask, seed_kind in ((health, 'health'), (daze, 'daze')):
         contours = _world_panel_contours(mask, 7)
         candidates.append((contours, seed_kind))
-        panel = _find_world_panel(hsv, contours, seed_kind)
-        if panel is not None:
-            return panel
+        if contours:
+            panel = _find_world_panel(hsv, contours, seed_kind)
+            if panel is not None:
+                return panel
     # Green scenery can enclose the health fill in the broad mask. Isolate
     # the luminous fill and verify the same two-row outline around it.
-    bright_green = cv2.inRange(hsv, (35, 90, 140), (90, 255, 255))
-    panel = _find_world_panel(hsv, _world_panel_contours(bright_green, 7), 'health')
-    if panel is not None:
-        return panel
-    # Preserve the previous robust wide-bar path. A separate small-fill pass
+    if cv2.countNonZero(green):
+        bright_green = cv2.inRange(hsv, (35, 90, 140), (90, 255, 255))
+        contours = _world_panel_contours(bright_green, 7)
+        if contours:
+            panel = _find_world_panel(hsv, contours, 'health')
+            if panel is not None:
+                return panel
     # avoids connecting distant panels to nearby colored effects.
     panel = _find_world_panel(hsv, _world_panel_contours(health, 3), 'health', small_only=True)
     if panel is not None:
@@ -171,7 +203,12 @@ def find_enemy_health_bar(screen):
 
 
 def _world_panel_contours(mask, kernel_size):
-    horizontal = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1, kernel_size), np.uint8))
+    if not cv2.countNonZero(mask):
+        return ()
+    kernel = _PANEL_KERNELS.get(kernel_size)
+    if kernel is None:
+        kernel = np.ones((1, kernel_size), np.uint8)
+    horizontal = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
     contours, _ = cv2.findContours(horizontal, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     return contours
 
@@ -232,60 +269,71 @@ def find_enemy_direction_arrow(screen):
     A compact filled triangle, dark outline and outward pointing tip are all
     required. The assistant also requires multiple frames before activation.
     """
-    roi = screen[160:880]
-    hsv = cv2.cvtColor(roi, cv2.COLOR_RGB2HSV)
-    red = cv2.inRange(hsv, (0, 135, 150), (9, 255, 255))
-    red |= cv2.inRange(hsv, (172, 135, 150), (179, 255, 255))
-    contours, _ = cv2.findContours(red, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    for contour in contours:
-        x, y, w, h = cv2.boundingRect(contour)
-        cy, cx = y+160+h/2, x+w/2
-        # Ignore central hit effects, top/bottom controls and the objective box.
-        if not (8 <= w <= 45 and 8 <= h <= 45 and .45 <= w/h <= 2.2
-                and (cx < 320 or cx > 1600 or cy > 760)):
+    for bx1, by1, bx2, by2 in _ARROW_BANDS:
+        band = screen[by1:by2, bx1:bx2]
+        hsv = cv2.cvtColor(band, cv2.COLOR_RGB2HSV)
+        red = cv2.inRange(hsv, (0, 135, 150), (9, 255, 255))
+        red |= cv2.inRange(hsv, (172, 135, 150), (179, 255, 255))
+        if not cv2.countNonZero(red):
             continue
-        if cx > 1550 and cy < 360:
-            continue
-        perimeter = cv2.arcLength(contour, True)
-        vertices = cv2.approxPolyDP(contour, .07*perimeter, True).reshape(-1, 2)
-        if len(vertices) != 3 or not cv2.isContourConvex(vertices):
-            continue
-        area = cv2.contourArea(contour)
-        if not .32 <= area/(w*h) <= .72:
-            continue
-        # NPC route badges (e.g. crossed swords) contain disconnected red
-        # triangle fragments. Join nearby strokes locally before accepting a
-        # fragment as a standalone offscreen arrow.
-        sx,sy=max(0,x-8),max(0,y-8)
-        ex,ey=min(roi.shape[1],x+w+8),min(roi.shape[0],y+h+8)
-        joined=cv2.dilate(red[sy:ey,sx:ex],np.ones((5,5),np.uint8))
-        joined_contours,_=cv2.findContours(joined,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
-        seed=tuple(float(v) for v in contour[0,0]-np.array([sx,sy]))
-        fragment=False
-        for joined_contour in joined_contours:
-            if cv2.pointPolygonTest(joined_contour,seed,False)<0:
+        band_h, band_w = red.shape
+        contours, _ = cv2.findContours(red, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            lx, ly, w, h = cv2.boundingRect(contour)
+            # A band can end at the real frame edge, but an internal crop edge
+            # may contain only a clipped fragment of a larger red shape.
+            if ((bx1 > 0 and lx <= 0) or (by1 > 0 and ly <= 0)
+                    or (bx2 < screen.shape[1] and lx + w >= band_w)
+                    or (by2 < screen.shape[0] and ly + h >= band_h)):
                 continue
-            _,_,jw,jh=cv2.boundingRect(joined_contour)
-            fragment=jw-4>w*1.6 or jh-4>h*1.6
-            break
-        if fragment:
-            continue
-        x0,y0,x1,y1=max(0,x-3),max(0,y-3),min(1920,x+w+3),min(roi.shape[0],y+h+3)
-        shape = np.zeros((y1-y0,x1-x0), np.uint8)
-        cv2.drawContours(shape, [contour-np.array([[[x0,y0]]])], -1, 255, -1)
-        edge = cv2.dilate(shape, np.ones((5, 5), np.uint8)) > shape
-        if np.mean(hsv[y0:y1, x0:x1, 2][edge] < 100) < .65:
-            continue
-        center = np.array([cx, cy-160])
-        direction = center-np.array([960, 540-160])
-        direction /= max(np.linalg.norm(direction), 1)
-        offsets = vertices-center
-        projections = offsets@direction
-        tip = offsets[np.argmax(projections)]
-        if (np.max(projections) < .3*max(w, h)
-                or np.dot(tip, direction)/max(np.linalg.norm(tip), 1) < .85):
-            continue
-        return {'rect': [x, y+160, w, h], 'confidence': 'geometry'}
+            x, y_abs = bx1 + lx, by1 + ly
+            cy, cx = y_abs + h / 2, x + w / 2
+            # Ignore central hit effects, top/bottom controls and the objective box.
+            if not (8 <= w <= 45 and 8 <= h <= 45 and .45 <= w / h <= 2.2
+                    and (cx < 320 or cx > 1600 or cy > 760)):
+                continue
+            if cx > 1550 and cy < 360:
+                continue
+            perimeter = cv2.arcLength(contour, True)
+            vertices = cv2.approxPolyDP(contour, .07 * perimeter, True).reshape(-1, 2)
+            if len(vertices) != 3 or not cv2.isContourConvex(vertices):
+                continue
+            area = cv2.contourArea(contour)
+            if not .32 <= area / (w * h) <= .72:
+                continue
+            # NPC route badges (e.g. crossed swords) contain disconnected red
+            # triangle fragments. Join nearby strokes locally before accepting a
+            # fragment as a standalone offscreen arrow.
+            sx, sy = max(0, lx - 8), max(0, ly - 8)
+            ex, ey = min(band_w, lx + w + 8), min(band_h, ly + h + 8)
+            joined = cv2.dilate(red[sy:ey, sx:ex], _KERNEL_5X5)
+            joined_contours, _ = cv2.findContours(joined, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            seed = tuple(float(v) for v in contour[0, 0] - np.array([sx, sy]))
+            fragment = False
+            for joined_contour in joined_contours:
+                if cv2.pointPolygonTest(joined_contour, seed, False) < 0:
+                    continue
+                _, _, jw, jh = cv2.boundingRect(joined_contour)
+                fragment = jw - 4 > w * 1.6 or jh - 4 > h * 1.6
+                break
+            if fragment:
+                continue
+            x0, y0, x1, y1 = max(0, lx - 3), max(0, ly - 3), min(band_w, lx + w + 3), min(band_h, ly + h + 3)
+            shape = np.zeros((y1 - y0, x1 - x0), np.uint8)
+            cv2.drawContours(shape, [contour - np.array([[[x0, y0]]])], -1, 255, -1)
+            edge = cv2.dilate(shape, _KERNEL_5X5) > shape
+            if np.mean(hsv[y0:y1, x0:x1, 2][edge] < 100) < .65:
+                continue
+            center = np.array([cx, cy])
+            direction = center - np.array([960.0, 540.0])
+            direction /= max(np.linalg.norm(direction), 1)
+            offsets = (vertices + np.array([bx1, by1])) - center
+            projections = offsets @ direction
+            tip = offsets[np.argmax(projections)]
+            if (np.max(projections) < .3 * max(w, h)
+                    or np.dot(tip, direction) / max(np.linalg.norm(tip), 1) < .85):
+                continue
+            return {'rect': [x, y_abs, w, h], 'confidence': 'geometry'}
     return None
 
 
@@ -298,7 +346,7 @@ def has_chain_timer(screen):
             or np.max(np.mean(dark[-6:, 25:-25], axis=1)) < .7):
         return False
     fill = cv2.inRange(hsv, (0, 110, 100), (179, 255, 255))
-    fill = cv2.morphologyEx(fill, cv2.MORPH_CLOSE, np.ones((1, 13), np.uint8))
+    fill = cv2.morphologyEx(fill, cv2.MORPH_CLOSE, _KERNEL_1X13)
     if any(w >= 30 and 6 <= h <= 23 for x, y, w, h in _bars(fill, 30, 23)):
         return True
     # Near expiry the fill disappears, while the grey track and portraits stay.

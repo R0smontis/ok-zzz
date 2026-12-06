@@ -46,6 +46,10 @@ class _GuiOwner:
 
             @Slot(object)
             def _execute(self, box: dict) -> None:
+                with box['lock']:
+                    if box['cancelled']:
+                        return
+                    box['started'] = True
                 try:
                     box['result'] = box['call']()
                 except Exception as error:
@@ -53,7 +57,6 @@ class _GuiOwner:
                     box['error'] = error
                 finally:
                     box['done'].set()
-
         self.qt: QObject = _Owner()
         self.window = None
         """当前面板（RecorderOverlayWindow）；只在 GUI 线程读写。"""
@@ -75,13 +78,27 @@ class _GuiOwner:
             except Exception:
                 log.warning('贝果录制悬浮窗界面操作失败', exc_info=True)
                 return None
-        box = {'call': callback, 'done': threading.Event(), 'result': None}
+        box = {
+            'call': callback,
+            'done': threading.Event(),
+            'result': None,
+            'lock': threading.Lock(),
+            'cancelled': False,
+            'started': False,
+        }
         self.qt.job.emit(box)
         if not blocking:
             return None
         if not box['done'].wait(_MARSHAL_TIMEOUT):
-            log.warning('贝果录制悬浮窗界面没有响应，本次不显示悬浮窗')
-            return None
+            with box['lock']:
+                if not box['started']:
+                    box['cancelled'] = True
+                    log.warning('贝果录制悬浮窗界面没有响应，本次不显示悬浮窗')
+                    return None
+            # 回调已开始执行：短暂等待其返回，避免丢弃句柄导致悬浮窗孤立
+            if not box['done'].wait(0.5):
+                log.warning('贝果录制悬浮窗界面没有响应，本次不显示悬浮窗')
+                return None
         if 'error' in box:
             return None
         return box['result']

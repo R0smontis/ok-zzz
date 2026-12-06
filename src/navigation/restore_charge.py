@@ -5,7 +5,7 @@ import cv2
 
 from onedragon.base.geometry.rectangle import Rect
 from src.controls.gamepad import press as pad
-from src.navigation.common import norm_text, ocr_rows
+from src.navigation.common import bump, norm_text, ocr_rows
 from src.navigation.menus import label_focused
 
 SOURCES = ('储蓄电量', '以太电池')
@@ -60,10 +60,11 @@ def source_page(op):
             counts[name] = int(text(numbers[0]))
     # Card focus is a 132px yellow rounded outline. The smaller item's colored
     # artwork is not sufficient evidence of selection.
-    mask = ((screen[:, :, 0] > 75) & (screen[:, :, 1] > 75)
-            & (screen[:, :, 2] < 100)
-            & (screen[:, :, 1].astype('int16') - screen[:, :, 2] > 35))
-    contours, _ = cv2.findContours(mask[430:590, 650:1270].astype('uint8'),
+    roi = screen[430:590, 650:1270]
+    mask = ((roi[:, :, 0] > 75) & (roi[:, :, 1] > 75)
+            & (roi[:, :, 2] < 100)
+            & (roi[:, :, 1].astype('int16') - roi[:, :, 2] > 35))
+    contours, _ = cv2.findContours(mask.astype('uint8'),
                                    cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     boxes = [cv2.boundingRect(contour) for contour in contours]
     focused = [name for name, row in cards.items() if any(
@@ -97,12 +98,16 @@ def choose_source(op, targets):
     target = usable[0]
     op._restore_source = target
     if state['button'] is not None:
+        if bump(op, '_restore_choose_steps', 12):
+            return op.round_fail('选择电量来源超时，未生效')
         pad(op.ctx, 'dpad_up')
         return op.round_wait('返回电量来源卡片，等待焦点', wait=.5)
     selected = state['selected']
     if selected is None:
         return op.round_retry('未核验电量来源卡片焦点，未操作', wait=.5)
     if selected != target:
+        if bump(op, '_restore_choose_steps', 12):
+            return op.round_fail('选择电量来源超时，未生效')
         left = state['cards'][target].center.x < state['cards'][selected].center.x
         pad(op.ctx, 'dpad_left' if left else 'dpad_right')
         return op.round_wait(f'选择电量来源：{selected} → {target}', wait=.5)
@@ -120,6 +125,8 @@ def confirm_source(op, target):
         return op.round_retry('等待实际快捷使用页，未重复确认', wait=.5)
     if state['selected'] != target:
         return op.round_fail('电量来源未通过核验，未确认')
+    if bump(op, '_restore_confirm_steps', 10):
+        return op.round_fail('确认电量来源超时，未生效')
     if state['button'] == 'confirm':
         pad(op.ctx, 'a')
     elif state['button'] == 'cancel':

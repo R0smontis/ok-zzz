@@ -43,6 +43,7 @@ from onedragon.base.push.push_channel_config import PushChannelConfigField
 from onedragon.base.push.push_config import PushConfig, PushProxy
 from onedragon.utils import thread_utils
 from onedragon.utils.log_utils import log
+from src.diagnostics.error_report import sanitize_text
 
 if TYPE_CHECKING:
     from onedragon.base.operation.one_dragon_context import OneDragonContext
@@ -170,6 +171,7 @@ class PushService:
                     proxy_url=self.get_proxy(),
                 )
                 if not ok:
+                    msg = sanitize_text(str(msg))
                     log.error(f'推送失败: {channel_id} {msg}')
                     err_msg += f'{channel_id} {msg}\n'
                     continue
@@ -182,11 +184,11 @@ class PushService:
         else:
             channel = self._id_2_channels.get(channel_id)
             if channel is None:
-                return False, f'推送渠道不存在: {channel_id}'
+                return False, sanitize_text(f'推送渠道不存在: {channel_id}')
             channel_config = self.get_channel_config(channel_id)
             ok, msg = channel.validate_config(channel_config)
             if not ok:
-                return False, msg
+                return False, sanitize_text(str(msg))
             any_ok, err_msg = channel.push(
                 config=channel_config,
                 title=title,
@@ -195,7 +197,7 @@ class PushService:
                 proxy_url=self.get_proxy(),
             )
 
-        return any_ok, err_msg
+        return any_ok, sanitize_text(str(err_msg))
 
     def get_channel_config(self, channel_id: str) -> dict[str, str]:
         """
@@ -289,6 +291,7 @@ class PushService:
                     proxy_url=self.get_proxy(),
                 )
                 if not ok:
+                    msg = sanitize_text(str(msg))
                     log.error(f'合并推送失败: {cid} {msg}')
                     err_msg += f'{cid} {msg}\n'
                     continue
@@ -301,11 +304,11 @@ class PushService:
         else:
             channel = self._id_2_channels.get(channel_id)
             if channel is None:
-                return False, f'推送渠道不存在: {channel_id}'
+                return False, sanitize_text(f'推送渠道不存在: {channel_id}')
             channel_config = self.get_channel_config(channel_id)
             ok, msg = channel.validate_config(channel_config)
             if not ok:
-                return False, msg
+                return False, sanitize_text(str(msg))
             any_ok, err_msg = channel.push_merged(
                 config=channel_config,
                 title=title,
@@ -313,7 +316,7 @@ class PushService:
                 proxy_url=self.get_proxy(),
             )
 
-        return any_ok, err_msg
+        return any_ok, sanitize_text(str(err_msg))
 
     def push_merged_async(
         self,

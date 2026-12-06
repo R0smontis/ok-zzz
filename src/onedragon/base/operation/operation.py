@@ -462,8 +462,9 @@ class Operation(OperationBase):
                 if self.ctx.run_context.is_context_pause:  # 有可能触发暂停的时候仍在执行指令 执行完成后 再次触发暂停回调 保证操作的暂停回调真正生效
                     self._on_pause()
             except Exception as e:
+                from src.diagnostics.incident import sensitive_capture
                 round_result: OperationRoundResult = self.round_retry('异常')
-                if self.last_screenshot is not None:
+                if self.last_screenshot is not None and sensitive_capture.allows(self.last_screenshot):
                     file_name = self.save_screenshot()
                     log.error('%s 执行出错 相关截图保存至 %s', self.display_name, file_name, exc_info=True)
                 else:
@@ -761,7 +762,10 @@ class Operation(OperationBase):
         Returns:
             np.ndarray: 截图图像。
         """
+        from src.diagnostics.incident import sensitive_capture
+        token = sensitive_capture.capture_token()
         self.last_screenshot_time, self.last_screenshot = self.ctx.controller.screenshot()
+        sensitive_capture.allows(self.last_screenshot, token)
         return self.last_screenshot
 
     def save_screenshot(self, prefix: str | None = None) -> str:
@@ -773,7 +777,8 @@ class Operation(OperationBase):
         Returns:
             str: 保存截图的文件路径。
         """
-        if self.last_screenshot is None:
+        from src.diagnostics.incident import sensitive_capture
+        if self.last_screenshot is None or not sensitive_capture.allows(self.last_screenshot):
             return ''
         if prefix is None:
             prefix = self.__class__.__name__

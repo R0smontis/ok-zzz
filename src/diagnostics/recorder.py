@@ -14,6 +14,9 @@ import zipfile
 import cv2
 import numpy as np
 
+from src.diagnostics.incident import collector, sensitive_capture
+from src.diagnostics.error_report import sanitize_config, sanitize_text, _session_secrets
+
 
 TAIPEI = timezone(timedelta(hours=8))
 MAX_IMAGES = 300
@@ -49,6 +52,11 @@ def runtime_snapshot(executor):
     result = {'executor_paused': bool(getattr(executor, 'paused', False))}
     from src.runtime.inference import runtime_status
     result['recognition'] = runtime_status()
+    from src.runtime.status_hub import status_hub
+    latest = status_hub.snapshot()
+    if latest is not None:
+        result['status'] = {'kind': latest.kind, 'message': latest.message,
+                            'task': latest.task, 'phase': latest.phase, 'state': latest.state}
     manager = getattr(executor, 'device_manager', None)
     window = getattr(manager, 'hwnd_window', None)
     method = getattr(executor, 'method', None)
@@ -166,13 +174,15 @@ class DiagnosticRecorder:
                  'dropped': 0, 'error': None, 'reason': None, 'throttle': {}}
             self._session = s
             self._thread = threading.Thread(target=self._write, args=(s,),
-                                            name='diagnostic-writer', daemon=True)
+                                            name='diagnostic-writer', daemon=False)
             self._thread.start()
             return str(folder)
 
     def record(self, kind, *, throttle=None, **details):
-        if not self.active:
+        if (not self.active or not sensitive_capture.allows() and kind in (
+                'user_input', 'observed_injected_input', 'input_call', 'window_input')):
             return
+        details = sanitize_config(details)
         with self._lock:
             s = self._session
             now = time.monotonic()
@@ -194,7 +204,8 @@ class DiagnosticRecorder:
                 s['dropped'] += 1
 
     def observe(self, frame, *, captured_at=None, source='ok-script'):
-        if not self.active or frame is None or frame.ndim != 3 or frame.shape[2] != 3:
+        if (frame is None or not sensitive_capture.allows(frame) or not self.active
+                or frame.ndim != 3 or frame.shape[2] != 3):
             return
         with self._lock:
             s = self._session
@@ -220,6 +231,8 @@ class DiagnosticRecorder:
                 'shape': list(frame.shape), 'runtime': snapshot}
         private = private_frame(frame)
         with self._lock:
+            if self._session is not s or s['stop'].is_set():
+                return
             try:
                 s['queue'].put_nowait(('frame', (private, item, now)))
                 s['pending_frames'] += 1
@@ -272,19 +285,26 @@ class DiagnosticRecorder:
             if self._session is not None and not self._session['stop'].is_set():
                 self._stop_session(self._session, reason)
             thread = self._thread
-        if wait and thread is not None:
+        if wait and thread is not None and thread is not threading.current_thread():
             thread.join(timeout=10)
 
     @staticmethod
     def _logs(s, suffix):
         folder = Path(s['folder']) / 'logs'
         folder.mkdir(exist_ok=True)
+        secrets = _session_secrets(s['root'])
         for source, name in (('logs/ok-script.log', 'ok-script'), ('.log/log.txt', 'game-engine')):
             try:
                 with (s['root'] / source).open('rb') as stream:
                     stream.seek(0, 2)
                     stream.seek(max(0, stream.tell() - LOG_TAIL_BYTES))
-                    (folder / f'{name}-{suffix}.log').write_bytes(stream.read(LOG_TAIL_BYTES))
+                    text = stream.read(LOG_TAIL_BYTES).decode('utf-8', errors='replace')
+                    data = sanitize_text(text, secrets).encode('utf-8')
+                    if len(data) > LOG_TAIL_BYTES:
+                        data = data[:LOG_TAIL_BYTES]
+                        while data and (data[-1] & 0xc0) == 0x80:
+                            data = data[:-1]
+                    (folder / f'{name}-{suffix}.log').write_bytes(data)
             except OSError:
                 pass
 
@@ -301,6 +321,7 @@ class DiagnosticRecorder:
 
     def _write(self, s):
         folder = Path(s['folder'])
+        secrets = _session_secrets(s['root'])
         writer = None
         video_path = None
         latest = None
@@ -309,9 +330,9 @@ class DiagnosticRecorder:
         segment_start_frame = 0
         previous_small = None
         latest_canvas = None
+        no_frame_canvas = None
         width, height = s['video_size']
         footer = max(14, round(height/36))
-
         def game_canvas(image):
             canvas = np.zeros((height, width, 3), np.uint8)
             scale = min(width/image.shape[1], (height-footer)/image.shape[0])
@@ -325,7 +346,7 @@ class DiagnosticRecorder:
                 try:
                     from src.controls.user_input_trace import GameInputTrace
                     s['input_trace'] = GameInputTrace(s['input_hwnd_provider'], self.record,
-                        enabled_provider=lambda: self.active and (
+                        enabled_provider=lambda: self.active and sensitive_capture.allows() and (
                             s['input_enabled_provider'] is None or s['input_enabled_provider']()))
                     s['input_trace'].start()
                 except Exception as exc:
@@ -356,7 +377,7 @@ class DiagnosticRecorder:
                     except queue.Empty:
                         kind = None
                     if kind in ('event', 'control'):
-                        line = json.dumps(item, ensure_ascii=False, default=str) + '\n'
+                        line = json.dumps(sanitize_config(item, secrets), ensure_ascii=False) + '\n'
                         events.write(line)
                         if item['type'] == 'user_input':
                             user_inputs.write(line)
@@ -390,13 +411,15 @@ class DiagnosticRecorder:
                                     raise RuntimeError('截图编码失败')
                                 (folder / filename).write_bytes(encoded.tobytes())
                                 latest_info['image'] = filename
-                            frames.write(json.dumps(latest_info, ensure_ascii=False, default=str) + '\n')
+                            frames.write(json.dumps(sanitize_config(latest_info, secrets), ensure_ascii=False) + '\n')
                             s['images'] += 1
                     with self._lock:
                         elapsed = self._elapsed(s)
                         write_video = writer is not None and elapsed >= next_video and self.active
                     if write_video:
-                        if s['video_frames'] > segment_start_frame and video_path.stat().st_size > MAX_VIDEO_BYTES:
+                        if (s['video_frames'] > segment_start_frame
+                                and (s['video_frames'] - segment_start_frame) % 30 == 0
+                                and video_path.stat().st_size > MAX_VIDEO_BYTES):
                             writer.release()
                             writer, video_path = self._video_writer(folder, s['fps'], len(s['videos']),
                                                                    size=s['video_size'])
@@ -409,11 +432,17 @@ class DiagnosticRecorder:
                             # Reserve a footer outside the game image; never cover boss bars/dialogue.
                             if latest_canvas is None:
                                 latest_canvas = game_canvas(latest)
-                            canvas = latest_canvas.copy()
+                            else:
+                                latest_canvas[height - footer:, :] = 0
+                            canvas = latest_canvas
                         else:
-                            canvas = np.zeros((height, width, 3), np.uint8)
-                            cv2.putText(canvas, 'NO FRESH GAME FRAME', (round(width*.025), round(height*.125)),
-                                        cv2.FONT_HERSHEY_SIMPLEX, height/720, (0, 180, 255), 2)
+                            if no_frame_canvas is None:
+                                no_frame_canvas = np.zeros((height, width, 3), np.uint8)
+                                cv2.putText(no_frame_canvas, 'NO FRESH GAME FRAME', (round(width*.025), round(height*.125)),
+                                            cv2.FONT_HERSHEY_SIMPLEX, height/720, (0, 180, 255), 2)
+                            else:
+                                no_frame_canvas[height - footer:, :] = 0
+                            canvas = no_frame_canvas
                         cv2.putText(canvas, f't={elapsed:.2f}s  capture_age={age}  frame={s["images"]}',
                                     (12, height-max(4, round(height/120))), cv2.FONT_HERSHEY_SIMPLEX,
                                     max(.35, .4*height/720), (255, 255, 255), 1)
@@ -454,7 +483,8 @@ class DiagnosticRecorder:
                             'user_input_configured': s['input_hwnd_provider'] is not None,
                             'user_input_events': s['user_inputs'], 'input_error': s['input_error'],
                             'reason': s['reason'], 'error': s['error']}
-                (folder / 'session.json').write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding='utf-8')
+                (folder / 'session.json').write_text(json.dumps(sanitize_config(metadata, secrets),
+                    ensure_ascii=False, indent=2), encoding='utf-8')
                 (folder / '说明.md').write_text(
                     '# okzzz 画面与日志诊断\n\n'
                     '截图、视频、events.jsonl、frames.jsonl 使用同一 elapsed 秒时间线（从开始录制算起，不含录制暂停时间）。\n'
@@ -469,7 +499,8 @@ class DiagnosticRecorder:
                     '默认不限时，手动停止后保存；大视频自动分段，原始文件保留在本目录，同名ZIP为完整诊断包。\n\n'
                     f'视频规格：{s["resolution"]}（{width}×{height}），{s["fps"]}帧/秒。\n'
                     '输出采用所选帧率；素材来自任务截图，采集较慢时复用最新画面，帧龄见capture_age。\n'
-                    f'停止原因：{s["reason"]}。错误：{s["error"] or "无"}。丢弃记录：{s["dropped"]}。\n', encoding='utf-8')
+                    f'停止原因：{sanitize_text(str(s["reason"]), secrets)}。错误：'
+                    f'{sanitize_text(str(s["error"] or "无"), secrets)}。丢弃记录：{s["dropped"]}。\n', encoding='utf-8')
                 archive = folder.with_suffix('.zip')
                 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as bundle:
                     for path in sorted(folder.rglob('*')):
@@ -492,22 +523,32 @@ recorder = DiagnosticRecorder()
 
 
 def record_event(kind, **details):
-    """Diagnostics must never change task execution on failure."""
+    """Independent observers must never change task execution, even if one fails."""
+    try:
+        collector.record(kind, **details)
+    except Exception:
+        pass
     try:
         from src.runtime.logging_bridge import log_runtime_event
         log_runtime_event(kind, details)
-        recorder.record(kind, **details)
+    except Exception:
+        pass
+    try:
+        if getattr(recorder, 'active', True):
+            recorder.record(kind, **details)
+    except Exception:
+        pass
+    try:
         from ok import og
         live = getattr(getattr(og, 'executor', None), '_live_debug', None)
         if live is not None and live.started:
-            # Remains available outside a diagnostic recording session.
             live.event(kind, **{k: v for k, v in details.items() if k != 'throttle'})
     except Exception:
         pass
 
 
 def record_battle_start(entry, battle):
-    if recorder.active:
+    if recorder.active or collector.enabled:
         record_event('battle_start', entry=entry,
             enemy_gate_installed=getattr(battle.auto_op, 'execution_allowed', None) is not None,
             source=[{'file': f.filename, 'line': f.lineno, 'function': f.name}
@@ -521,7 +562,18 @@ def install_frame_observer(executor):
 
     @wraps(original)
     def next_frame(*args, **kwargs):
-        frame = original(*args, **kwargs)
+        token = sensitive_capture.capture_token()
+        try:
+            frame = original(*args, **kwargs)
+        except BaseException:
+            sensitive_capture.allows(getattr(executor, '_frame', None), token)
+            raise
+        if not sensitive_capture.allows(frame, token):
+            return frame
+        try:
+            collector.observe(frame, captured_at=getattr(executor, '_last_frame_time', None))
+        except Exception:
+            pass
         try:
             recorder.observe(frame, captured_at=getattr(executor, '_last_frame_time', None))
             live = getattr(executor, '_live_debug', None)
@@ -534,4 +586,8 @@ def install_frame_observer(executor):
         return frame
 
     next_frame._diagnostic_observer = True
+    # Preserve mock call introspection for offline bridge tests.
+    for name in ('assert_called_once_with', 'assert_called_once', 'call_args', 'call_count'):
+        if hasattr(original, name):
+            setattr(next_frame, name, getattr(original, name))
     executor.next_frame = next_frame

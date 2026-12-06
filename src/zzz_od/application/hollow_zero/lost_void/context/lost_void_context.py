@@ -429,70 +429,76 @@ class LostVoidContext:
                 if template is None:
                     continue
                 mrl = cv2_utils.match_template(screen, template.raw, mask=template.mask, threshold=0.9)
-                if mrl is None or mrl.max is None:
+                if mrl is None or len(mrl) == 0:
                     continue
 
+                for mr in mrl:
+                    # 找横坐标最接近的藏品
+                    closest_artifact_pos: LostVoidArtifactPos | None = None
+                    for artifact_pos in artifact_pos_list:
+                        # 标识需要在藏品的右方
+                        if not mr.rect.x1 > artifact_pos.rect.center.x:
+                            continue
+
+                        if closest_artifact_pos is None:
+                            closest_artifact_pos = artifact_pos
+                            continue
+                        old_dis = abs(mr.center.x - closest_artifact_pos.rect.center.x)
+                        new_dis = abs(mr.center.x - artifact_pos.rect.center.x)
+                        if new_dis < old_dis:
+                            closest_artifact_pos = artifact_pos
+
+                    if closest_artifact_pos is not None:
+                        original_artifact = closest_artifact_pos.artifact
+                        # 分支标识按OCR候选直接派生，不依赖本地藏品库
+                        closest_artifact_pos.artifact = LostVoidArtifact(
+                            category=original_artifact.category,
+                            name=f'{original_artifact.name}-{branch}',
+                            level=original_artifact.level,
+                            is_gear=original_artifact.is_gear,
+                            template_id=original_artifact.template_id,
+                        )
+
+        # 标题标识（已选择/NEW/齿轮硬币不足）仍按全图OCR做空间关联，优先复用 OCR 缓存
+        ocr_service = getattr(self.ctx, 'ocr_service', None)
+        ocr_result_map = (
+            ocr_service.get_ocr_result_map(screen)
+            if ocr_service is not None
+            else self.ctx.ocr.run_ocr(screen)
+        )
+        for ocr_result, mrl in ocr_result_map.items():
+            title_idx: int = str_utils.find_best_match_by_difflib(ocr_result, title_word_list)
+            if title_idx is None or title_idx < 0:
+                continue
+            for mr in mrl:
                 # 找横坐标最接近的藏品
                 closest_artifact_pos: LostVoidArtifactPos | None = None
                 for artifact_pos in artifact_pos_list:
-                    # 标识需要在藏品的右方
-                    if not mrl.max.rect.x1 > artifact_pos.rect.center.x:
+                    # 标题需要在藏品的上方
+                    if not mr.rect.y2 < artifact_pos.rect.y1:
                         continue
 
                     if closest_artifact_pos is None:
                         closest_artifact_pos = artifact_pos
                         continue
-                    old_dis = abs(mrl.max.center.x - closest_artifact_pos.rect.center.x)
-                    new_dis = abs(mrl.max.center.x - artifact_pos.rect.center.x)
+                    old_dis = abs(mr.center.x - closest_artifact_pos.rect.center.x)
+                    new_dis = abs(mr.center.x - artifact_pos.rect.center.x)
                     if new_dis < old_dis:
                         closest_artifact_pos = artifact_pos
 
                 if closest_artifact_pos is not None:
-                    original_artifact = closest_artifact_pos.artifact
-                    # 分支标识按OCR候选直接派生，不依赖本地藏品库
-                    closest_artifact_pos.artifact = LostVoidArtifact(
-                        category=original_artifact.category,
-                        name=f'{original_artifact.name}-{branch}',
-                        level=original_artifact.level,
-                        is_gear=original_artifact.is_gear,
-                        template_id=original_artifact.template_id,
-                    )
-
-        # 标题标识（已选择/NEW/齿轮硬币不足）仍按全图OCR做空间关联
-        ocr_result_map = self.ctx.ocr.run_ocr(screen)
-        for ocr_result, mrl in ocr_result_map.items():
-            title_idx: int = str_utils.find_best_match_by_difflib(ocr_result, title_word_list)
-            if title_idx is None or title_idx < 0:
-                continue
-            # 找横坐标最接近的藏品
-            closest_artifact_pos: LostVoidArtifactPos | None = None
-            for artifact_pos in artifact_pos_list:
-                # 标题需要在藏品的上方
-                if not mrl.max.rect.y2 < artifact_pos.rect.y1:
-                    continue
-
-                if closest_artifact_pos is None:
-                    closest_artifact_pos = artifact_pos
-                    continue
-                old_dis = abs(mrl.max.center.x - closest_artifact_pos.rect.center.x)
-                new_dis = abs(mrl.max.center.x - artifact_pos.rect.center.x)
-                if new_dis < old_dis:
-                    closest_artifact_pos = artifact_pos
-
-            if closest_artifact_pos is not None:
-                if title_idx == 0:  # 有同流派武备
-                    closest_artifact_pos.has_same_style = True
-                    # “有同流派武备”在该场景可视作已选状态，避免重复点击同一项。
-                    closest_artifact_pos.chosen = True
-                    closest_artifact_pos.can_choose = False
-                elif title_idx == 1:  # 已选择
-                    closest_artifact_pos.chosen = True
-                    closest_artifact_pos.can_choose = False
-                elif title_idx == 2:  # 齿轮硬币不足
-                    closest_artifact_pos.can_choose = False
-                elif title_idx == 3:  # NEW!
-                    closest_artifact_pos.is_new = True
-
+                    if title_idx == 0:  # 有同流派武备
+                        closest_artifact_pos.has_same_style = True
+                        # “有同流派武备”在该场景可视作已选状态，避免重复点击同一项。
+                        closest_artifact_pos.chosen = True
+                        closest_artifact_pos.can_choose = False
+                    elif title_idx == 1:  # 已选择
+                        closest_artifact_pos.chosen = True
+                        closest_artifact_pos.can_choose = False
+                    elif title_idx == 2:  # 齿轮硬币不足
+                        closest_artifact_pos.can_choose = False
+                    elif title_idx == 3:  # NEW!
+                        closest_artifact_pos.is_new = True
         # artifact_pos_list = [i for i in artifact_pos_list if i.can_choose]  # 这行导致了chosen_list只会是空的
 
         display_text = ', '.join([i.artifact.display_name for i in artifact_pos_list]) if len(artifact_pos_list) > 0 else '无'

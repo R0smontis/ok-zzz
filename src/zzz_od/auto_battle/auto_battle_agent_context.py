@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from zzz_od.context.zzz_context import ZContext
     from zzz_od.auto_battle.auto_battle_operator import AutoBattleOperator
 
-_battle_agent_context_executor = ThreadPoolExecutor(thread_name_prefix='od_battle_agent_context', max_workers=16)
+_battle_agent_context_executor = ThreadPoolExecutor(thread_name_prefix='od_battle_agent_context', max_workers=4)
 _agent_state_check_method: dict[AgentStateCheckWay, Callable] = {
     AgentStateCheckWay.COLOR_RANGE_CONNECT: agent_state_checker.check_cnt_by_color_range,
     AgentStateCheckWay.COLOR_RANGE_EXIST: agent_state_checker.check_exist_by_color_range,
@@ -437,9 +437,9 @@ class AutoBattleAgentContext:
             elif len(self.team_info.agent_list) == 2:
                 should_check[3] = True
         else:
-            for i in range(4):
+            three_slot_layout = third_slot_visible or self._party_layout_size == 3
+            for i in range(3 if three_slot_layout else 4):
                 should_check[i] = True
-
         for i in range(4):
             if should_check[i]:
                 future_list.append(_battle_agent_context_executor.submit(self._match_agent_in, area_img[i], i == 0, possible_agents))
@@ -546,14 +546,20 @@ class AutoBattleAgentContext:
         :param agent_state_list: 需要识别的状态列表
         :return:
         """
-        result_list: List[StateRecord] = []
+        return [
+            record for record in self._check_agent_states_aligned(screen, screenshot_time, agent_state_list)
+            if record is not None
+        ]
+
+    def _check_agent_states_aligned(self, screen: MatLike, screenshot_time: float, agent_state_list: List[CheckAgentState]) -> List[Optional[StateRecord]]:
+        """与输入顺序一一对齐地识别各状态，缺失或异常时以 None 占位避免后续切片错位。"""
+        result_list: List[Optional[StateRecord]] = []
         for state in agent_state_list:
             try:
-                record = self._check_agent_state(screen, screenshot_time, state)
-                if record is not None:
-                    result_list.append(record)
+                result_list.append(self._check_agent_state(screen, screenshot_time, state))
             except Exception:
                 log.error('识别角色状态失败', exc_info=True)
+                result_list.append(None)
 
         return result_list
 
@@ -669,7 +675,7 @@ class AutoBattleAgentContext:
             state = CommonAgentStateEnum.LIFE_DEDUCTION_21.value
         to_check_list.append(CheckAgentState(state))
 
-        all_state_result_list = self._check_agent_states(screen, screenshot_time, to_check_list)
+        all_state_result_list = self._check_agent_states_aligned(screen, screenshot_time, to_check_list)
         energy_len = len(energy_state_list)
         special_len = len(special_state_list)
         ultimate_len = len(ultimate_state_list)
@@ -677,7 +683,10 @@ class AutoBattleAgentContext:
         energy_result_list = all_state_result_list[:energy_len]
         special_result_list = all_state_result_list[energy_len:energy_len + special_len]
         ultimate_result_list = all_state_result_list[energy_len + special_len:energy_len + special_len + ultimate_len]
-        other_result_list = all_state_result_list[energy_len + special_len + ultimate_len:]
+        other_result_list = [
+            record for record in all_state_result_list[energy_len + special_len + ultimate_len:]
+            if record is not None
+        ]
 
         return energy_result_list, special_result_list, ultimate_result_list, other_result_list
 

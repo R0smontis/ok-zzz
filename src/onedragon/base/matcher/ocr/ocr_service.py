@@ -3,9 +3,10 @@
 # 来源: https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon
 # 路径: one_dragon/base/matcher/ocr/ocr_service.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
+from collections import deque
+import threading
 import time
 from dataclasses import dataclass
-
 import cv2
 import numpy as np
 from cv2.typing import MatLike
@@ -57,31 +58,25 @@ class OcrService:
         self.ocr_matcher = ocr_matcher
         self.max_cache_size = max_cache_size
 
-        # 缓存存储：key=图片ID，value为缓存条目
+        # 缓存存储：key=图片ID，value为缓存条目；多线程并发识别共享缓存时由 _cache_lock 保护
+        self._cache_lock = threading.Lock()
         self._cache: dict[int, list[OcrCacheEntry]] = {}
-        self._cache_list: list[OcrCacheEntry] = []
+        self._cache_list: deque[OcrCacheEntry] = deque()
 
     def _clean_expired_cache(self) -> None:
-        """
-        清除过期缓存
-        Returns:
-
-        """
+        """清除过期缓存（调用方需持有 self._cache_lock）。"""
         while len(self._cache_list) > self.max_cache_size:
-            oldest_entry = self._cache_list.pop(0)
+            oldest_entry = self._cache_list.popleft()
             image_id = oldest_entry.image_id
 
-            if image_id in self._cache:
-                # 从与 image_id 关联的列表中移除特定的条目
+            entries = self._cache.get(image_id)
+            if entries is not None:
                 try:
-                    self._cache[image_id].remove(oldest_entry)
-                    # 如果这个 image_id 的列表现在为空，则从字典中移除该键
-                    if not self._cache[image_id]:
-                        self._cache.pop(image_id)
+                    entries.remove(oldest_entry)
+                    if not entries:
+                        self._cache.pop(image_id, None)
                 except ValueError:
-                    # 在罕见的并发场景下，如果条目已经被移除，可能会发生这种情况，但可以安全地忽略。
                     pass
-
     def _apply_color_filter(self, image: MatLike, color_range: list[list[int]]) -> MatLike:
         """
         应用颜色过滤，最后返回RGB格式的黑白图，用于OCR。
@@ -120,19 +115,20 @@ class OcrService:
             缓存条目
         """
         image_id = id(image)
-        cache_list = self._cache.get(image_id)
-        if cache_list is None:
-            return None
+        with self._cache_lock:
+            cache_list = self._cache.get(image_id)
+            if cache_list is None:
+                return None
 
-        for cache_entry in cache_list:
-            # Python 的列表 == 操作符会自动处理嵌套结构和值的比较 包括None
-            if cache_entry.color_range != color_range:
-                continue
-            if cache_entry.crop_first != crop_first:
-                continue
-            if crop_first and cache_entry.rect != rect:
-                continue
-            return cache_entry
+            for cache_entry in cache_list:
+                # Python 的列表 == 操作符会自动处理嵌套结构和值的比较 包括None
+                if cache_entry.color_range != color_range:
+                    continue
+                if cache_entry.crop_first != crop_first:
+                    continue
+                if crop_first and cache_entry.rect != rect:
+                    continue
+                return cache_entry
 
         return None
 
@@ -209,12 +205,10 @@ class OcrService:
                 rect=rect,
                 crop_first=crop_first,
             )
-            # 用 setdefault 而非"判断后赋值"：清理线程可能在判断与赋值之间移除该键，
-            # 旧写法会在逐帧并发识别时间歇抛 KeyError。
-            self._cache.setdefault(image_id, []).append(cache_entry)
-            self._cache_list.append(cache_entry)
-            self._clean_expired_cache()
-
+            with self._cache_lock:
+                self._cache.setdefault(image_id, []).append(cache_entry)
+                self._cache_list.append(cache_entry)
+                self._clean_expired_cache()
         if rect is not None:
             # 过滤出指定区域内的结果
             area_result_list: list[OcrMatchResult] = []
@@ -315,5 +309,7 @@ class OcrService:
 
     def clear_cache(self) -> None:
         """清空所有缓存"""
-        self._cache.clear()
+        with self._cache_lock:
+            self._cache.clear()
+            self._cache_list.clear()
         log.debug("OCR缓存已清空")

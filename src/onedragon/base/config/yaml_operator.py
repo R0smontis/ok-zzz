@@ -6,20 +6,25 @@
 import copy
 import os
 import shutil
+import tempfile
+import threading
 
 import yaml
 
 from onedragon.utils import yaml_utils
 from onedragon.utils.log_utils import log
 
-cached_yaml_data: dict[str, tuple[float, dict | list]] = {}
+cached_yaml_data: dict[str, tuple[tuple[int, int], dict | list]] = {}
+_yaml_cache_lock = threading.Lock()
 
 
 def read_cache_or_load(file_path: str) -> dict | list:
-    cached = cached_yaml_data.get(file_path)
-    last_modify = os.path.getmtime(file_path)
-    if cached is not None and cached[0] == last_modify:
-        return copy.deepcopy(cached[1])
+    stat = os.stat(file_path)
+    signature = (stat.st_mtime_ns, stat.st_size)
+    with _yaml_cache_lock:
+        cached = cached_yaml_data.get(file_path)
+        if cached is not None and cached[0] == signature:
+            return copy.deepcopy(cached[1])
 
     with open(file_path, encoding="utf-8") as file:
         log.debug(f"加载yaml: {file_path}")
@@ -28,14 +33,16 @@ def read_cache_or_load(file_path: str) -> dict | list:
             data = {}
         if not isinstance(data, dict | list):
             raise TypeError(f"YAML root must be a dict or list: {file_path}")
-        cached_yaml_data[file_path] = (last_modify, data)
+        with _yaml_cache_lock:
+            cached_yaml_data[file_path] = (signature, data)
         return copy.deepcopy(data)
 
 
 def invalidate_cache(file_path: str | None) -> None:
     if file_path is None:
         return
-    cached_yaml_data.pop(file_path, None)
+    with _yaml_cache_lock:
+        cached_yaml_data.pop(file_path, None)
 
 
 class YamlOperator:
@@ -170,10 +177,15 @@ class YamlOperator:
                 self.old_file_path = write_path
 
     def _write_atomically(self, write_path: str, content: str) -> None:
-        """先写临时文件再替换，避免崩溃/断电把配置截断成半个文件。"""
-        tmp_path = write_path + '.tmp'
+        """先写独立临时文件再替换，避免崩溃/断电或并发写入把配置截断成半个文件。"""
+        directory = os.path.dirname(os.path.abspath(write_path)) or '.'
+        prefix = f'.{os.path.basename(write_path)}.'
+        tmp_path: str | None = None
         try:
-            with open(tmp_path, 'w', encoding='utf-8') as file:
+            with tempfile.NamedTemporaryFile(
+                mode='w', encoding='utf-8', dir=directory, prefix=prefix, suffix='.tmp', delete=False,
+            ) as file:
+                tmp_path = file.name
                 file.write(content)
                 file.flush()
                 os.fsync(file.fileno())
@@ -181,10 +193,11 @@ class YamlOperator:
         except OSError:
             # 目标被占用等情况下退回直接写入，配置仍然要能保存
             log.warning(f'配置原子写入失败 改为直接写入 {write_path}', exc_info=True)
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+            if tmp_path is not None:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
             with open(write_path, 'w', encoding='utf-8') as file:
                 file.write(content)
 

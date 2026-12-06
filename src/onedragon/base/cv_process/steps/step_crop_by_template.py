@@ -62,8 +62,11 @@ class CvStepCropByTemplate(CvStep):
                 context.analysis_results.append(
                     f"模板匹配成功，置信度: {best_match.confidence:.4f} at {best_match.left_top}"
                 )
-                # 在裁剪后的图上画出匹配位置
-                cv2.rectangle(context.display_image, (best_match.x, best_match.y), (best_match.x + best_match.w, best_match.y + best_match.h), (0, 255, 255), 2)
+                if context.debug_mode:
+                    # 在裁剪后的图上画出匹配位置；非调试模式下 display_image 可能与 source_image 共享底层内存
+                    if context.display_image is context.source_image:
+                        context.display_image = context.display_image.copy()
+                    cv2.rectangle(context.display_image, (best_match.x, best_match.y), (best_match.x + best_match.w, best_match.y + best_match.h), (0, 255, 255), 2)
             else:
                 context.success = False
                 if best_match is not None:

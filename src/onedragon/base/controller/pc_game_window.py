@@ -108,9 +108,9 @@ class PcGameWindow:
         当前窗口是否正常
         :return:
         """
-        win = self.get_win()
         hwnd = self.get_hwnd()
-        return win is not None and hwnd is not None and ctypes.windll.user32.IsWindow(hwnd) != 0
+        return (self._win is not None and bool(hwnd)
+                and (self.window_provider is not None or ctypes.windll.user32.IsWindow(hwnd) != 0))
 
     @property
     def is_win_active(self) -> bool:

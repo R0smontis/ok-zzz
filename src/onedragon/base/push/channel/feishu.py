@@ -14,6 +14,7 @@ from cv2.typing import MatLike
 from onedragon.base.push.push_channel import PushChannel
 from onedragon.base.push.push_channel_config import PushChannelConfigField, FieldTypeEnum
 from onedragon.utils.log_utils import log
+from src.diagnostics.error_report import sanitize_text
 
 
 def gen_sign(timestamp: int, secret: str):
@@ -165,10 +166,11 @@ class FeiShu(PushChannel):
             if result.get("StatusCode") == 0 or result.get("code") == 0:
                 return True, "推送成功"
             else:
-                return False, f"推送失败: {result}"
+                return False, sanitize_text(f"推送失败: {result}")
 
         except Exception as e:
-            return False, f"飞书推送异常: {str(e)}"
+            # requests exceptions include the credential-bearing request URL.
+            return False, f"飞书推送异常: {type(e).__name__}"
 
     def _upload_image(self, image: MatLike, app_id: str, app_secret: str, base_url: str) -> str | None:
         """
@@ -229,18 +231,18 @@ class FeiShu(PushChannel):
 
             response_json = image_response.json()
             if response_json.get('code', 1) != 0:
-                log.error(f"飞书图片上传失败 {response_json}")
+                log.error(sanitize_text(f"飞书图片上传失败 {response_json}"))
                 return None
 
             image_key = response_json.get('data', {}).get('image_key')
             if image_key is None:
-                log.error(f"飞书图片上传失败 无法获取image_key {response_json}")
+                log.error(sanitize_text(f"飞书图片上传失败 无法获取image_key {response_json}"))
                 return None
 
             return image_key
 
-        except Exception:
-            log.error("飞书图片上传异常", exc_info=True)
+        except Exception as error:
+            log.error("飞书图片上传异常: %s", type(error).__name__)
             return None
 
     def validate_config(self, config: dict[str, str]) -> tuple[bool, str]:

@@ -150,6 +150,9 @@ class PcControllerBase(ControllerBase):
         self.background_mode = False
         self.xbox_controller = self.ds4_controller = None
         for controller in pads:
+            if hasattr(controller, 'close'):
+                controller.close()
+                continue
             with contextlib.suppress(Exception):
                 controller.reset()
             pad, controller.pad = controller.pad, None

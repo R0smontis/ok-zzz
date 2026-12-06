@@ -25,6 +25,8 @@ import cv2
 
 from onedragon.base.operation import dry_run
 from src.runtime.frame_geometry import bgra_view
+from src.diagnostics.incident import sensitive_capture
+from src.diagnostics.error_report import sanitize_config
 
 
 def pad_combo(action, buttons):
@@ -142,10 +144,13 @@ class LiveDebugService:
         self.started = False
 
     def event(self, kind, **details):
+        if not sensitive_capture.allows() and kind in (
+                'user_input', 'observed_injected_input', 'input_call', 'window_input'):
+            return
         with self.lock:
             self.sequence += 1
             # Recognition events may include numpy scalars or engine objects.
-            safe = json.loads(json.dumps(details, default=str, ensure_ascii=False))
+            safe = sanitize_config(details)
             self.events.append({'seq': self.sequence, 'time': time.time(), 'kind': kind, **safe})
 
     def event_list(self, after=0):
@@ -154,7 +159,8 @@ class LiveDebugService:
                     'latest_seq': self.sequence, 'oldest_seq': self.events[0]['seq'] if self.events else 0}
 
     def publish(self, frame, hwnd, captured_at=None, geometry=None):
-        if frame is None or not hwnd or frame.size == 0:
+        token = sensitive_capture.capture_token()
+        if frame is None or not sensitive_capture.allows(frame) or not hwnd or frame.size == 0:
             return
         captured_at = time.time() if captured_at is None else captured_at
         hwnd = int(hwnd)
@@ -168,7 +174,7 @@ class LiveDebugService:
             display = cv2.cvtColor(display, cv2.COLOR_BGRA2BGR)
         with self.lock:
             # Another publisher may have appended while this frame was resized.
-            if not self._accepts_frame(hwnd, captured_at):
+            if not sensitive_capture.allows(frame, token) or not self._accepts_frame(hwnd, captured_at):
                 return
             self.frame_sequence += 1
             self.frames.append({'id': self.frame_sequence, 'hwnd': hwnd,
@@ -217,6 +223,8 @@ class LiveDebugService:
 
     def screenshot(self, frame_id=None, preview=False, jpeg=False):
         item = self.frame(frame_id)
+        if not sensitive_capture.allows(item['image']):
+            raise LiveError('截图暂不可用')
         if item['hwnd'] != self.adapter.target()['hwnd']:
             raise LiveError('窗口已改变，请等待新截图')
         key = (item['id'], preview, jpeg)
@@ -325,6 +333,7 @@ class LiveDebugService:
             return {k: v for k, v in self.jobs[key].items() if k not in ('command', 'generation')}
 
     def cancel(self, key):
+        should_release = False
         with self.lock:
             job = self.jobs.get(key)
             if job is None:
@@ -332,8 +341,12 @@ class LiveDebugService:
             if job['state'] == 'queued':
                 job['state'] = 'cancelled'
             elif job['state'] == 'running':
-                self.release('取消正在执行的指令')
-            return self.job(key)
+                should_release = True
+        if should_release:
+            # Release outside self.lock: release() logs to 'ok', whose LiveLog
+            # handler acquires LiveLog.lock -> self.lock (AB-BA deadlock if inverted).
+            self.release('取消正在执行的指令')
+        return self.job(key)
 
     def _validate(self, c):
         op = c['op']

@@ -133,7 +133,10 @@ class StoryDialogue:
         self._ocr_cache = {}
 
         # 最便宜的排除先做：战斗 HUD 存在时连剧情 OCR 都不必跑。
-        if self._found(align_combat_hud(screen, source_size), '战斗画面', '按键-普通攻击'):
+        if self._found(
+            align_combat_hud(screen, source_size, regions=((1340, 755, 580, 325, 1919, 1079),)),
+            '战斗画面', '按键-普通攻击',
+        ):
             self._clear_session()
             self._status = '战斗画面，不处理剧情'
             return None

@@ -4,17 +4,36 @@
 # 路径: one_dragon/base/screen/template_loader.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 import os
+import time
 from cv2.typing import MatLike
 from typing import List, Optional
 
-from onedragon.base.screen.template_info import TemplateInfo, is_template_existed
+from onedragon.base.screen.template_info import TemplateInfo, get_template_dir_path, is_template_existed
 from onedragon.utils import os_utils
+
+_MISSING_RECHECK_SECONDS = 1.0
 
 
 class TemplateLoader:
 
     def __init__(self):
         self.template: dict[str, TemplateInfo] = {}
+        self._missing: set[str] = set()
+        self._missing_signatures: dict[str, tuple[str, int | None, int | None]] = {}
+        self._missing_checked_at: dict[str, float] = {}
+
+    def _missing_directory_signature(self, sub_dir: str, template_id: str) -> tuple[str, int | None, int | None]:
+        """Keep parent and template-directory changes visible to the negative cache."""
+        directory = get_template_dir_path(sub_dir, template_id)
+        parent = os.path.dirname(directory)
+
+        def mtime(path: str) -> int | None:
+            try:
+                return os.stat(path).st_mtime_ns
+            except OSError:
+                return None
+
+        return directory, mtime(parent), mtime(directory)
 
     def get_all_template_info_from_disk(self, need_raw: bool = True, need_config: bool = False) -> List[TemplateInfo]:
         """
@@ -47,7 +66,8 @@ class TemplateLoader:
 
         return info_list
 
-    def load_template(self, sub_dir: str, template_id: str, only_mask: bool = False) -> Optional[TemplateInfo]:
+    def load_template(self, sub_dir: str, template_id: str, only_mask: bool = False,
+                      _exists: bool | None = None) -> Optional[TemplateInfo]:
         """
         加载某个模板到内存
         :param sub_dir: 子文件夹
@@ -55,15 +75,47 @@ class TemplateLoader:
         :param only_mask:
         :return: 模板图片
         """
-        if not is_template_existed(sub_dir, template_id, need_raw=False):
+        key = '%s:%s' % (sub_dir, template_id)
+        if _exists is None:
+            missing, _exists = self._negative_cache_is_valid(sub_dir, template_id)
+            if missing:
+                return None
+            if _exists is None:
+                _exists = is_template_existed(sub_dir, template_id, need_raw=False)
+        if not _exists:
+            self._missing.add(key)
+            self._missing_signatures[key] = self._missing_directory_signature(sub_dir, template_id)
+            self._missing_checked_at[key] = time.monotonic()
             return None
         template: TemplateInfo = TemplateInfo(sub_dir, template_id)
-
-        key = '%s:%s' % (sub_dir, template_id)
+        self._missing.discard(key)
+        self._missing_signatures.pop(key, None)
+        self._missing_checked_at.pop(key, None)
         self.template[key] = template
         return template
 
-    def get_template(self, sub_dir: str, template_id: str) -> TemplateInfo:
+    def _negative_cache_is_valid(self, sub_dir: str, template_id: str) -> tuple[bool, bool | None]:
+        """Throttle all disk probes, then recheck files only after directory changes."""
+        key = '%s:%s' % (sub_dir, template_id)
+        if key not in self._missing:
+            return False, None
+        now = time.monotonic()
+        if now - self._missing_checked_at[key] < _MISSING_RECHECK_SECONDS:
+            return True, False
+        self._missing_checked_at[key] = now
+        signature = self._missing_directory_signature(sub_dir, template_id)
+        if signature == self._missing_signatures.get(key):
+            return True, False
+        exists = is_template_existed(sub_dir, template_id, need_raw=False)
+        if not exists:
+            self._missing_signatures[key] = signature
+            return True, False
+        self._missing.discard(key)
+        self._missing_signatures.pop(key, None)
+        self._missing_checked_at.pop(key, None)
+        return False, True
+
+    def get_template(self, sub_dir: str, template_id: str) -> Optional[TemplateInfo]:
         """
         获取某个模板 会存在内容
         :param sub_dir: 子文件夹
@@ -73,10 +125,9 @@ class TemplateLoader:
         key = '%s:%s' % (sub_dir, template_id)
         if key in self.template:
             return self.template[key]
-        else:
-            return self.load_template(sub_dir, template_id)
+        return self.load_template(sub_dir, template_id)
 
-    def get_template_mask(self, sub_dir: str, template_id: str) -> MatLike:
+    def get_template_mask(self, sub_dir: str, template_id: str) -> Optional[MatLike]:
         """
         获取某个模板的掩码
         :param sub_dir: 子文件夹
@@ -86,5 +137,5 @@ class TemplateLoader:
         key = '%s:%s' % (sub_dir, template_id)
         if key in self.template:
             return self.template[key].mask
-        else:
-            return self.load_template(sub_dir, template_id, only_mask=True).mask
+        template = self.load_template(sub_dir, template_id, only_mask=True)
+        return template.mask if template is not None else None

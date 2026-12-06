@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 import cv2
 import numpy as np
 import pytest
@@ -417,3 +418,104 @@ def test_unreadable_point_focus_is_bounded_without_reconfirming_a_point():
     assert presses.count('xbox_a') == 1
     assert presses.count('xbox_dpad_right') == 3
     assert op._quick_nav_chosen is None
+
+
+@pytest.mark.parametrize('kind', ['gray', 'alpha', 'uint16'])
+def test_unicode_map_template_preserves_imread_color_semantics(tmp_path, kind):
+    from src.navigation.map import _read_color_template
+
+    if kind == 'gray':
+        image = np.array([[0, 64], [127, 255]], np.uint8)
+    elif kind == 'alpha':
+        image = np.array([[[10, 30, 80, 0], [40, 60, 200, 255]]], np.uint8)
+    else:
+        image = np.array([[[256, 32768, 65535], [1024, 4096, 16384]]], np.uint16)
+    encoded = cv2.imencode('.png', image)[1]
+    ascii_path = tmp_path / 'reference.png'
+    unicode_path = tmp_path / '地图模板.png'
+    ascii_path.write_bytes(encoded.tobytes())
+    unicode_path.write_bytes(encoded.tobytes())
+    expected = cv2.cvtColor(cv2.imread(str(ascii_path)), cv2.COLOR_BGR2RGB)
+    actual = _read_color_template(unicode_path)
+    np.testing.assert_array_equal(actual, expected)
+    assert actual.dtype == np.uint8 and actual.shape[2] == 3
+
+
+@pytest.mark.parametrize('contents', [None, b'', b'not an image'])
+def test_missing_or_invalid_map_templates_are_not_candidates(tmp_path, contents):
+    from src.navigation.map import _read_color_template
+
+    path = tmp_path / '不可用.png'
+    if contents is not None:
+        path.write_bytes(contents)
+    assert _read_color_template(path) is None
+
+
+@pytest.mark.parametrize('prefetch', ['mock', 'tuple_mock', 'short', 'long', 'other_frame'])
+def test_quick_nav_ignores_non_frame_bound_prefetch(monkeypatch, prefetch):
+    import src.navigation.map as navigation
+
+    screen = np.zeros((1, 1, 3), np.uint8)
+    stale = {'dialog': False}
+    values = {
+        'mock': Mock(), 'tuple_mock': Mock(spec=tuple), 'short': (screen,),
+        'long': (screen, stale, None), 'other_frame': (screen.copy(), stale),
+    }
+    op = Mock()
+    if prefetch != 'mock':
+        op._prefetched_quick_nav = values[prefetch]
+    read = Mock(return_value=None)
+    monkeypatch.setattr(navigation, 'quick_nav_state', read)
+    assert navigation._get_quick_nav_state(op, screen) is None
+    read.assert_called_once_with(op, screen)
+
+
+@pytest.mark.parametrize('grid', [None, {'dialog': True, 'confirm_focused': True}])
+def test_quick_nav_reuses_only_the_same_frames_real_tuple(monkeypatch, grid):
+    import src.navigation.map as navigation
+
+    screen = np.zeros((1, 1, 3), np.uint8)
+    op = SimpleNamespace(_prefetched_quick_nav=(screen, grid))
+    read = Mock(side_effect=AssertionError('同一帧不应重复快捷导航 OCR'))
+    monkeypatch.setattr(navigation, 'quick_nav_state', read)
+    assert navigation._get_quick_nav_state(op, screen) is grid
+    assert navigation._get_quick_nav_state(op, screen, grid=None) is None
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize('route', ['direct', 'choose_point'])
+@pytest.mark.parametrize('name,area,point,button', [
+    ('qn-sixth', '六分街', '咖啡店', 'xbox_dpad_right'),
+    ('map-quick-nav-point', '澄辉坪', '随便观', 'xbox_a'),
+    ('map-counter-region', '录像店', '柜台', 'xbox_start'),
+    ('suibian-arrived', '澄辉坪', '随便观', None),
+])
+def test_quick_navigation_reads_each_frame_once_and_uses_its_own_state(
+        monkeypatch, route, name, area, point, button):
+    import src.navigation.map as navigation
+
+    op, screen = fixture(name, area, point)
+    if name == 'map-quick-nav-point':
+        op._quick_nav_chosen = point
+    if name == 'suibian-arrived' or (route == 'choose_point' and name == 'map-counter-region'):
+        op._quick_nav_steps = 1
+    read = Mock(wraps=navigation.quick_nav_state)
+    monkeypatch.setattr(navigation, 'quick_nav_state', read)
+    result = (navigation.quick_nav if route == 'direct' else navigation.choose_point)(op, screen)
+    assert result.result == R.WAIT
+    read.assert_called_once_with(op, screen)
+    if button is None:
+        op.ctx.controller.btn_press.assert_not_called()
+    else:
+        op.ctx.controller.btn_press.assert_called_once_with(button, press_time=.12)
+
+
+def test_point_selection_on_a_normal_map_keeps_the_verified_target(monkeypatch):
+    import src.navigation.map as navigation
+
+    op, screen = fixture('bakery-final-hover', '布亚斯特城区', '吼吼饼铺')
+    read = Mock(wraps=navigation.quick_nav_state)
+    monkeypatch.setattr(navigation, 'quick_nav_state', read)
+    assert navigation.choose_point(op, screen).is_success
+    read.assert_called_once_with(op, screen)
+    op.ctx.controller.btn_press.assert_not_called()

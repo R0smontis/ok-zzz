@@ -4,6 +4,7 @@
 # 路径: one_dragon/utils/gpu_executor.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 import threading
+import weakref
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TypeVar
@@ -15,6 +16,8 @@ T = TypeVar("T")
 _THREAD_PREFIX = "od_gpu"
 _DML_PROVIDER = "DmlExecutionProvider"
 _executor_local = threading.local()
+_session_serialize_cache: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_session_cache_lock = threading.Lock()
 
 
 def _mark_executor_thread() -> None:
@@ -59,12 +62,34 @@ def create_onnx_session(
 
 
 def should_serialize_session(session) -> bool:
+    with _session_cache_lock:
+        try:
+            cached = _session_serialize_cache.get(session)
+        except TypeError:
+            cached = None
+    if cached is not None:
+        return cached
     try:
         providers = session.get_providers()
     except Exception:
         log.warning('获取ONNX Runtime执行提供程序失败，将保守串行化执行', exc_info=True)
         return True
-    return should_serialize_providers(providers)
+    result = should_serialize_providers(providers)
+    with _session_cache_lock:
+        try:
+            _session_serialize_cache[session] = result
+        except TypeError:
+            pass
+    return result
+
+
+def invalidate_session_cache(session) -> None:
+    """Discard cached provider policy after a session changes providers."""
+    with _session_cache_lock:
+        try:
+            _session_serialize_cache.pop(session, None)
+        except TypeError:
+            pass
 
 
 def run_session(session, output_names, input_feed=None, **kwargs):

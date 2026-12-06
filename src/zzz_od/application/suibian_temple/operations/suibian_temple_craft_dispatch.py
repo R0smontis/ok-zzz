@@ -83,6 +83,7 @@ class SuibianTempleCraftDispatch(ZOperation):
     @node_from(from_name='点击派驻', status='无法派驻')
     @operation_node(name='选择邦布')
     def choose_bangboo(self) -> OperationRoundResult:
+        self.bangboo_dispatch_clicked = False
         while True:
             if self.current_bangboo_idx > 8:
                 return self.round_success(status='没有合适邦布')
@@ -119,9 +120,11 @@ class SuibianTempleCraftDispatch(ZOperation):
                 area_name='按钮-街区'
             )
             if result.is_success:
+                self.bangboo_dispatch_clicked = False
                 self.current_bangboo_idx += 1
                 return self.round_success(status='无法派驻')
             else:
+                self.bangboo_dispatch_clicked = False
                 return self.round_success(status='派驻完成')
 
         target_cn_list: list[str] = [

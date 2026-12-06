@@ -168,3 +168,87 @@ def test_optional_up_agents_do_not_block_configured_team(selection, monkeypatch)
     assert app.check_for_mission().is_success
     assert app.priority_agent_list == []
     match.assert_not_called()
+
+
+def _strategy_app(monkeypatch, pipeline, old_frame):
+    import zzz_od.application.hollow_zero.lost_void.lost_void_app as source
+
+    monkeypatch.setattr(source.time, 'sleep', lambda *_: None)
+    app = object.__new__(LostVoidApp)
+    app.ctx = SimpleNamespace(controller=SimpleNamespace(
+        background_mode=False, click=Mock(), standard_width=1920, standard_height=1080),
+        cv_service=SimpleNamespace(run_pipeline=pipeline))
+    app.last_screenshot = old_frame
+    return app
+
+
+def test_chase_new_strategy_confirms_from_screenshot_after_click(monkeypatch):
+    old_frame = np.zeros((1080, 1920, 3), np.uint8)
+    new_frame = np.ones_like(old_frame)
+    contour = np.array([[[10, 10]], [[30, 10]], [[30, 30]], [[10, 30]]], dtype=np.int32)
+
+    def pipeline(name, frame):
+        if name == '调查战略无等级圈圈':
+            return SimpleNamespace(is_success=True, contours=[contour], crop_offset=(0, 0))
+        raise AssertionError(f'unexpected pipeline: {name}')
+
+    app = _strategy_app(monkeypatch, pipeline, old_frame)
+    app.ctx.ocr = SimpleNamespace(run_ocr=Mock(return_value={
+        '确定': SimpleNamespace(max=SimpleNamespace(center=Point(500, 500)))
+    }))
+    app.screenshot = Mock(side_effect=lambda: setattr(app, 'last_screenshot', new_frame))
+    app.round_wait = Mock(return_value='confirmed')
+
+    assert app._choose_strategy_by_chase_new_mode() == 'confirmed'
+    assert app.ctx.ocr.run_ocr.call_args.args[0] is new_frame
+    assert [call.args[0].tuple() for call in app.ctx.controller.click.call_args_list] == [
+        (20, 20), (500, 500)]
+
+
+def test_chase_new_strategy_screenshots_after_empty_list_swipe(monkeypatch):
+    old_frame = np.zeros((1080, 1920, 3), np.uint8)
+    refreshed_frames = [np.full_like(old_frame, value) for value in (1, 2, 3)]
+    screenshots = iter(refreshed_frames)
+    seen_strategy_frames = []
+
+    def pipeline(name, frame):
+        if name == '调查战略无等级圈圈':
+            return SimpleNamespace(is_success=False, contours=[])
+        if name == '调查战略等级圈圈':
+            seen_strategy_frames.append(frame)
+            return SimpleNamespace(is_success=False, contours=[])
+        raise AssertionError(f'unexpected pipeline: {name}')
+
+    app = _strategy_app(monkeypatch, pipeline, old_frame)
+    app._swipe_strategy_list = Mock()
+    app.screenshot = Mock(side_effect=lambda: setattr(app, 'last_screenshot', next(screenshots)))
+    app.round_fail = Mock(return_value='failed')
+
+    assert app._choose_strategy_by_chase_new_mode() == 'failed'
+    assert seen_strategy_frames == [old_frame, *refreshed_frames]
+    assert app._swipe_strategy_list.call_count == 3
+    assert app.screenshot.call_count == 3
+
+
+def test_zero_priority_matches_keep_configured_team(monkeypatch):
+    app = object.__new__(LostVoidApp)
+    app.config = SimpleNamespace(mission_name='特遣调查')
+    app.ctx = SimpleNamespace(
+        lost_void=SimpleNamespace(
+            challenge_config=SimpleNamespace(
+                choose_team_by_priority=True,
+                predefined_team_idx=1),
+            predefined_team_idx=-1),
+        team_config=SimpleNamespace(team_list=[
+            SimpleNamespace(agent_id_list=['other']),
+            SimpleNamespace(agent_id_list=['another']),
+        ]),
+    )
+    app.priority_agent_list = [SimpleNamespace(agent_id='target')]
+    app.run_record = SimpleNamespace(complete_task_force_with_up=False)
+    app.round_success = Mock(return_value='selected')
+
+    assert app.get_target_team_idx_by_priority() == -1
+    assert app.check_predefined_team() == 'selected'
+    assert app.ctx.lost_void.predefined_team_idx == 1
+    assert app.use_priority_agent is False

@@ -84,8 +84,6 @@ class Globals:
         live_debug = getattr(self, 'live_debug', None)
         if live_debug is not None:
             live_debug.stop()
-        from src.diagnostics.recorder import recorder
-        recorder.stop('程序退出', wait=True)
         executor = getattr(og, 'executor', None)
         for task in getattr(executor, 'trigger_tasks', ()):
             stop_engine = getattr(task, '_stop_engine', None)
@@ -105,11 +103,18 @@ class Globals:
             except Exception as error:
                 # Keep going: removing the virtual pad must not be skipped.
                 logger.warning(f'退出时清理上下文失败: {error}')
-            if context.controller is not None:
+            controller = getattr(context, 'controller', None)
+            if controller is not None:
                 try:
-                    context.controller.disconnect_virtual_gamepad_bus()
+                    controller.disconnect_virtual_gamepad_bus()
                 except Exception as error:
                     logger.warning(f'退出时移除虚拟手柄失败: {error}')
+        from src.diagnostics.recorder import recorder
+        from src.diagnostics.incident import collector
+        from src.diagnostics.error_report import registry
+        recorder.stop('程序退出', wait=True)
+        collector.close()
+        registry.close()
         from src.runtime.window_resolution import restore_game_window
         try:
             restore_game_window()
@@ -128,6 +133,8 @@ class Globals:
     def _frame_provider(self):
         """强制取新帧并返回 (截图时间, BGR 帧)，由控制器转换到 RGB。"""
         executor = og.executor
+        from src.diagnostics.recorder import install_frame_observer
+        install_frame_observer(executor)
         frame = executor.next_frame(time_out=12)
         if frame is None:
             context = self._context

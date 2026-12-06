@@ -158,7 +158,7 @@ def _remember(hwnd):
     return _adjustment
 
 
-def _enter_fullscreen(hwnd):
+def _enter_fullscreen(hwnd, cancel=None):
     """Alt+Enter back to fullscreen at monitor size.
 
     Unity enters fullscreen from its windowed size and stores it for the next Alt+Enter; give it
@@ -167,10 +167,10 @@ def _enter_fullscreen(hwnd):
     monitor = _monitor(hwnd)[0]
     size = _rect_size(monitor)
     _set_client_size(hwnd, size, monitor)
-    _wait(lambda: _client_size(hwnd) == size, FULLSCREEN_RESIZE_TIMEOUT)
+    if not _wait(lambda: _client_size(hwnd) == size, FULLSCREEN_RESIZE_TIMEOUT, cancel) and _cancelled(cancel):
+        return False
     _post_alt_enter(hwnd)
-    return _wait(lambda: is_fullscreen(hwnd), FULLSCREEN_TOGGLE_TIMEOUT)
-
+    return _wait(lambda: is_fullscreen(hwnd), FULLSCREEN_TOGGLE_TIMEOUT, cancel)
 
 def _resize_windowed(hwnd, resize_to, cancel):
     for attempt in range(1, ATTEMPTS + 1):
@@ -206,6 +206,7 @@ def adjust(hwnd, resize_to, cancel=None):
             return None
         record = _remember(hwnd)
         was_fullscreen = is_fullscreen(hwnd)
+        was_maximized = _maximized(hwnd)
         target = _resize_windowed(hwnd, resize_to, cancel)
         if target is not None:
             record.target = target
@@ -213,9 +214,12 @@ def adjust(hwnd, resize_to, cancel=None):
             if _cancelled(cancel):
                 # Shut down promptly and let the exit hook restore the mode.
                 record.target = _client_size(hwnd)
-            elif not _enter_fullscreen(hwnd):
+            elif not _enter_fullscreen(hwnd, cancel):
                 # Keep the window eligible for another restore on exit.
                 record.target = _client_size(hwnd)
+        elif was_maximized and not _maximized(hwnd):
+            # Window was un-maximized during a failed/cancelled resize; record current size so exit restores it.
+            record.target = _client_size(hwnd)
         return target
 
 

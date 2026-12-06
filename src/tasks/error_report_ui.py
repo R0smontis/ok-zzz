@@ -9,7 +9,7 @@ import os
 import subprocess
 from datetime import datetime
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QUrl, Signal, Slot, QThread
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, InfoBar, InfoBarPosition, MessageBox, PushButton
@@ -159,6 +159,8 @@ def install_error_reports():
 class ErrorReportPanel(QWidget):
     """Debug-page entry: the latest failure and the same button, for a bar that already faded."""
 
+    refresh_requested = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
@@ -176,6 +178,7 @@ class ErrorReportPanel(QWidget):
         row.addWidget(self.send_button)
         row.addStretch(1)
         layout.addLayout(row)
+        self.refresh_requested.connect(self.refresh, Qt.QueuedConnection)
         registry.listeners.append(self._on_failure)
         self.destroyed.connect(lambda *_: self._detach())
         self.refresh()
@@ -188,10 +191,14 @@ class ErrorReportPanel(QWidget):
 
     def _on_failure(self, _failure):
         try:
-            self.refresh()
+            if QThread.currentThread() == self.thread():
+                self.refresh()
+            else:
+                self.refresh_requested.emit()
         except RuntimeError:
             self._detach()  # Qt object already deleted.
 
+    @Slot()
     def refresh(self):
         failure = registry.latest()
         self.send_button.setEnabled(failure is not None)

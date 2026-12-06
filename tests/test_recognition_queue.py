@@ -61,11 +61,11 @@ def test_battle_dispatch_uses_single_flight_for_every_detection(monkeypatch):
     battle.check_quick_assist=Mock();battle.check_switch_backup=Mock()
     battle.state_record_service=Mock();battle.auto_op=None;battle.auto_ultimate_enabled=True
     battle.recognition_checks=SingleFlightChecks()
-    cpu=Mock();gpu=Mock()
-    cpu.submit.side_effect=lambda *a:Future();gpu.submit.side_effect=lambda *a:Future()
+    cpu=Mock()
+    cpu.submit.side_effect=lambda *a:Future()
     monkeypatch.setattr(module,'_battle_state_check_executor',cpu)
-    monkeypatch.setattr(module,'gpu_executor',gpu)
     for index in range(100):
         assert battle.check_battle_state(f'frame-{index}',float(index),attack_hud_visible=True)
-    assert gpu.submit.call_count==1 and cpu.submit.call_count==5
     assert set(battle.recognition_checks.snapshot()['pending'])=={'audio','flash','agent','target','quick_assist','switch_backup'}
+    assert battle.recognition_checks.snapshot()['skipped_busy']=={
+        name:99 for name in ('audio','flash','agent','target','quick_assist','switch_backup')}

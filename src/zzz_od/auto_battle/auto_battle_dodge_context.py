@@ -94,8 +94,66 @@ class AudioRecorder:
         # Butterworth高通滤波系数在首次识别声音时计算：scipy.signal 导入约 0.7 秒，不应拖慢界面启动
         self._filter_coefficients: tuple[np.ndarray, np.ndarray] | None = None
 
-        self.latest_audio = np.empty(shape=(0,), dtype=np.float64)  # 存储最新的音频数据
+        self._ring = np.empty(shape=(0,), dtype=np.float64)  # 环形音频缓冲区
+        self._ring_pos: int = 0
+        self._write_seq: int = 0
         self._update_audio_lock = threading.Lock()
+
+    def _linearize_ring_locked(self) -> np.ndarray:
+        size = self._ring.size
+        if size == 0:
+            return self._ring.copy()
+        pos = self._ring_pos
+        if pos == 0:
+            return self._ring.copy()
+        out = np.empty_like(self._ring)
+        tail = size - pos
+        out[:tail] = self._ring[pos:]
+        out[tail:] = self._ring[:pos]
+        return out
+
+    @property
+    def latest_audio(self) -> np.ndarray:
+        with self._update_audio_lock:
+            return self._linearize_ring_locked()
+
+    @latest_audio.setter
+    def latest_audio(self, value: np.ndarray) -> None:
+        arr = np.asarray(value, dtype=np.float64)
+        with self._update_audio_lock:
+            self._ring = arr.copy()
+            self._ring_pos = 0
+            self._write_seq += 1
+
+    def _append_chunk(self, stream_data: np.ndarray) -> None:
+        samples = np.asarray(stream_data, dtype=np.float64).reshape(-1)
+        n = samples.size
+        if n == 0:
+            return
+        with self._update_audio_lock:
+            ring = self._ring
+            cap = ring.size
+            if cap == 0:
+                return
+            if n >= cap:
+                ring[:] = samples[-cap:]
+                self._ring_pos = 0
+            else:
+                pos = self._ring_pos
+                first = min(n, cap - pos)
+                ring[pos:pos + first] = samples[:first]
+                if first < n:
+                    ring[:n - first] = samples[first:]
+                self._ring_pos = (pos + n) % cap
+            self._write_seq += 1
+
+    def get_audio_snapshot(self, last_seq: int | None = None) -> tuple[int, np.ndarray | None]:
+        """线程安全地获取按时间顺序排列的音频快照；无新写入时返回 (seq, None)。"""
+        with self._update_audio_lock:
+            seq = self._write_seq
+            if self._ring.size == 0 or (last_seq is not None and seq == last_seq):
+                return seq, None
+            return seq, self._linearize_ring_locked()
 
     @property
     def filter_coefficients(self) -> tuple[np.ndarray, np.ndarray]:
@@ -115,7 +173,10 @@ class AudioRecorder:
 
             self.running = True
 
-        self.latest_audio = np.zeros(int(self._sample_rate // 2))  # 初始化音频数据缓冲区，长度为0.5秒
+        with self._update_audio_lock:
+            self._ring = np.zeros(int(self._sample_rate // 2), dtype=np.float64)  # 初始化音频数据缓冲区，长度为0.5秒
+            self._ring_pos = 0
+            self._write_seq += 1
         future = _dodge_check_executor.submit(self._record_loop)
         future.add_done_callback(thread_utils.handle_future_result)
 
@@ -140,12 +201,8 @@ class AudioRecorder:
                     if self._used_channel > 1:
                         stream_data = to_mono(stream_data.T)
                     else:
-                        stream_data = stream_data.T
-
-                    with self._update_audio_lock:
-                        # 更新 latest_audio
-                        self.latest_audio[:-len(stream_data)] = self.latest_audio[len(stream_data):]
-                        self.latest_audio[-len(stream_data):] = stream_data
+                        stream_data = stream_data.T.reshape(-1)
+                    self._append_chunk(stream_data)
         except RuntimeError as e:
             log.warning('音频录制异常，已停止声音闪避识别', exc_info=True)
             if self._error_callback is not None:
@@ -161,11 +218,16 @@ class AudioRecorder:
 
     def clear_audio(self) -> None:
         """
-        清楚当前录音
+        清除当前录音
         """
+        target_len = int(self._sample_rate // 2)
         with self._update_audio_lock:
-            self.latest_audio = np.zeros(int(self._sample_rate // 2))
-
+            if self._ring.size == target_len:
+                self._ring.fill(0.0)
+            else:
+                self._ring = np.zeros(target_len, dtype=np.float64)
+            self._ring_pos = 0
+            self._write_seq += 1
 
 class YoloStateEventEnum(Enum):
     """
@@ -410,10 +472,13 @@ class AutoBattleDodgeContext:
                 return False
             self._last_check_audio_time = screenshot_time
 
-            if self._audio_recorder.latest_audio.size == 0:
+            last_seq = getattr(self, '_last_audio_seq', None)
+            seq, audio = self._audio_recorder.get_audio_snapshot(last_seq)
+            self._last_audio_seq = seq
+            if audio is None or audio.size == 0 or not np.any(audio):
                 return False
 
-            corr = self.get_max_corr(self._audio_template, self._audio_recorder.latest_audio)
+            corr = self.get_max_corr(self._audio_template, audio)
             # log.debug('声音相似度 %.2f' % corr)
 
             # 事件去重逻辑
@@ -426,7 +491,7 @@ class AutoBattleDodgeContext:
 
             return False
         except Exception:
-            log.error('识别画面闪光失败', exc_info=True)
+            log.error('识别声音闪避失败', exc_info=True)
             return False
         finally:
             self._check_audio_lock.release()

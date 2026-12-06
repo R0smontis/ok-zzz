@@ -1,20 +1,22 @@
-"""Error reports the user sends to the developer after a failure, only when they click for it.
+"""Local failure reports; automatic incident capture never uploads anything.
 
-There is no report server: the report is a local ZIP (failure screenshot with the UID masked,
-sanitized log tails, the failed task's settings, version and system), and "send" opens a
-pre-filled GitHub issue plus the report folder so the user attaches the ZIP themselves.
-Nothing leaves the computer unless the user submits that issue.
+The optional automatic writer saves a bounded incident ZIP on this computer. The manual
+"send" UI still only opens a pre-filled GitHub issue after confirmation; the user must
+attach and submit the report themselves.
 """
 from __future__ import annotations
 
+from collections import deque
 import json
 import os
 import platform
 import re
+import queue
 import sys
 import threading
 import time
 import zipfile
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -28,21 +30,22 @@ LOG_SOURCES = (('logs/ok-script.log', 'ok-script.log'), ('logs/runtime.log', 'ru
                ('.log/log.txt', 'game-engine.log'))
 # Keys that are, or end with, a secret word ('password', 'game_account', '账号'); not keys that merely
 # start with one, such as the daily's 「账号 01 执行计划」 (2026-10-28 report).
-SECRET_KEY = re.compile(r'(account|password|passwd|pwd|token|secret|cookie|phone|mobile|账号|密码|手机号?)$', re.I)
-# 也覆盖把密钥塞进路径/查询串的推送地址（Telegram /bot<id>:<token>/、access_token=、key=）
+SECRET_KEY = re.compile(
+    r'(account|password|passwd|pwd|token|secret|cookie|authorization|phone|mobile|api[_-]?key|'
+    r'webhook(?:_url)?|账号|密码|手机号?)$|(?:^|[_-])key$', re.I)
 SECRET_VALUE = re.compile(
-    r'(?i)((?:password|passwd|pwd|token|secret|cookie|authorization|账号|密码)["\']?\s*[:=：]\s*["\']?)'
-    r'(?:bearer\s+)?[^\s"\',}]+'
-    r'|(/bot\d+:[A-Za-z0-9_-]+)'
-    r'|((?:access_token|api[_-]?key|apikey|key)=)[^\s"\'&,}]+')
+    r'(?i)(?P<prefix>(?<![a-z])(?:password|passwd|pwd|token|secret|cookie|authorization|'
+    r'account|phone|mobile|access_token|api[_-]?key|apikey|key|账号|密码|手机号?)["\']?\s*[:=：]\s*)'
+    r'(?P<value>"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|(?:bearer\s+)?[^\s"\',}&]+)')
+WEBHOOK_PATH = re.compile(
+    r'(?i)(/(?:open-apis/bot/v2/hook|webhooks?|hooks?|services)/)[^\s"\'<>?\\]+')
+TELEGRAM_BOT = re.compile(r'(?i)/bot\d+:[a-z0-9_%+-]+')
 
 
 def _mask_secret(match) -> str:
-    """整段命中的密钥（如 /bot123:AA...）用 *** 顶掉，带前缀的只保留前缀。"""
-    for group in match.groups():
-        if group:
-            return group + '***' if not group.startswith('/bot') else '***'
-    return '***'
+    value = match.group('value')
+    quote = value[0] if value.startswith(('"', "'")) else ''
+    return match.group('prefix') + quote + '***' + quote
 
 
 @dataclass
@@ -55,41 +58,115 @@ class Failure:
     config: dict = field(default_factory=dict)
     frame: object = None
     runtime: dict = field(default_factory=dict)
+    incident: object = field(default=None, repr=False)
+    archive: Path | None = None
+    _auto_scheduled: bool = field(default=False, repr=False)
+    _auto_package: bool = field(default=True, repr=False)
+    attachments: dict[str, Path] = field(default_factory=dict, repr=False)
 
 
 class FailureRegistry:
-    """Recent failures, newest last; listeners run on the thread that records (the GUI thread)."""
+    """Recent failures; UI listeners stay synchronous, automatic writers never do."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._failures: list[Failure] = []
         self.listeners = []
+        self._auto_package = None
+        self._package_queue = queue.Queue(maxsize=MAX_FAILURES)
+        self._package_worker = None
+        self._package_stop = threading.Event()
+        self._closed = False
 
-    def record(self, message, task_name=None, task=None, frame=None, runtime=None, now=None) -> Failure:
+    def set_auto_package(self, callback):
+        """Install/disable a local writer accepting Failure; invoke it once per merged record."""
+        with self._lock:
+            if not self._closed:
+                self._auto_package = callback
+
+    def _write_packages(self):
+        try:
+            while not self._package_stop.is_set() or not self._package_queue.empty():
+                try:
+                    callback, failure = self._package_queue.get(timeout=.1)
+                except queue.Empty:
+                    continue
+                try:
+                    # Only this writer waits for a second notification to enrich the record.
+                    remaining = min(MERGE_SECONDS, max(0, failure.time + MERGE_SECONDS - time.time()))
+                    self._package_stop.wait(remaining)
+                    callback(failure)
+                except Exception:
+                    # Disk/codec/callback errors must never break a failure notification.
+                    pass
+                finally:
+                    self._package_queue.task_done()
+        finally:
+            with self._lock:
+                self._package_worker = None
+
+    def close(self, timeout=10):
+        """Reject new automatic jobs and drain accepted work, without a blocking sentinel."""
+        with self._lock:
+            self._closed = True
+            self._auto_package = None
+            self._package_stop.set()
+            worker = self._package_worker
+        if worker is not None and worker is not threading.current_thread():
+            worker.join(timeout=timeout)
+        return worker is None or not worker.is_alive()
+
+    def record(self, message, task_name=None, task=None, frame=None, runtime=None, now=None,
+               *, auto_package=True, attachments=None) -> Failure:
+        from src.diagnostics.incident import collector, sensitive_capture
         now = time.time() if now is None else now
-        name = task_name or getattr(task, 'name', None) or '程序'
+        message = sanitize_text(str(message or ''))
+        name = sanitize_text(str(task_name or getattr(task, 'name', None) or '程序'))
         with self._lock:
             last = self._failures[-1] if self._failures else None
             # A task's log_error(notify) and the executor's exception report the same failure.
             if last is not None and now - last.time < MERGE_SECONDS and (
-                    last.task_name == name or '程序' in (last.task_name, name)):
+                    last.task_name == name or '程序' in (last.task_name, name)) and (
+                    auto_package or not last._auto_package):
                 failure = last
                 if name != '程序':
                     failure.task_name = name
                 if message and message not in failure.message:
                     failure.message = f'{failure.message}\n{message}' if failure.message else str(message)
             else:
-                failure = Failure(time=now, task_name=name, message=str(message or ''))
+                failure = Failure(time=now, task_name=name, message=str(message or ''),
+                                  _auto_package=auto_package)
                 self._failures.append(failure)
                 del self._failures[:-MAX_FAILURES]
             if task is not None:
                 failure.task_class = type(task).__name__
-                failure.info = _plain(getattr(task, 'info', {}) or {})
-                failure.config = _plain(getattr(task, 'config', {}) or {})
-            if frame is not None and failure.frame is None:
+                failure.info = sanitize_config(_plain(getattr(task, 'info', {}) or {}))
+                failure.config = sanitize_config(_plain(getattr(task, 'config', {}) or {}))
+            if frame is not None and failure.frame is None and sensitive_capture.allows(frame):
                 failure.frame = frame.copy() if hasattr(frame, 'copy') else frame
             if runtime and not failure.runtime:
-                failure.runtime = runtime
+                failure.runtime = sanitize_config(runtime)
+            if attachments:
+                failure.attachments.update(attachments)
+            if failure.incident is None and collector.enabled:
+                try:
+                    collector.record('failure', task=name, message=message[:240])
+                    failure.incident = collector.freeze()
+                except Exception:
+                    pass
+            callback = self._auto_package if failure._auto_package and not failure._auto_scheduled else None
+            if callback is not None:
+                # Full queues drop this automatic job; manual reporting remains available.
+                failure._auto_scheduled = True
+                try:
+                    self._package_queue.put_nowait((callback, failure))
+                except queue.Full:
+                    failure.incident = None
+                else:
+                    if self._package_worker is None:
+                        self._package_worker = threading.Thread(target=self._write_packages,
+                            name='incident-report-writer', daemon=False)
+                        self._package_worker.start()
         for listener in list(self.listeners):
             try:
                 listener(failure)
@@ -118,6 +195,7 @@ def _plain(mapping) -> dict:
 
 def sanitize_text(text: str, secrets=()) -> str:
     """Remove the user's home path, known secrets and password/token-like values from log text."""
+    text = str(text).replace('\r\n', '\n').replace('\r', '\n')
     home = os.path.expanduser('~')
     for variant in {home, home.replace('\\', '/'), home.replace('\\', '\\\\')}:
         if variant and len(variant) > 3:
@@ -125,18 +203,31 @@ def sanitize_text(text: str, secrets=()) -> str:
     for secret in secrets:
         if secret and len(secret) >= 8:
             text = text.replace(secret, '***')
-    return SECRET_VALUE.sub(_mask_secret, text)
+    text = SECRET_VALUE.sub(_mask_secret, text)
+    text = WEBHOOK_PATH.sub(r'\1***', text)
+    text = TELEGRAM_BOT.sub('/bot***', text)
+    text = re.sub(r'(?i)(\b(?:uid|user_id)["\']?\s*[:=：]?\s*|用户\s*UID\s*[:=：]?\s*)\d{5,}',
+                  r'\1***', text)
+    # Log tails may contain text sent to the game. Preserve the event, never its contents.
+    return re.sub(r'(?im)^([^"\n]*?(?:输入文本|输入内容|typed_text|input_text|user_input|ocr_text|'
+                  r'recognized_text|识别文本|输入|\btext)\s*[:=：]).*$', r'\1***', text)
 
 
-def sanitize_config(value):
+def sanitize_config(value, secrets=()):
+    if isinstance(value, (tuple, list)):
+        return [sanitize_config(v, secrets) for v in value]
     if isinstance(value, dict):
-        return {k: ('***' if SECRET_KEY.search(str(k)) and v not in ('', None) else sanitize_config(v))
+        return {sanitize_text(k, secrets) if isinstance(k, str) else k:
+                ('***' if (SECRET_KEY.search(str(k)) or re.fullmatch(
+                    r'(?i)(?:uid|user_id|user_input|input_text|typed_text|ocr_text|recognized_text|'
+                    r'text|content|args|kwargs|输入文本|输入内容|文本)', str(k)))
+                    and v not in ('', None) else sanitize_config(v, secrets))
                 for k, v in value.items()}
-    if isinstance(value, list):
-        return [sanitize_config(v) for v in value]
     if isinstance(value, str):
-        return sanitize_text(value)
-    return value
+        return sanitize_text(value, secrets)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return sanitize_text(str(value), secrets)
 
 
 def _session_secrets(root: Path):
@@ -169,16 +260,38 @@ def system_info(version=None) -> dict:
             'frozen': bool(getattr(sys, 'frozen', False))}
 
 
-def build_report(failure: Failure, root, version=None, now=None) -> Path:
-    """Write the report folder and its ZIP under <root>/debug/reports; return the ZIP path."""
+_report_lock = threading.Lock()
+_recent_reports = deque(maxlen=MAX_FAILURES * 2)
+
+
+def build_report(failure: Failure, root, version=None, now=None, *, automatic=False) -> Path:
+    """Write locally; merged notifications/manual/stage writers share one completed ZIP."""
+    root = Path(root).resolve()
+    with _report_lock:
+        for previous, task_name, failure_time, previous_root, archive in reversed(_recent_reports):
+            if (root == previous_root and archive.exists() and (previous() is failure or (
+                    task_name == failure.task_name and abs(failure_time - failure.time) < MERGE_SECONDS))):
+                failure.archive = archive
+                return archive
+        archive = _write_report(failure, root, version, automatic=automatic)
+        _recent_reports.append((weakref.ref(failure), failure.task_name, failure.time, root, archive))
+        failure.archive = archive
+        return archive
+
+
+def _write_report(failure, root, version, *, automatic):
     import cv2
     root = Path(root)
     stamp = datetime.fromtimestamp(failure.time).strftime('%Y%m%d-%H%M%S')
-    folder = root/'debug/reports'/f'{stamp}-{_slug(failure.task_name)}'
+    suffix = '-incident' if automatic else ''
+    folder = root/'debug/reports'/f'{stamp}-{_slug(sanitize_text(failure.task_name))}{suffix}'
     (folder/'logs').mkdir(parents=True, exist_ok=True)
+    if automatic:
+        (folder/'automatic-incident.json').write_text('{}', encoding='utf-8')
     secrets = _session_secrets(root)
     contents = []
-    if failure.frame is not None:
+    from src.diagnostics.incident import sensitive_capture
+    if failure.frame is not None and sensitive_capture.allows(failure.frame):
         from src.runtime.frame_geometry import mask_uid
         frame = mask_uid(failure.frame.copy())
         ok, encoded = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
@@ -192,34 +305,49 @@ def build_report(failure: Failure, root, version=None, now=None) -> Path:
     if any((folder/'logs').iterdir()):
         contents.append('最近的软件日志（已移除用户目录与密钥）')
     message = sanitize_text(failure.message, secrets)
-    report = {'time': datetime.fromtimestamp(failure.time).isoformat(timespec='seconds'),
+    report = sanitize_config({'time': datetime.fromtimestamp(failure.time).isoformat(timespec='seconds'),
               'task': failure.task_name, 'task_class': failure.task_class, 'error': message,
-              'task_info': sanitize_config(failure.info), 'task_config': sanitize_config(failure.config),
-              'runtime': sanitize_config(failure.runtime), 'system': system_info(version)}
-    (folder/'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str),
-                                      encoding='utf-8')
+              'task_info': failure.info, 'task_config': failure.config,
+              'runtime': failure.runtime, 'system': system_info(version)}, secrets)
+    (folder/'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    from src.diagnostics.incident import collector, write_incident
+    incident = failure.incident
+    if incident is None and collector.enabled:
+        incident = collector.freeze()
+    if incident is not None:
+        write_incident(folder, incident, secrets)
+        contents.append('故障前300秒的采样关键帧、运行事件、系统性能与线程堆栈（仅本机保存）')
     contents.append('任务设置与运行状态、软件版本与系统信息（不含账号密码）')
     (folder/'说明.md').write_text(
-        f'# ok-zzz 错误报告\n\n- 时间：{report["time"]}\n- 任务：{failure.task_name}\n'
-        f'- 版本：{version or "未知"}\n- 系统：{report["system"]["os"]}\n\n## 错误\n\n{message}\n\n'
+        f'# ok-zzz 错误报告\n\n- 时间：{report["time"]}\n- 任务：{report["task"]}\n'
+        f'- 版本：{report["system"]["version"] or "未知"}\n- 系统：{report["system"]["os"]}\n\n## 错误\n\n{message}\n\n'
         '## 包含内容\n\n' + ''.join(f'- {item}\n' for item in contents) +
         '\n不包含账号、密码、游戏账号配置和实时调试会话。\n', encoding='utf-8')
     archive = folder.with_suffix('.zip')
-    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
-        for path in sorted(folder.rglob('*')):
-            if path.is_file():
-                bundle.write(path, folder.name + '/' + path.relative_to(folder).as_posix())
+    temporary = archive.with_suffix('.zip.tmp')
+    try:
+        with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as bundle:
+            for path in sorted(folder.rglob('*')):
+                if path.is_file():
+                    bundle.write(path, folder.name + '/' + path.relative_to(folder).as_posix())
+            for name, path in failure.attachments.items():
+                bundle.write(path, name)
+        temporary.replace(archive)
+    finally:
+        temporary.unlink(missing_ok=True)
     return archive
 
 
 def issue_url(failure: Failure, repository: str, archive: Path | None = None, version=None) -> str:
     """A pre-filled 'new issue' link; the ZIP itself has to be attached by the user."""
     message = sanitize_text(failure.message)
+    task_name = sanitize_text(failure.task_name)
+    version = sanitize_text(str(version)) if version is not None else None
     if len(message) > ISSUE_MESSAGE_CHARS:
         message = message[:ISSUE_MESSAGE_CHARS] + '…'
     first_line = message.splitlines()[0] if message else '运行失败'
-    title = f'[错误报告] {failure.task_name}：{first_line[:60]}'
-    body = (f'**任务**：{failure.task_name}\n'
+    title = f'[错误报告] {task_name}：{first_line[:60]}'
+    body = (f'**任务**：{task_name}\n'
             f'**时间**：{datetime.fromtimestamp(failure.time).isoformat(timespec="seconds")}\n'
             f'**版本**：{version or "未知"}\n**系统**：{platform.platform()}\n\n'
             f'**错误信息**\n```\n{message}\n```\n\n'

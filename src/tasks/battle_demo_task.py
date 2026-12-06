@@ -46,16 +46,25 @@ class BattleDemoTask(ZzzBaseTask, BaseTask):
             self._started_at = time.time()
             log.info(f'战斗演示开始: {config_name}')
 
-        frame = self.ctx.controller.normalize_frame(self.frame)
-        if frame is None:
-            return
-        in_battle = battle_ctx.check_battle_state(frame, time.time())
-
-        timeout = float(self.config.get('最长运行秒数', 180))
-        ended = (not in_battle) and battle_ctx.last_check_end_result is not None
-        if ended:
-            self.log_info(f'战斗结束: {battle_ctx.last_check_end_result}', notify=True)
-        if ended or time.time() - self._started_at > timeout:
-            battle_ctx.stop_auto_battle()
-            self._running = False
-            self.log_info('战斗演示结束，引擎已停止', notify=True)
+        try:
+            raw_frame = self.frame
+            if raw_frame is None:
+                return
+            frame = self.ctx.controller.normalize_frame(raw_frame)
+            if frame is None:
+                return
+            in_battle = battle_ctx.check_battle_state(frame, time.time())
+            ended = (not in_battle) and battle_ctx.last_check_end_result is not None
+            timeout = float(self.config.get('最长运行秒数', 180))
+            if ended or time.time() - self._started_at > timeout:
+                self.log_info(
+                    f'战斗结束: {battle_ctx.last_check_end_result}' if ended
+                    else '战斗演示超时', notify=True)
+                battle_ctx.stop_auto_battle()
+                self._running = False
+                self.log_info('战斗演示结束，引擎已停止', notify=True)
+        except Exception:
+            if self._running:
+                battle_ctx.stop_auto_battle()
+                self._running = False
+            raise

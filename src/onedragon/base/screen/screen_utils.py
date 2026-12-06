@@ -108,37 +108,40 @@ def find_area_in_screen_binary(
     if not area.can_match:
         return FindAreaResultEnum.FALSE
 
-    # 对屏幕进行二值化处理
-    binary_screen = cv2_utils.to_binary(screen, threshold=binary_threshold)
-
     find: bool = False
     if area.is_text_area:
-        ocr_result_list = ctx.ocr_service.get_ocr_result_list(
-            image=binary_screen,
-            rect=area.rect,
-            color_range=area.color_range,
-            crop_first=crop_first,
-        )
+        if crop_first:
+            binary_screen = cv2_utils.to_binary(
+                cv2_utils.crop_image_only(screen, area.rect), threshold=binary_threshold)
+            ocr_result_list = ctx.ocr_service.get_ocr_result_list(
+                image=binary_screen,
+                color_range=area.color_range,
+                crop_first=False,
+            )
+        else:
+            binary_screen = cv2_utils.to_binary(screen, threshold=binary_threshold)
+            ocr_result_list = ctx.ocr_service.get_ocr_result_list(
+                image=binary_screen,
+                rect=area.rect,
+                color_range=area.color_range,
+                crop_first=False,
+            )
 
         for ocr_result in ocr_result_list:
             if str_utils.find_by_lcs(gt(area.text, 'game'), ocr_result.data, percent=area.lcs_percent):
                 find = True
                 break
     elif area.is_template_area:
-        # 裁剪区域
-        rect = area.rect
-
-        # 使用二值化模板匹配
+        # 模板区域直接先裁剪再在 match_template_binary 中二值化，避免整张 1080p 画面被二值化两次
         mrl = ctx.tm.crop_and_match_template_binary(
-            binary_screen,
-            rect,
+            screen,
+            area.rect,
             area.template_sub_dir,
             area.template_id,
             threshold=area.template_match_threshold,
             binary_threshold=binary_threshold,
         )
         find = mrl.max is not None
-
     return FindAreaResultEnum.TRUE if find else FindAreaResultEnum.FALSE
 
 

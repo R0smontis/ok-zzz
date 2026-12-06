@@ -72,11 +72,13 @@ class StageWatchdog:
                     self.tick()
                 except Exception:
                     log.exception('阶段超时检测失败')
-        self.thread = threading.Thread(target=watch, name='stage-watchdog', daemon=True)
+        self.thread = threading.Thread(target=watch, name='stage-watchdog', daemon=False)
         self.thread.start()
 
     def stop(self):
         self.stop_event.set()
+        if self.thread is not None and self.thread is not threading.current_thread():
+            self.thread.join(timeout=10)
 
 
 active = None
@@ -100,8 +102,8 @@ def capture_stall(op, detail, package):
     from ok import og
     from ok.core.events import communicate
     from onedragon.utils import os_utils
-    from src.diagnostics.error_report import Failure, build_report, sanitize_text, _tail
-    from src.diagnostics.recorder import recorder, runtime_snapshot
+    from src.diagnostics.error_report import registry, build_report, sanitize_config, sanitize_text, _tail
+    from src.diagnostics.recorder import recorder, record_event, runtime_snapshot
     root = Path(os_utils.get_work_dir())
     message = f"阶段长时间未推进：{detail['operation']} / {detail['stage']}（{detail['elapsed_seconds']}秒）"
     log.error(message)
@@ -109,11 +111,9 @@ def capture_stall(op, detail, package):
     runtime = runtime_snapshot(executor)
     runtime['stage_timeout'] = detail
     frame = getattr(executor, '_frame', None)
-    failure = Failure(time=time.time(), task_name='程序阶段超时', message=message, runtime=runtime,
-                      frame=frame.copy() if frame is not None else None)
     folder = root / 'debug' / 'stalls' / str(time.time_ns())
     folder.mkdir(parents=True)
-    (folder / 'incident.json').write_text(sanitize_text(json.dumps(runtime, ensure_ascii=False, default=str)), encoding='utf-8')
+    (folder / 'incident.json').write_text(json.dumps(sanitize_config(runtime), ensure_ascii=False), encoding='utf-8')
     stacks = ''.join(f'\nThread {ident}\n' + ''.join(traceback.format_stack(stack))
                      for ident, stack in sys._current_frames().items())
     (folder / 'threads.log').write_text(sanitize_text(stacks), encoding='utf-8')
@@ -121,29 +121,26 @@ def capture_stall(op, detail, package):
         text = _tail(root / 'logs' / source)
         if text is not None:
             (folder / source).write_text(sanitize_text(text), encoding='utf-8')
-    communicate.notification.emit(message, '程序阶段超时', True, True, None, None,
-                                  [failure.frame] if failure.frame is not None else None)
-    # Existing recorder is bounded to one minute; don't disrupt a user recording.
     try:
         if not recorder.active and not recorder.paused:
             recorder.start(root, duration=60, mode='截图', image_interval=1,
                            snapshot_provider=lambda: runtime_snapshot(executor))
-        recorder.record('stage_timeout', **detail)
     except Exception:
         log.exception('阶段超时诊断录制未能启动')
+    record_event('stage_timeout', **detail)
+    failure = registry.record(message, task_name='程序阶段超时', frame=frame, runtime=runtime,
+                              auto_package=False,
+                              attachments={'stage-timeout/' + path.name: path for path in folder.iterdir()})
+    communicate.notification.emit(message, '程序阶段超时', True, True, None, None,
+                                  [failure.frame] if failure.frame is not None else None)
     if package:
         try:
             archive = build_report(failure, root)
-            import zipfile
-            with zipfile.ZipFile(archive, 'a', zipfile.ZIP_DEFLATED) as bundle:
-                for path in folder.iterdir():
-                    bundle.write(path, 'stage-timeout/' + path.name)
+            # Attachments are included inside build_report's lock, before the ZIP is published.
             communicate.notification.emit('错误记录已保存：' + str(archive), '程序阶段超时',
                                           False, True, None, None, None)
         except Exception:
             log.exception('阶段超时错误记录打包失败')
-
-
 def install():
     global active
     from ok import og

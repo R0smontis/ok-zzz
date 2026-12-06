@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor, Future
+import threading
 from typing import TYPE_CHECKING
 
 from onedragon.base.conditional_operation.state_recorder import StateRecorder, StateRecord
@@ -16,12 +17,13 @@ if TYPE_CHECKING:
     from onedragon.base.conditional_operation.operator import ConditionalOperator
 
 
-_state_record_service_executor = ThreadPoolExecutor(thread_name_prefix='od_state_record_service', max_workers=16)
+_state_record_service_executor = ThreadPoolExecutor(thread_name_prefix='od_state_record_service', max_workers=4)
 
 
 class StateRecordService(ABC):
 
     def __init__(self):
+        self._op_lock = threading.Lock()
         self.op_list: set[ConditionalOperator] = set()
 
     def register_operator(self, op: ConditionalOperator):
@@ -31,7 +33,8 @@ class StateRecordService(ABC):
         Args:
             op: 操作器
         """
-        self.op_list.add(op)
+        with self._op_lock:
+            self.op_list.add(op)
 
     def unregister_operator(self, op: ConditionalOperator):
         """
@@ -40,8 +43,8 @@ class StateRecordService(ABC):
         Args:
             op: 操作器
         """
-        if op in self.op_list:
-            self.op_list.remove(op)
+        with self._op_lock:
+            self.op_list.discard(op)
 
     @abstractmethod
     def get_state_recorder(self, state_name: str) -> StateRecorder | None:
@@ -71,7 +74,11 @@ class StateRecordService(ABC):
         for state_record in state_records:
             self._update_state_recorder(state_record)
 
-        for op in self.op_list:
+        with self._op_lock:
+            operators = tuple(self.op_list)
+        for op in operators:
+            if not getattr(op, 'is_running', True):
+                continue
             f: Future = _state_record_service_executor.submit(op.batch_update_states, state_records)
             f.add_done_callback(thread_utils.handle_future_result)
 

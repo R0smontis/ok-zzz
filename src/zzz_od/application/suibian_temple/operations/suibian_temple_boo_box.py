@@ -57,7 +57,7 @@ class SuibianTempleBooBox(ZOperation):
         self.done_bangboo_pos: list[Rect] = []  # 已经选择过的邦布位置 点击刷新后重置/购买后需要删除
         self.current_bangboo_pos: Rect | None = None  # 当前选择的邦布位置
         self.current_bangboo_price: str = ''  # 当前选择的邦布的价格 购买后/点击刷新后 重置
-
+        self._skip_click_count: int = 0
     @operation_node(name='前往邦巢', is_start_node=True, node_max_retry_times=5)
     def goto_boo_box(self) -> OperationRoundResult:
         current_screen_name = self.check_and_update_current_screen(self.last_screenshot, screen_name_list=['随便观-邦巢'])
@@ -81,7 +81,6 @@ class SuibianTempleBooBox(ZOperation):
     @node_from(from_name='检查邦布类型', status='不购买该类型邦布')
     @node_from(from_name='检查邦布类型', status='价格低于配置要求')
     @node_from(from_name='检查邦布', status='刷新邦布完成')
-    @node_from(from_name='返回界面', status='继续检查邦布')
     @node_from(from_name='处理购买动画', status='确认后继续检查邦布')
     @node_from(from_name='处理购买动画', status='已返回邦巢界面')
     @operation_node(name='检查邦布')
@@ -227,6 +226,7 @@ class SuibianTempleBooBox(ZOperation):
 
         if click_result.is_success:
             self.bought_count += 1
+            self._skip_click_count = 0
             log.info(f"成功购买第{self.bought_count}个S级邦布")
             return self.round_success(status='点击聘用', wait=2)
         else:
@@ -243,7 +243,12 @@ class SuibianTempleBooBox(ZOperation):
                 log.info("派驻邦布持有数量已达上限，停止邦巢购买")
                 return self.round_success(status='持有上限')
 
-        ocr_result_map = self.ctx.ocr.run_ocr(self.last_screenshot)
+        ocr_service = getattr(self.ctx, 'ocr_service', None)
+        ocr_result_map = (
+            ocr_service.get_ocr_result_map(self.last_screenshot)
+            if ocr_service is not None
+            else self.ctx.ocr.run_ocr(self.last_screenshot)
+        )
 
         # 检测是否出现"获得"界面，说明跳过成功
         if any('获得' in text for text in ocr_result_map):
@@ -257,27 +262,21 @@ class SuibianTempleBooBox(ZOperation):
         if any('聘用' in text for text in ocr_result_map):
             return self.round_success(status='已返回邦巢界面')
 
+        # 部分购买动画跳过后会显示"返回"按钮，需要点击返回邦巢界面
+        word, mrl = ocr_utils.match_word_list_by_priority(ocr_result_map, ['返回'])
+        if word == '返回' and mrl.max is not None:
+            self.ctx.controller.click(mrl.max.center)
+            return self.round_wait(status='点击返回', wait=2)
+
+        self._skip_click_count += 1
+        if self._skip_click_count > 15:
+            return self.round_retry(status='跳过购买动画超时', wait=1)
+
         # 绝区零逆天按钮, 需要先拖鼠标, 让鼠标显形才能点击
         area = self.ctx.screen_loader.get_area('随便观-邦巢', '按钮-跳过')
         self.ctx.controller.drag_to(start=area.left_top, end=area.center, duration=0.2)
         self.ctx.controller.click()
         return self.round_wait(status='点击跳过', wait=0.5)
-
-    @node_from(from_name='处理购买动画', status='点击跳过')
-    @operation_node(name='返回界面')
-    def return_interface(self) -> OperationRoundResult:
-        """返回邦巢界面"""
-        ocr_result_map = self.ctx.ocr.run_ocr(self.last_screenshot)
-
-        target_word_list: list[str] = ['返回']
-        word, mrl = ocr_utils.match_word_list_by_priority(ocr_result_map, target_word_list)
-
-        if word == '返回' and mrl.max is not None:
-            self.ctx.controller.click(mrl.max.center)
-            return self.round_wait(status='继续检查邦布', wait=2)
-
-        return self.round_retry(status='未找到返回按钮', wait=1)
-
     @node_from(from_name='检查邦布', status='次数用尽')
     @node_from(from_name='处理购买动画', status='持有上限')
     @operation_node(name='返回随便观')

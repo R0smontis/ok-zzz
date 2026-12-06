@@ -523,14 +523,19 @@ class LostVoidApp(ZApplication):
         )
 
     @node_from(from_name='矩阵行动-点击协战代理人')
-    @operation_node(name='矩阵行动-等待代理人列表', node_max_retry_times=300)
+    @operation_node(name='矩阵行动-等待代理人列表', node_max_retry_times=100)
     def matrix_wait_support_panel(self) -> OperationRoundResult:
         if getattr(self.ctx.controller, 'background_mode', False):
             return matrix_pad_menu.wait_support(self)
-        ocr_result_map = self.ctx.ocr.run_ocr(self.last_screenshot)
+        ocr_service = getattr(self.ctx, 'ocr_service', None)
+        ocr_result_map = (
+            ocr_service.get_ocr_result_map(self.last_screenshot)
+            if ocr_service is not None
+            else self.ctx.ocr.run_ocr(self.last_screenshot)
+        )
         if self._find_ocr_text_mr(ocr_result_map, '代理人') is not None:
             return self.round_success('已出现代理人列表')
-        return self.round_retry('等待代理人列表', wait=0.1)
+        return self.round_retry('等待代理人列表', wait=0.3)
 
     @node_from(from_name='矩阵行动-等待代理人列表')
     @operation_node(name='矩阵行动-选择协战代理人')
@@ -792,6 +797,7 @@ class LostVoidApp(ZApplication):
                     return self._select_strategy_with_pad(click_pos)
                 self.ctx.controller.click(click_pos)
                 time.sleep(1)
+                self.screenshot()
                 return self._click_confirm_after_strategy_chosen()
 
         log.debug("【追新模式】 未找到无等级战略，使用原有逻辑...")
@@ -802,13 +808,14 @@ class LostVoidApp(ZApplication):
         while swipe_attempts < MAX_SWIPES:
             log.debug("【追新模式】 开始执行CV流水线分析...")
             frame_context = self.ctx.cv_service.run_pipeline('调查战略等级圈圈', self.last_screenshot)
-            digit_context = self.ctx.cv_service.run_pipeline('调查战略等级分析', self.last_screenshot)
 
             if not frame_context.is_success or not frame_context.contours:
-                log.debug("【追新模式】 未找到任何战略外框，执行滑动...")
                 self._swipe_strategy_list()
+                self.screenshot()
                 swipe_attempts += 1
                 continue
+
+            digit_context = self.ctx.cv_service.run_pipeline('调查战略等级分析', self.last_screenshot)
 
             target_contour_to_click = None
             log.debug(f"【追新模式】 找到 {len(frame_context.contours)} 个战略外框，"
@@ -848,6 +855,7 @@ class LostVoidApp(ZApplication):
                     return self._select_strategy_with_pad(click_pos)
                 self.ctx.controller.click(click_pos)
                 time.sleep(1)
+                self.screenshot()
                 return self._click_confirm_after_strategy_chosen()
 
             log.debug("【追新模式】 当前屏幕无可选择目标，执行滑动...")
@@ -869,6 +877,7 @@ class LostVoidApp(ZApplication):
                 return self._select_strategy_with_pad(click_pos)
             self.ctx.controller.click(click_pos)
             time.sleep(1)
+            self.screenshot()
             return self._click_confirm_after_strategy_chosen()
 
         return self.round_fail("追新模式失败：未找到任何可选择的调查战略")
@@ -935,6 +944,7 @@ class LostVoidApp(ZApplication):
             return self._select_strategy_with_pad(target_pos)
         self.ctx.controller.click(target_pos)
         time.sleep(1)
+        self.screenshot()
 
         return self._click_confirm_after_strategy_chosen()
 
@@ -1022,7 +1032,7 @@ class LostVoidApp(ZApplication):
         根据当前识别的优先代理人 选择最合适的预备编队
         :return:
         """
-        best_match_team_idx: int = self.ctx.lost_void.challenge_config.predefined_team_idx  # 如果都没匹配 使用默认的预备编队
+        best_match_team_idx: int = -1
         best_match_agent_cnt: int = 0
         for idx, team in enumerate(self.ctx.team_config.team_list):
             match_agent_cnt: int = 0

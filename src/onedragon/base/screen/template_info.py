@@ -542,6 +542,16 @@ class TemplateInfo(YamlOperator):
         self.point_updated = True
 
 
+def clear_template_path_caches() -> None:
+    """工作目录切换后丢弃依赖旧根目录的模板路径缓存。"""
+    get_template_root_dir_path.cache_clear()
+    get_template_sub_dir_path.cache_clear()
+    get_template_raw_path.cache_clear()
+    get_template_mask_path.cache_clear()
+    get_template_config_path.cache_clear()
+    get_template_features_path.cache_clear()
+
+
 @lru_cache
 def get_template_root_dir_path() -> str:
     """

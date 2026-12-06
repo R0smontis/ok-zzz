@@ -118,10 +118,16 @@ class TemplateMatcher:
             log.error(f'未加载模板 {template_id}')
             return MatchResultList()
 
-        # 对原图和模板都进行二值化处理
+        # 对原图二值化，并按阈值缓存模板二值图避免重复转换
         source_binary = cv2_utils.to_binary(source, threshold=binary_threshold)
-        template_binary = cv2_utils.to_binary(template.raw, threshold=binary_threshold)
-
+        binary_cache = getattr(template, '_binary_cache', None)
+        if type(binary_cache) is not dict:
+            binary_cache = {}
+            template._binary_cache = binary_cache
+        template_binary = binary_cache.get(binary_threshold)
+        if template_binary is None:
+            template_binary = cv2_utils.to_binary(template.raw, threshold=binary_threshold)
+            binary_cache[binary_threshold] = template_binary
         # 处理掩码
         mask_usage: MatLike | None = None
         if not ignore_template_mask and template.mask is not None:

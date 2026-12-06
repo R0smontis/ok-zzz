@@ -465,9 +465,10 @@ def menu_bar_focus(screen, labels):
     return active
 
 
-def main_menu_target(op, target):
+def main_menu_target(op, target, *, labels=None):
     screen=op.last_screenshot
-    labels=menu_bar_labels(op, screen)
+    if labels is None:
+        labels=menu_bar_labels(op, screen)
     if target not in labels or len(labels)<3:
         return op.round_retry('主菜单选项不完整，未操作',wait=.5)
     active=menu_bar_focus(screen, labels)

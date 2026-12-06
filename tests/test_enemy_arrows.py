@@ -17,6 +17,18 @@ def arrow_frame(color=(255,35,25), location=(220,540), outlined=True):
 def test_outlined_red_outward_arrow_is_a_candidate():
     assert find_enemy_direction_arrow(arrow_frame()) is not None
 
+@pytest.mark.parametrize('right', [False, True])
+def test_outward_arrows_touching_real_screen_edges_are_kept(right):
+    screen = np.full((1080, 1920, 3), 150, np.uint8)
+    x, y = (15, 540) if not right else (1905, 540)
+    if right:
+        shape = np.array([[x + 15, y], [x - 10, y - 12], [x - 10, y + 12]], np.int32)
+    else:
+        shape = np.array([[x - 15, y], [x + 10, y - 12], [x + 10, y + 12]], np.int32)
+    cv2.polylines(screen, [shape], True, (20, 20, 20), 7)
+    cv2.fillPoly(screen, [shape], (255, 35, 25))
+    assert find_enemy_direction_arrow(screen) is not None
+
 
 @pytest.mark.parametrize('color,location,outline', [
     ((255,160,0),(220,540),True), # Yellow objective arrows.

@@ -7,6 +7,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 from ok import og
 
 from src.live.service import LiveError
+from src.diagnostics.incident import sensitive_capture
 
 
 def runtime_xbox_pad(context):
@@ -79,7 +80,8 @@ class GameRuntime:
 
     def start_observing(self):
         from src.controls.user_input_trace import GameInputTrace
-        self.input_trace = GameInputTrace(lambda: self.target()['hwnd'], self.service.event)
+        self.input_trace = GameInputTrace(lambda: self.target()['hwnd'], self.service.event,
+                                         enabled_provider=sensitive_capture.allows)
         try:
             self.input_trace.start()
         except Exception as error:
@@ -106,6 +108,9 @@ class GameRuntime:
 
     def capture(self):
         executor = og.executor
+        token = sensitive_capture.capture_token()
+        if not sensitive_capture.allows():
+            return None
         target = self.target()
         method = getattr(executor, 'method', None)
         if not target['hwnd'] or method is None:
@@ -127,6 +132,8 @@ class GameRuntime:
                 return None
             if not _accept_captured_frame(executor, image, method):
                 return None
+        if not sensitive_capture.allows(image, token):
+            return None
         now = time.time()
         from src.diagnostics.recorder import recorder
         recorder.observe(image, captured_at=now)
@@ -211,7 +218,7 @@ class GameRuntime:
                 # each lease leaves multiple XInput slots until cyclic bindings
                 # are collected; the game can keep listening to an older slot.
                 pad = self.gui.call(lambda: self._acquire_gamepad(context))
-                if pad.pad is None:
+                if pad is None or pad.pad is None:
                     raise LiveError('虚拟手柄不可用，请安装ViGEmBus或选择窗口消息')
             self.app.sync_game_hotkeys(context.game_config)
             with self.lock:

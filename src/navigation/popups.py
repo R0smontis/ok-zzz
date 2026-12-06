@@ -52,7 +52,7 @@ STARTUP_PRESSES = 6
 
 
 def _share(screen, rect, test, step=4):
-    part = screen[rect.y1:rect.y2:step, rect.x1:rect.x2:step].astype(np.int16)
+    part = screen[rect.y1:rect.y2:step, rect.x1:rect.x2:step]
     return float(np.mean(test(part[..., 0], part[..., 1], part[..., 2])))
 
 

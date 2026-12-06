@@ -135,8 +135,17 @@ class ManagedSession:
             providers = [(provider, {'device_id': str(directml_adapter()['device_id'])}), 'CPUExecutionProvider']
         elif provider != 'CPUExecutionProvider':
             providers.append('CPUExecutionProvider')
-        return gpu_executor.create_onnx_session(
-            lambda: ort.InferenceSession(self.model_path, sess_options=options, providers=providers), [provider])
+
+        def create_session():
+            session = ort.InferenceSession(self.model_path, sess_options=options, providers=providers)
+            # ORT otherwise catches EPFail, switches this same object to CPU,
+            # and bypasses ManagedSession's cache invalidation and status update.
+            disable_fallback = getattr(session, 'disable_fallback', None)
+            if callable(disable_fallback):
+                disable_fallback()
+            return session
+
+        return gpu_executor.create_onnx_session(create_session, [provider])
 
     def _publish(self):
         providers = self.session.get_providers()
@@ -167,10 +176,13 @@ class ManagedSession:
                 raise
             with self._fallback_lock:
                 if self.session is session:
+                    cpu_session = self._create('CPUExecutionProvider')
                     self.fallback_reason = f'GPU推理失败：{exc}'
-                    self.session = self._create('CPUExecutionProvider')
+                    gpu_executor.invalidate_session_cache(session)
+                    self.session = cpu_session
                     self._publish()
-            result = self.session.run(output_names, input_feed, **kwargs)
+                session = self.session
+            result = gpu_executor.run_session(session, output_names, input_feed, **kwargs)
         with _status_lock:
             _status[self.label]['last_inference_ms'] = round((time.perf_counter()-started)*1000, 2)
         return result

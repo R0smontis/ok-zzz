@@ -85,14 +85,15 @@ class ZPcController(PcControllerBase):
 
     def enable_xbox(self):
         PcControllerBase.enable_xbox(self)
-        self.action_keys = self.game_config.get_action_keys('xbox')
-        self.gamepad_action_keys = self.game_config.get_gamepad_action_keys('xbox')
+        if self.xbox_controller is not None and self.btn_controller is self.xbox_controller:
+            self.action_keys = self.game_config.get_action_keys('xbox')
+            self.gamepad_action_keys = self.game_config.get_gamepad_action_keys('xbox')
 
     def enable_ds4(self):
         PcControllerBase.enable_ds4(self)
-        self.action_keys = self.game_config.get_action_keys('ds4')
-        self.gamepad_action_keys = self.game_config.get_gamepad_action_keys('ds4')
-
+        if self.ds4_controller is not None and self.btn_controller is self.ds4_controller:
+            self.action_keys = self.game_config.get_action_keys('ds4')
+            self.gamepad_action_keys = self.game_config.get_gamepad_action_keys('ds4')
     def _action_btn(self, key: str, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
         """通用按键动作：按下/释放/点按"""
         if press:
@@ -258,11 +259,17 @@ class ZPcController(PcControllerBase):
 
         duration = max_d / gamepad_turn_speed
 
-        pad = self.btn_controller.pad
+        if hasattr(self.btn_controller, 'turn_right_stick'):
+            self.btn_controller.turn_right_stick(stick_x, stick_y, duration)
+            return
+        pad = getattr(self.btn_controller, 'pad', None)
+        if pad is None:
+            return
         try:
             pad.right_joystick_float(stick_x, stick_y)
             pad.update()
             time.sleep(duration)
         finally:
-            pad.right_joystick_float(0, 0)
-            pad.update()
+            if getattr(self.btn_controller, 'pad', None) is pad:
+                pad.right_joystick_float(0, 0)
+                pad.update()

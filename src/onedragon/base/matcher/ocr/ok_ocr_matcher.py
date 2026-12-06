@@ -103,10 +103,10 @@ class OkOcrMatcher(OcrMatcher):
             return []
         if isinstance(image, np.ndarray) and image.size == 0:
             return []
+        # 一条龙图像是 RGB；ok-script 的 OCR 接口消费 OpenCV BGR。色彩转换放在锁外减少串行阻塞。
+        converted = cv2.cvtColor(image, cv2.COLOR_RGB2BGR) if image.ndim == 3 else image
         with self._lock:
             lib = self._get_lib()
-            # 一条龙图像是 RGB；ok-script 的 OCR 接口消费 OpenCV BGR。
-            converted = cv2.cvtColor(image, cv2.COLOR_RGB2BGR) if image.ndim == 3 else image
             result = lib.ocr(converted)
         if result is None or len(result) == 0 or result[0] is None:
             return []

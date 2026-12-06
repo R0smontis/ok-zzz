@@ -16,47 +16,59 @@ def _text(value):
     return 'HDD' if text.upper().replace('.', '') == 'HDD' else text
 
 
-def map_state(op, screen):
+_UNSET = object()
+
+
+def _get_quick_nav_state(op, screen, grid=_UNSET):
+    if grid is not _UNSET:
+        return grid
+    prefetched = getattr(op, '_prefetched_quick_nav', None)
+    if type(prefetched) is tuple and len(prefetched) == 2 and prefetched[0] is screen:
+        return prefetched[1]
+    return quick_nav_state(op, screen)
+
+
+def map_state(op, screen, *, grid=_UNSET):
     if not isinstance(screen, np.ndarray) or screen.shape[:2] != (1080, 1920):
         return None
-    grid = quick_nav_state(op, screen)
+    rows = ocr_rows(op, screen,Rect(1390, 15, 1870, 965))
+    words = [_text(row.data) for row in rows]
+    if '快捷导航' in words:
+        info = '区域信息' in words and '区域切换' in words
+        detail = '前往' in words or '追踪' in words
+        if not info and not detail:
+            # Other icons under the cursor open the same panel with a status button instead, e.g.
+            # 「物资收集点」 with 已完成. It is a map with a non-teleport detail.
+            header = any(125 < r.center.y < 180 and 1480 < r.center.x < 1800 and has_cjk(r) for r in rows)
+            button = any(860 < r.center.y < 940 and 1480 < r.center.x < 1770 and has_cjk(r) for r in rows)
+            detail = header and button
+        if info or detail:
+            title_rows = ocr_rows(op, screen,Rect(170, 20, 550, 78))
+            title = min((r for r in title_rows if any('\u4e00' <= c <= '\u9fff' for c in str(r.data))),
+                        key=lambda r: abs(r.center.x - 225) + abs(r.center.y - 50), default=None)
+            # Read the name separately so the adjacent icon cannot become part of OCR.
+            point_rows = ocr_rows(op, screen,Rect(1480, 125, 1800, 180)) if detail else []
+            point = ''.join(_text(r.data) for r in point_rows if r.center.y < 180)
+            selected = None
+            part = screen[330:955, 1395:1850]
+            color = ((part[:, :, 0] > 125) & (part[:, :, 1] > 150) & (part[:, :, 2] < 105)).astype(np.uint8)
+            contours, _ = cv2.findContours(color, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            boxes = [cv2.boundingRect(c) for c in contours]
+            boxes = [b for b in boxes if b[2] > 370 and 40 < b[3] < 105]
+            if info and len(boxes) == 1:
+                y = 330 + boxes[0][1] + boxes[0][3] / 2
+                selected = next((_text(r.data) for r in rows if abs(r.center.y-y) < 24 and r.center.x < 1720), None)
+            title_text = _text(title.data).replace('绿像店', '录像店') if title else ''
+            return dict(info=info, detail=detail, title=title_text,
+                        point=point, can_go='前往' in words, selected=selected, rows=rows)
+    if grid is _UNSET:
+        grid = _get_quick_nav_state(op, screen)
     if grid is not None and not grid['dialog']:
         selected = [tile for tile in grid['tiles'] if tile[2]]
         return dict(info=False, detail=False, title='', point='', can_go=False,
                     selected=selected[0][0] if len(selected) == 1 else None,
                     rows=[], grid=grid)
-    rows = ocr_rows(op, screen,Rect(1390, 15, 1870, 965))
-    words = [_text(row.data) for row in rows]
-    if '快捷导航' not in words:
-        return None
-    info = '区域信息' in words and '区域切换' in words
-    detail = '前往' in words or '追踪' in words
-    if not info and not detail:
-        # Other icons under the cursor open the same panel with a status button instead, e.g.
-        # 「物资收集点」 with 已完成 (live 2026-10-17). It is a map with a non-teleport detail.
-        header = any(125 < r.center.y < 180 and 1480 < r.center.x < 1800 and has_cjk(r) for r in rows)
-        button = any(860 < r.center.y < 940 and 1480 < r.center.x < 1770 and has_cjk(r) for r in rows)
-        detail = header and button
-    if not info and not detail:
-        return None
-    title_rows = ocr_rows(op, screen,Rect(170, 20, 550, 78))
-    title = min((r for r in title_rows if any('\u4e00' <= c <= '\u9fff' for c in str(r.data))),
-                key=lambda r: abs(r.center.x - 225) + abs(r.center.y - 50), default=None)
-    # Read the name separately so the adjacent icon cannot become part of OCR.
-    point_rows = ocr_rows(op, screen,Rect(1480, 125, 1800, 180)) if detail else []
-    point = ''.join(_text(r.data) for r in point_rows if r.center.y < 180)
-    selected = None
-    part = screen[330:955, 1395:1850]
-    color = ((part[:, :, 0] > 125) & (part[:, :, 1] > 150) & (part[:, :, 2] < 105)).astype(np.uint8)
-    contours, _ = cv2.findContours(color, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    boxes = [cv2.boundingRect(c) for c in contours]
-    boxes = [b for b in boxes if b[2] > 370 and 40 < b[3] < 105]
-    if info and len(boxes) == 1:
-        y = 330 + boxes[0][1] + boxes[0][3] / 2
-        selected = next((_text(r.data) for r in rows if abs(r.center.y-y) < 24 and r.center.x < 1720), None)
-    title_text = _text(title.data).replace('绿像店', '录像店') if title else ''
-    return dict(info=info, detail=detail, title=title_text,
-                point=point, can_go='前往' in words, selected=selected, rows=rows)
+    return None
 
 
 def _press(op, button, duration=.12):
@@ -141,16 +153,36 @@ def choose_area(op, screen):
     return op.round_retry(f'手柄查找地图区域：{current} → {op.area_name}', wait=.6)
 
 
+def _read_color_template(path: Path):
+    """Read a map template as an 8-bit RGB image, including Unicode paths."""
+    try:
+        data = np.fromfile(str(path), dtype=np.uint8)
+        if data.size == 0:
+            return None
+        image = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    except (OSError, ValueError, cv2.error):
+        return None
+    return None if image is None else cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+
 @lru_cache(maxsize=12)
 def _template(name):
     base = Path(os_utils.get_work_dir()) / 'assets/template/map' / name
     if not (base/'raw.png').exists():
         base = Path(__file__).resolve().parents[2] / 'assets/template/map' / name
-    raw = cv2.imread(str(base/'raw.png'))
-    mask = cv2.imread(str(base/'mask.png'), cv2.IMREAD_GRAYSCALE)
+    raw_path = base / 'raw.png'
+    mask_path = base / 'mask.png'
+    raw = _read_color_template(raw_path)
+    mask = None
+    if mask_path.exists():
+        try:
+            data = np.fromfile(str(mask_path), dtype=np.uint8)
+            if data.size > 0:
+                mask = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
+        except (OSError, ValueError, cv2.error):
+            return None
     if raw is None or mask is None:
         return None
-    return cv2.cvtColor(raw, cv2.COLOR_BGR2RGB), mask
+    return raw, mask
 
 
 def _candidates_for_template(screen, name, point, many=False):
@@ -267,14 +299,14 @@ def _coffee_occlusion_candidates(screen, focused_ramen=False):
 
 
 def choose_point(op, screen):
-    # The region grid exposes named points instead of the map's hover icons.
-    # Reuse its existing closed-loop point selection and confirmation dialog.
-    if quick_nav_state(op, screen) is not None or getattr(op, '_quick_nav_steps', 0):
-        result = quick_nav(op, screen)
+    # Read the quick-navigation grid once and pass the result through both routes when it exists.
+    grid = _get_quick_nav_state(op, screen)
+    if grid is not None or getattr(op, '_quick_nav_steps', 0):
+        result = quick_nav(op, screen, grid=grid)
         if result.is_success:
             op._background_go_requests = 1
         return result
-    state = map_state(op, screen)
+    state = map_state(op, screen) if grid is None else map_state(op, screen, grid=grid)
     if state is None:
         return op.round_retry('未核验地图，暂停传送点搜索', wait=.5)
     if not _area_match(state, op.area_name):
@@ -516,7 +548,7 @@ def leave_quick_nav(op, screen):
     return op.round_wait('手柄退出快捷导航，改用地图图标', wait=.8)
 
 
-def quick_nav(op, screen):
+def quick_nav(op, screen, *, grid=_UNSET):
     """Teleport to op.area_name / op.tp_name by name: map → 快捷导航 → region → point → 确认.
 
     Each press needs the current focus verified on a fresh frame; the final confirm is only
@@ -527,9 +559,10 @@ def quick_nav(op, screen):
         return op.round_fail(f'快捷导航未能到达 {op.area_name} / {op.tp_name}')
     op._quick_nav_steps = steps + 1
     confirms = getattr(op, '_quick_nav_confirms', 0)
-    state = quick_nav_state(op, screen)
+    state = _get_quick_nav_state(op, screen, grid=grid)
     if state is None:
-        if map_state(op, screen) is not None:
+        in_map = map_state(op, screen, grid=None) is not None
+        if in_map:
             if confirms:
                 return op.round_fail('确认传送后仍停留在地图，未核验传送')
             opens = getattr(op, '_quick_nav_opens', 0)

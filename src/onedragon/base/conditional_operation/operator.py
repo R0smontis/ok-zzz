@@ -121,21 +121,23 @@ class ConditionalOperator(ConditionalOperatorLoader):
         异步开始运行
         :return:
         """
-        if not self._inited:
-            log.error('未完成初始化 无法运行')
-            return False
-        if self.is_running:
-            return False
+        with self._task_lock:
+            if not self._inited:
+                log.error('未完成初始化 无法运行')
+                return False
+            if self.is_running:
+                return False
 
-        self.is_running = True
-        self._run_generation += 1
-        self.running_executor_cnt.set(0)  # 每次重置计数器 防止有bug导致无法正常运行
+            self.is_running = True
+            self._run_generation += 1
+            generation = self._run_generation
+            self.running_executor_cnt.set(0)  # 每次重置计数器 防止有bug导致无法正常运行
 
-        if self.normal_scene is not None:
-            future: Future = _od_conditional_op_executor.submit(self._normal_scene_loop, self._run_generation)
-            future.add_done_callback(thread_utils.handle_future_result)
+            if self.normal_scene is not None:
+                future: Future = _od_conditional_op_executor.submit(self._normal_scene_loop, generation)
+                future.add_done_callback(thread_utils.handle_future_result)
 
-        return True
+            return True
 
     def _normal_scene_loop(self, generation) -> None:
         """

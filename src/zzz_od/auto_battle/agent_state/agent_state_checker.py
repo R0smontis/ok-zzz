@@ -4,6 +4,7 @@
 # 路径: zzz_od/auto_battle/agent_state/agent_state_checker.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 import cv2
+import warnings
 import numpy as np
 from cv2.typing import MatLike
 from typing import Optional
@@ -111,6 +112,9 @@ def check_length_by_background_gray(
     if template is None:
         return 0
     part = cv2_utils.crop_image_only(screen, template.get_template_rect_by_point())
+    if part.size == 0:
+        warnings.warn('角色状态有效像素为0', RuntimeWarning, stacklevel=2)
+        return -1
     # 模版需要保证高度是1
     to_check = part
 
@@ -119,7 +123,9 @@ def check_length_by_background_gray(
     bg_mask_idx = np.where(mask)
     fg_mask_idx = np.where(~mask)
     total_cnt = len(gray)
-
+    if total_cnt <= 0:
+        warnings.warn('角色状态有效像素为0', RuntimeWarning, stacklevel=2)
+        return -1
     bg_left = np.min(bg_mask_idx, initial=total_cnt+1)
     bg_right = np.max(bg_mask_idx, initial=0)
 
@@ -168,6 +174,9 @@ def check_length_by_foreground_gray(
     if template is None:
         return 0
     part = cv2_utils.crop_image_only(screen, template.get_template_rect_by_point())
+    if part.size == 0:
+        warnings.warn('角色状态有效像素为0', RuntimeWarning, stacklevel=2)
+        return -1
     # 模版需要保证高度是1
     gray = cv2.cvtColor(part, cv2.COLOR_RGB2GRAY).mean(axis=0)
     if state_def.split_color_range is not None:
@@ -177,7 +186,9 @@ def check_length_by_foreground_gray(
     mask = (gray >= state_def.lower_color) & (gray <= state_def.upper_color)
     mask_idx = np.where(mask)
     total_cnt = len(gray)
-
+    if total_cnt <= 0:
+        warnings.warn('角色状态有效像素为0', RuntimeWarning, stacklevel=2)
+        return -1
     left = np.min(mask_idx, initial=total_cnt+1)
     right = np.max(mask_idx, initial=0)
     fg_cnt = right - left + 1
@@ -210,6 +221,9 @@ def check_length_by_foreground_color(
     if template is None:
         return 0
     part = cv2_utils.crop_image_only(screen, template.get_template_rect_by_point())
+    if part.size == 0:
+        warnings.warn('角色状态有效像素为0', RuntimeWarning, stacklevel=2)
+        return -1
     to_check = part
 
     mask = filter_by_color(to_check, state_def)
@@ -225,8 +239,9 @@ def check_length_by_foreground_color(
         fg_cnt = w # 我们需要的长度就是这个矩形的宽度
 
     total_cnt = part.shape[1] # 裁剪区域的总宽度，即横条可能达到的最大水平长度
-
-    # 边界检查
+    if total_cnt <= 0:
+        warnings.warn('角色状态有效像素为0', RuntimeWarning, stacklevel=2)
+        return -1
     if fg_cnt < 0:
         fg_cnt = 0
     # 这里的 total_cnt 已经是宽度，所以 fg_cnt 应该与宽度比较

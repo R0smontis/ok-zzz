@@ -253,23 +253,27 @@ class _InstantChannel:
     def _loop(self) -> None:
         """依次执行队列里的指令。"""
         while True:
-            self._wake.wait(SLEEP_SLICE)
             self._wake.clear()
-            while True:
-                with self._lock:
-                    if self._stopping:
-                        return
-                    if not self._queue:
-                        break
+            with self._lock:
+                if self._stopping:
+                    return
+                if not self._queue:
+                    empty = True
+                    command = None
+                else:
+                    empty = False
                     command = self._queue.popleft()
                     self._running = True
-                try:
-                    self._handler(command)
-                except Exception:
-                    log.error('贝果即时动作执行失败', exc_info=True)
-                finally:
-                    with self._lock:
-                        self._running = False
+            if empty:
+                self._wake.wait()
+                continue
+            try:
+                self._handler(command)
+            except Exception:
+                log.error('贝果即时动作执行失败', exc_info=True)
+            finally:
+                with self._lock:
+                    self._running = False
 
 
 class _TurnWorker:
@@ -352,8 +356,7 @@ class _TurnWorker:
         """提交最新目标方向；只存不定夺，转不转由线程自己采样再看。
 
         只写内存，不记输入、不碰截图，调完立刻返回，不会限速主循环。
-        朝向由线程自己按固定间隔采样，暂停时目标置空，历史不清，
-        恢复提交后不用重数 3 帧。
+        朝向由线程自己按固定间隔采样；暂停期间清空历史，恢复后重新攒够稳定帧。
 
         Args:
             target: 目标方向（度），None 表示暂停转向。
@@ -365,6 +368,8 @@ class _TurnWorker:
                 return
             if target is None:
                 self._target = None
+                self._history.clear()
+                self._still_since = None
             else:
                 self._target = target % 360
                 self._target_at = time.monotonic()
@@ -404,22 +409,37 @@ class _TurnWorker:
     def _loop(self) -> None:
         """按固定间隔自己采样：稳了、有偏差、上一笔已校准，才转。"""
         while True:
-            self._wake.wait(TURN_SAMPLE_INTERVAL)
-            self._wake.clear()
             with self._lock:
+                self._wake.clear()
                 if self._stopping:
                     return
-                quiet = (
-                    TURN_SMALL_POST_QUIET
-                    if self._pending is not None and abs(self._pending) < TURN_SCALE_SAMPLE_MIN_COMMAND
-                    else TURN_POST_TURN_QUIET
-                )
-                in_quiet = (
-                    self._pending is not None
-                    and time.monotonic() - self._pending_at < quiet
-                )
+                if (
+                    self._target is not None
+                    and time.monotonic() - self._target_at > TURN_TARGET_FRESH_SECONDS
+                ):
+                    self._target = None
+                if self._target is None and self._pending is None:
+                    idle = True
+                    in_quiet = False
+                    self._history.clear()
+                    self._still_since = None
+                else:
+                    idle = False
+                    quiet = (
+                        TURN_SMALL_POST_QUIET
+                        if self._pending is not None and abs(self._pending) < TURN_SCALE_SAMPLE_MIN_COMMAND
+                        else TURN_POST_TURN_QUIET
+                    )
+                    in_quiet = (
+                        self._pending is not None
+                        and time.monotonic() - self._pending_at < quiet
+                    )
+            if idle:
+                self._wake.wait()
+                continue
             if in_quiet:
                 # 下发后静默期内不截图：这段的样本本来就丢掉，采了也是浪费。
+                self._wake.wait(TURN_SAMPLE_INTERVAL)
                 continue
             try:
                 current = self._sampler()
@@ -429,7 +449,7 @@ class _TurnWorker:
             with self._lock:
                 if self._stopping:
                     return
-                if current is None:
+                if current is None or (self._target is None and self._pending is None):
                     self._history.clear()
                     # 读不到时不计时：重现后重新计时，避免缺数据也算静止。
                     self._still_since = None
@@ -439,62 +459,57 @@ class _TurnWorker:
                 pending = self._pending
                 anchor = self._anchor
             if not history:
+                self._wake.wait(TURN_SAMPLE_INTERVAL)
                 continue
-            # 目标过期先处理：即使上一笔卡住没学完，暂停/开箱后也不留旧目标。
-            # 否则学样本返回等待会跳过后边的过期分支，旧目标一直留着。
-            with self._lock:
-                if (
-                    self._target is not None
-                    and time.monotonic() - self._target_at > TURN_TARGET_FRESH_SECONDS
-                ):
-                    self._target = None
             if not self._stable(history):
                 # 画面在动：不是静止，计时清掉重来。
                 with self._lock:
                     self._still_since = None
+                self._wake.wait(TURN_SAMPLE_INTERVAL)
                 continue
             stable_angle = history[-1]
             if pending is not None and anchor is not None:
                 # 上一笔转完又有 3 帧稳了，拿稳态差算样本，不拿转一半的中间帧。
                 if not self._learn(anchor, pending, stable_angle):
+                    self._wake.wait(TURN_SAMPLE_INTERVAL)
                     continue
+            dispatch: tuple[float, int] | None = None
             with self._lock:
                 if self._stopping:
                     return
-                if self._pending is not None:
-                    continue
-                if self._target is None:
-                    continue
-                if time.monotonic() - self._target_at > TURN_TARGET_FRESH_SECONDS:
-                    # 主线超过 1 秒没提交（开箱、等提示、暂停），目标过期不清历史：
-                    # 画面朝向帧还接着用，恢复提交后不用重数 3 帧。
-                    self._target = None
-                    continue
-                deviation = cal_utils.angle_delta(stable_angle, self._target)
-                deadband = self._target_deadband
-                if abs(deviation) <= deadband:
-                    continue
-                cruise_only = self._target_cruise_only
-                magnitude = abs(deviation)
-                if cruise_only or magnitude <= TURN_CRUISE_LIMIT:
-                    cap = CRUISE_TURN_CAP
-                elif self._trust_initial_ratio or self.turn_samples >= TURN_CAP_TRUST_SAMPLES:
-                    cap = STOP_TURN_CAP
-                else:
-                    cap = STOP_TURN_CAP_WARMUP
-                nominal = float(max(int(min(magnitude, cap)), 1))
-                signed = nominal if deviation > 0 else -nominal
-                ratio = self.turn_ratio
-                actual = signed / ratio if ratio else signed
-                # 上限按真正拖拽的角度算：比例小于 1 时下发角会被放大，只夹名义角等于没夹。
-                actual = max(-cap, min(actual, cap))
-                chunks = max(1, math.ceil(abs(signed) / TURN_CHUNK_MAX_DESIRED))
-                self._pending = actual
-                self._pending_chunks = chunks
-                self._pending_at = time.monotonic()
-                self._anchor = stable_angle
-                self._history.clear()
-            self._dispatch_turn(actual, chunks)
+                if self._pending is None and self._target is not None:
+                    if time.monotonic() - self._target_at > TURN_TARGET_FRESH_SECONDS:
+                        # 采样过程中也可能过期；下一轮按暂停处理，清空历史后进入空闲。
+                        self._target = None
+                    else:
+                        deviation = cal_utils.angle_delta(stable_angle, self._target)
+                        deadband = self._target_deadband
+                        if abs(deviation) > deadband:
+                            cruise_only = self._target_cruise_only
+                            magnitude = abs(deviation)
+                            if cruise_only or magnitude <= TURN_CRUISE_LIMIT:
+                                cap = CRUISE_TURN_CAP
+                            elif self._trust_initial_ratio or self.turn_samples >= TURN_CAP_TRUST_SAMPLES:
+                                cap = STOP_TURN_CAP
+                            else:
+                                cap = STOP_TURN_CAP_WARMUP
+                            nominal = float(max(int(min(magnitude, cap)), 1))
+                            signed = nominal if deviation > 0 else -nominal
+                            ratio = self.turn_ratio
+                            actual = signed / ratio if ratio else signed
+                            # 上限按真正拖拽的角度算：比例小于 1 时下发角会被放大，只夹名义角等于没夹。
+                            actual = max(-cap, min(actual, cap))
+                            chunks = max(1, math.ceil(abs(signed) / TURN_CHUNK_MAX_DESIRED))
+                            self._pending = actual
+                            self._pending_chunks = chunks
+                            self._pending_at = time.monotonic()
+                            self._anchor = stable_angle
+                            self._history.clear()
+                            dispatch = (actual, chunks)
+            if dispatch is None:
+                self._wake.wait(TURN_SAMPLE_INTERVAL)
+                continue
+            self._dispatch_turn(dispatch[0], dispatch[1])
 
     def _dispatch_turn(self, actual: float, chunks: int) -> None:
         """执行单笔转向；大角度按 ``chunks`` 均分连发，避开推断的单次鼠标移动约 120 度截断。
@@ -723,11 +738,13 @@ class BagelInputWorker:
         self._forward_pressed_at: float | None = None
         """本次实际按下 W 的时刻（单调时钟）；松键后为 None。"""
         self._forward_lock: threading.Lock = threading.Lock()
+        self._forward_wake: threading.Event = threading.Event()
         self._backward_want: bool = False
         """主线意图：是否该一直按住后退（S）。电梯进出要用。"""
         self._backward_down: bool = False
         """实际状态：S 键现在是否真的按着。"""
         self._backward_lock: threading.Lock = threading.Lock()
+        self._backward_wake: threading.Event = threading.Event()
         self._stopping: bool = False
         self._action_epoch: int = 0
         """即时动作的版本号：暂停时加一，入队早于暂停的指令随之作废。"""
@@ -771,7 +788,8 @@ class BagelInputWorker:
             self._forward_step_duration = None
             self._forward_step_until = None
             self._forward_want = True
-            return changed
+        self._forward_wake.set()
+        return changed
 
     def stop_forward(self) -> None:
         """请求松开前进，并取消尚未结束的短按。"""
@@ -779,6 +797,7 @@ class BagelInputWorker:
             self._forward_want = False
             self._forward_step_duration = None
             self._forward_step_until = None
+        self._forward_wake.set()
 
     def step_forward(self, duration: float) -> bool:
         """请求一次短按；已有短按时拒绝新请求，不排队或延长。
@@ -802,7 +821,8 @@ class BagelInputWorker:
             self._forward_step_duration = duration
             self._forward_step_until = None
             self._forward_want = True
-            return True
+        self._forward_wake.set()
+        return True
 
     def forward_step_active(self) -> bool:
         """是否还有尚未完成的前进短按，包含等待实际按下的请求。"""
@@ -828,11 +848,13 @@ class BagelInputWorker:
         """希望一直按住后退（S）；线程会把它对齐到真实按键状态。"""
         with self._backward_lock:
             self._backward_want = True
+        self._backward_wake.set()
 
     def stop_backward(self) -> None:
         """松开后退。"""
         with self._backward_lock:
             self._backward_want = False
+        self._backward_wake.set()
 
     def submit_turn(self, target: float | None, cruise_only: bool = False, deadband: float = TURN_DEADBAND) -> None:
         """提交最新目标方向；只存不定夺，朝向由转向线程自己采样。
@@ -954,6 +976,9 @@ class BagelInputWorker:
             return
         self._stopping = True
         self.stop_forward()
+        self.stop_backward()
+        self._forward_wake.set()
+        self._backward_wake.set()
         self._forward_thread.join(timeout=1.0)
         self._backward_thread.join(timeout=1.0)
         self._turn_worker.stop()
@@ -969,6 +994,8 @@ class BagelInputWorker:
         实际松键，停顿满 ``STEP_REST_SECONDS`` 再按下；停止或新移动方式会取消旧截止时刻。
         """
         while not self._stopping:
+            self._forward_wake.clear()
+            wait_sec: float | None = None
             with self._forward_lock:
                 try:
                     if (
@@ -990,7 +1017,7 @@ class BagelInputWorker:
                         self._forward_released_at = time.time()
                     want = self._forward_want
                     if want and not self._forward_down and self._step_resting():
-                        # 短按的停顿未满：先不按，下一片再看。
+                        # 短按的停顿未满：先不按，等剩余停顿时间结束再看。
                         want = False
                     if want != self._forward_down:
                         if want:
@@ -1010,9 +1037,23 @@ class BagelInputWorker:
                         self._forward_step_until = time.monotonic() + self._forward_step_duration
                     if not self._forward_want and not self._forward_down:
                         self._forward_step_duration = None
+                    if self._stopping:
+                        break
+                    if self._forward_step_until is not None:
+                        wait_sec = max(0.001, self._forward_step_until - time.monotonic())
+                    elif self._forward_want and not self._forward_down and self._step_resting():
+                        wait_sec = max(0.001, STEP_REST_SECONDS - (time.time() - self._forward_released_at))
+                    elif self._forward_want != self._forward_down:
+                        wait_sec = SLEEP_SLICE
                 except Exception:
                     log.error('贝果输入线程切换前进键失败', exc_info=True)
-            time.sleep(SLEEP_SLICE)
+                    wait_sec = SLEEP_SLICE
+            if self._stopping:
+                break
+            if wait_sec is None:
+                self._forward_wake.wait()
+            else:
+                self._forward_wake.wait(wait_sec)
 
     def _step_resting(self) -> bool:
         """有待执行的短按，且距上次实际松键不足 ``STEP_REST_SECONDS``；调用方持有前进锁。"""
@@ -1027,6 +1068,8 @@ class BagelInputWorker:
         电梯进门后可能要走出来，方向不一定是前进，所以需要单独一路按键。
         """
         while not self._stopping:
+            self._backward_wake.clear()
+            retry = False
             with self._backward_lock:
                 want = self._backward_want
                 if want != self._backward_down:
@@ -1039,7 +1082,13 @@ class BagelInputWorker:
                         self._backward_down = want
                     except Exception:
                         log.error('贝果输入线程切换后退键失败', exc_info=True)
-            time.sleep(SLEEP_SLICE)
+                        retry = True
+            if self._stopping:
+                break
+            if retry:
+                self._backward_wake.wait(SLEEP_SLICE)
+            else:
+                self._backward_wake.wait()
 
     # ---------- 转向通道 ----------
 

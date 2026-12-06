@@ -509,16 +509,17 @@ def connection_erase(
     """
     to_check_connection = mask if erase_white else cv2.bitwise_not(mask)
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(to_check_connection, connectivity=connectivity)
-    large_components = []
-    for label in range(1, num_labels):
-        if stats[label, cv2.CC_STAT_AREA] < threshold:
-            large_components.append(label)
+    if num_labels > 1:
+        erase_lut = stats[:, cv2.CC_STAT_AREA] < threshold
+        erase_lut[0] = False
+        if np.all(erase_lut[1:]):
+            return np.zeros_like(mask) if erase_white else np.full_like(mask, 255)
+        if np.any(erase_lut):
+            result = mask.copy()
+            result[erase_lut[labels]] = 0 if erase_white else 255
+            return result
 
-    result = mask.copy()
-    for label in large_components:
-        result[labels == label] = 0 if erase_white else 255
-
-    return result
+    return mask.copy()
 
 
 def crop_image(img, rect: Rect = None, copy: bool = False) -> Tuple[MatLike, Optional[Rect]]:
@@ -1203,14 +1204,11 @@ def is_in_gray_mask(img: MatLike, rect: Rect | None = None, threshold: int = 55,
 
     total = img.shape[0] * img.shape[1]
 
-    # 条件1：纯黑 或 纯白
-    cond1 = (np.all(img < threshold, axis=-1) | np.all(img > 255 - threshold, axis=-1))
-
-    # 条件2：RGB 相差很小（最大值 - 最小值 < 阈值）
+    # 条件1（纯黑/纯白）与条件2（低饱和度）共用 min/max 通道扫描，避免重复 3D 布尔数组分配
     img_max = img.max(axis=-1)
     img_min = img.min(axis=-1)
+    cond1 = (img_max < threshold) | (img_min > 255 - threshold)
     cond2 = (img_max - img_min) < rgb_diff_threshold
-
     # 满足任意一个就计数（超快向量化）
     count = (cond1 | cond2).sum()
     # save_image(img, 'y:\\debug.png')
@@ -1218,4 +1216,4 @@ def is_in_gray_mask(img: MatLike, rect: Rect | None = None, threshold: int = 55,
     log.debug('灰遮罩图片置信度 [%2f]', percent)
     # is_colorful(img)
 
-    return percent > percent_rate
+    return bool(percent > percent_rate)

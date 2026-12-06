@@ -10,6 +10,8 @@
 """
 
 import time
+import contextlib
+import threading
 from collections.abc import Callable
 
 from onedragon.base.controller.pc_button.pc_button_controller import PcButtonController
@@ -26,6 +28,7 @@ class VirtualGamepadController(PcButtonController):
     def __init__(self) -> None:
         PcButtonController.__init__(self)
         self.pad = None
+        self._pad_lock = threading.RLock()
         self._key_bindings: dict[str, tuple[Callable[[], None], Callable[[], None]]] = {}
 
     def _register_button(self, key: str, btn_const: int) -> None:
@@ -69,8 +72,11 @@ class VirtualGamepadController(PcButtonController):
         press_time: float | None,
     ) -> None:
         """执行按键动作，统一处理按下时长和释放逻辑。"""
-        activate()
-        self.pad.update()
+        with self._pad_lock:
+            if self.pad is None:
+                return
+            activate()
+            self.pad.update()
 
         if press:
             if press_time is None:  # 按住不放
@@ -80,9 +86,11 @@ class VirtualGamepadController(PcButtonController):
                 press_time = self.key_press_time
 
         time.sleep(max(self.key_press_time, press_time))
-        deactivate()
-        self.pad.update()
-
+        with self._pad_lock:
+            if self.pad is None:
+                return
+            deactivate()
+            self.pad.update()
     def tap(self, key: str) -> None:
         if key is None:
             return
@@ -99,9 +107,42 @@ class VirtualGamepadController(PcButtonController):
         if key is None:
             return
         _, deactivate = self._key_bindings[key]
-        deactivate()
-        self.pad.update()
+        with self._pad_lock:
+            if self.pad is None:
+                return
+            deactivate()
+            self.pad.update()
+
+    def turn_right_stick(self, stick_x: float, stick_y: float, duration: float) -> None:
+        with self._pad_lock:
+            if self.pad is None:
+                return
+            self.pad.right_joystick_float(stick_x, stick_y)
+            self.pad.update()
+        try:
+            time.sleep(duration)
+        finally:
+            with self._pad_lock:
+                if self.pad is not None:
+                    self.pad.right_joystick_float(0, 0)
+                    self.pad.update()
 
     def reset(self) -> None:
-        self.pad.reset()
-        self.pad.update()
+        with self._pad_lock:
+            if self.pad is None:
+                return
+            self.pad.reset()
+            self.pad.update()
+
+    def close(self) -> None:
+        with self._pad_lock:
+            pad, self.pad = self.pad, None
+            if pad is None:
+                return
+            with contextlib.suppress(Exception):
+                pad.reset()
+                pad.update()
+            with contextlib.suppress(Exception):
+                pad.__del__()  # vigem_target_remove + vigem_target_free
+            # Same layout, no-op finalizer: the interpreter's later __del__ must not remove twice.
+            pad.__class__ = type('ReleasedPad', (type(pad),), {'__del__': lambda self: None})

@@ -130,10 +130,17 @@ class ZzzController(ZPcController):
         原版截图回退不再转换，也不修改框架持有的原始帧。
         """
         normalized = normalize_bgr(frame, self.standard_width, self.standard_height)
-        geometry = None if normalized is None else FrameGeometry(
-            frame.shape[1], frame.shape[0], self.standard_width, self.standard_height).snapshot()
+        if normalized is None:
+            geometry = None
+            geom_key = None
+        else:
+            geom_key = (frame.shape[1], frame.shape[0], self.standard_width, self.standard_height)
+            if geom_key == getattr(self, '_frame_geometry_key', None) and getattr(self, 'frame_geometry', None) is not None:
+                return normalized
+            geometry = FrameGeometry(*geom_key).snapshot()
         if geometry != getattr(self, 'frame_geometry', None):
             record_event('frame_geometry_changed', geometry=geometry)
+        self._frame_geometry_key = geom_key
         self.frame_geometry = geometry
         return normalized
 

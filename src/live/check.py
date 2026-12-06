@@ -80,7 +80,7 @@ def check_live_debug(root):
             assert game.inputs[0]['hwnd'] == 101
             frame_path = Path(directory)/'frame.png'
             client.save_frame(frame_path)
-            image = cv2.imread(str(frame_path))
+            image = cv2.imdecode(np.fromfile(str(frame_path), dtype=np.uint8), cv2.IMREAD_COLOR)
             assert image.shape == (1080, 1920, 3)
             assert image[1079, 1919].max() == 0 and game.image[-1, -1].max() == 180
             service.event('check_event', value='live')

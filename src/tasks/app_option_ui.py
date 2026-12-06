@@ -50,6 +50,7 @@ OPTION_LABELS = {
     'blueprint_priority': '图纸优先', 'auto_clean_warehouse': '自动出售',
     'sell_interval': '出售间隔局数', 'clean_mode': '出售规则',
     'keycard_room': '房卡房间', 'keycard_reserve': '房卡保留数',
+    'loadout_preset': '预设组合',
     'auto_buy_keycard': '自动购买房卡', 'buy_keycard_count': '每次购买房卡数',
     'route_override': '指定路线',
     'record_keys_text': '录制按键绑定', 'record_overlay_show': '录制悬浮窗',

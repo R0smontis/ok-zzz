@@ -553,6 +553,70 @@ def test_city_fund_shortcut_step_passes_when_the_fund_or_season_page_shows():
     op.ctx.controller.click.assert_not_called()
 
 
+@pytest.mark.parametrize('background', [True, False])
+@pytest.mark.parametrize('returns_to_world', [True, False])
+def test_city_fund_closed_menu_skips_without_claiming(tmp_path, monkeypatch, background, returns_to_world):
+    from onedragon.base.operation.application_run_record import AppRunRecord
+    from onedragon.base.operation.operation_base import OperationResult
+    from onedragon.base.screen import screen_utils
+    from onedragon.utils import os_utils
+    from zzz_od.application.city_fund import city_fund_app as module
+    from zzz_od.application.city_fund.city_fund_run_record import CityFundRunRecord
+
+    controller = Mock(background_mode=background)
+    ctx = SimpleNamespace(
+        controller=controller, screen_loader=Mock(), unlisten_all_event=Mock(), dispatch_event=Mock(),
+        run_context=SimpleNamespace(is_context_stop=False, is_context_pause=False,
+                                    event_bus=Mock(), is_app_need_notify=lambda _: False),
+    )
+    monkeypatch.setattr(os_utils, '_work_dir', tmp_path)
+    op = CityFundApp(ctx)
+    op.run_record = CityFundRunRecord(instance_idx=99)
+    op.need_check_game_win = False
+    op._after_round_wait = lambda **_: None
+    op.screenshot = lambda: op.last_screenshot
+    rows = fixture(op, 'menu-gamepad-focus')
+    # Footer centers from replaying the reported between-season screenshot with the game's OCR.
+    positions = {'更多': 373, '代理人': 1306, '商城': 1433, '调频': 1539}
+    rows[:] = [SimpleNamespace(data=name, center=Rect(x, 1038, x, 1038).center)
+               for name, x in positions.items()]
+    monkeypatch.setattr(module, 'GotoMenu', Mock(return_value=SimpleNamespace(
+        execute=lambda: OperationResult(True, '菜单'))))
+    monkeypatch.setattr(screen_utils, 'is_target_screen', lambda *_args, **_kwargs: True)
+    back = Mock(return_value=OperationResult(returns_to_world, '大世界-普通' if returns_to_world else '无法返回'))
+    monkeypatch.setattr(module, 'BackToNormalWorld', Mock(return_value=SimpleNamespace(execute=back)))
+
+    result = op.execute()
+
+    back.assert_called_once_with()
+    assert result.success == returns_to_world
+    assert result.status == ('丽都城募未开放，已跳过' if returns_to_world else '无法返回')
+    assert op.result_notice == (result.status if returns_to_world else None)
+    assert op.run_record.run_status == (AppRunRecord.STATUS_WAIT if returns_to_world else AppRunRecord.STATUS_FAIL)
+    expected_clicks = [{'gamepad_key': 'city_fund'}] * 2 if background else []
+    assert [call.kwargs for call in controller.click.call_args_list] == expected_clicks
+    controller.btn_press.assert_not_called()
+
+
+def test_city_fund_missed_label_keeps_retrying_until_the_present_entry_is_read():
+    op = operation(CityFundApp)
+    op.handle_init()
+    rows = fixture(op, 'menu-gamepad-focus')
+    active_entry = next(row for row in rows if row.data == '丽都城募')
+    rows.remove(active_entry)  # The slot is still present; only OCR missed its label.
+
+    assert op.click_fund().result == R.RETRY
+    op.ctx.controller.btn_press.assert_not_called()
+
+    rows.append(active_entry)
+    assert op.click_fund().status == '手柄选择主菜单：邮件 → 丽都城募'
+    op.last_screenshot[:] = 0
+    x = active_entry.center.x
+    op.last_screenshot[930:1060, x-45:x+45] = (247, 219, 0)
+    assert op.click_fund().status == '手柄打开丽都城募，等待实际页面'
+    assert pressed_buttons(op)[-1] == 'xbox_a'
+
+
 @pytest.mark.parametrize('red',[247,152,128])
 def test_business_confirm_focus_is_seen_across_the_fill_pulse(red):
     op=store();fixture(op,'store-business-empty-slots')

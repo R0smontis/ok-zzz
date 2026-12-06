@@ -11,6 +11,7 @@ def fake_session(provider, *, fail=False):
     return SimpleNamespace(get_providers=lambda: [provider],
                            get_inputs=lambda: [SimpleNamespace(name='x', shape=[1,3,None,None])],
                            get_outputs=lambda: [SimpleNamespace(name='out')],
+                           disable_fallback=Mock(),
                            run=Mock(side_effect=RuntimeError('device removed')) if fail else Mock(return_value=['result']))
 
 
@@ -41,7 +42,7 @@ def test_gpu_uses_dedicated_adapter_sequential_options_and_shared_executor(sessi
     assert options.get_session_config_entry('session.inter_op.allow_spinning') == '0'
     raw.run.side_effect = lambda *args, **kwargs: [threading.current_thread().name]
     assert session.run([], {})[0].startswith('od_gpu')
-    assert inference.runtime_status()['test-gpu']['adapter'] == 'Dedicated GPU'
+    raw.disable_fallback.assert_called_once_with()
 
 
 def test_cpu_preference_skips_gpu_and_runtime_does_not_claim_gpu(session_factory):
@@ -76,15 +77,91 @@ def test_gpu_initialization_failure_retries_cpu(session_factory, monkeypatch):
     assert 'GPU unavailable' in inference.runtime_status()['init-failure']['fallback_reason']
 
 
-def test_runtime_gpu_failure_retries_input_once_and_keeps_cpu(session_factory):
+def test_runtime_gpu_failure_retries_input_once_and_keeps_cpu(session_factory, monkeypatch):
+    from src.diagnostics import recorder
+
+    invalidate = Mock(wraps=inference.gpu_executor.invalidate_session_cache)
+    events = Mock()
+    monkeypatch.setattr(inference.gpu_executor, 'invalidate_session_cache', invalidate)
+    monkeypatch.setattr(recorder, 'record_event', events)
     session = inference.create_session('dummy.onnx', label='runtime-failure')
-    session.session.run.side_effect = RuntimeError('device removed')
+    failed = session.session
+    failed.run.side_effect = RuntimeError('device removed')
     assert session.run([], {'x': [1]}) == ['result']
     assert session.get_providers() == ['CPUExecutionProvider']
+    assert failed.get_providers() == ['DmlExecutionProvider']
     assert session.run([], {'x': [2]}) == ['result']
     assert len(session_factory) == 2
     assert session_factory[1][3].run.call_count == 2
-    assert 'device removed' in inference.runtime_status()['runtime-failure']['fallback_reason']
+    invalidate.assert_called_once_with(failed)
+    status = inference.runtime_status()['runtime-failure']
+    assert status['providers'] == ['CPUExecutionProvider']
+    assert 'adapter' not in status and 'device removed' in status['fallback_reason']
+    assert events.call_count == 2
+    assert events.call_args.args == ('inference_backend',)
+    assert events.call_args.kwargs['providers'] == ['CPUExecutionProvider']
+
+
+def test_concurrent_gpu_failures_share_one_cpu_session_and_drop_the_old_cache(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    failures = threading.Barrier(2)
+    created = []
+
+    def fail_gpu(*_args, **_kwargs):
+        failures.wait(timeout=2)
+        raise RuntimeError('device removed concurrently')
+
+    class Session:
+        def __init__(self, provider):
+            self.get_providers = Mock(return_value=[provider])
+            self.disable_fallback = Mock()
+            self.run = Mock(side_effect=fail_gpu if provider == 'CUDAExecutionProvider'
+                            else lambda _names, feed, **_kwargs: [feed['x']])
+
+    def create(_path, *, sess_options, providers):
+        session = Session(providers[0])
+        created.append(session)
+        return session
+
+    monkeypatch.setattr(inference.ort, 'InferenceSession', create)
+    monkeypatch.setattr(inference.ort, 'get_available_providers',
+                        lambda: ['CUDAExecutionProvider', 'CPUExecutionProvider'])
+    managed = inference.create_session('dummy.onnx', label='concurrent-fallback')
+    failed = managed.session
+    assert not inference.gpu_executor.should_serialize_session(failed)
+    run = Mock(wraps=inference.gpu_executor.run_session)
+    monkeypatch.setattr(inference.gpu_executor, 'run_session', run)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(managed.run, ['out'], {'x': value}) for value in (1, 2)]
+        assert [future.result(timeout=3) for future in futures] == [[1], [2]]
+
+    assert len(created) == 2 and managed.session is created[1]
+    assert failed.run.call_count == 2 and managed.session.run.call_count == 2
+    assert sum(call.args[0] is managed.session for call in run.call_args_list) == 2
+    for raw in created:
+        raw.disable_fallback.assert_called_once_with()
+    with inference.gpu_executor._session_cache_lock:
+        assert failed not in inference.gpu_executor._session_serialize_cache
+        assert inference.gpu_executor._session_serialize_cache[managed.session] is False
+    status = inference.runtime_status()['concurrent-fallback']
+    assert status['providers'] == ['CPUExecutionProvider']
+    assert 'device removed concurrently' in status['fallback_reason']
+
+
+def test_invalid_gpu_input_does_not_replace_the_session(session_factory):
+    managed = inference.create_session('dummy.onnx', label='invalid-input')
+    raw = managed.session
+    raw.run.side_effect = inference.InvalidArgument('invalid input shape')
+    with pytest.raises(inference.InvalidArgument, match='invalid input shape'):
+        managed.run([], {'x': [1]})
+    assert managed.session is raw and len(session_factory) == 1
+    assert inference.runtime_status()['invalid-input']['fallback_reason'] is None
+
+def test_created_sessions_disable_runtime_provider_fallback(session_factory):
+    session = inference.create_session('dummy.onnx', label='fallback-disabled')
+    raw = session_factory[0][3]
+    raw.disable_fallback.assert_called_once_with()
 
 
 def test_ocr_models_initialize_directly_with_gpu_sessions(session_factory):

@@ -29,6 +29,7 @@ from zzz_od.operation.deploy import Deploy
 from zzz_od.operation.restore_charge import RestoreCharge
 from zzz_od.operation.compendium.charge_power import consume_battle_charge, remember_battle_charge
 from zzz_od.operation.zzz_operation import ZOperation
+from zzz_od.screen_area.screen_normal_world import ScreenNormalWorldEnum
 
 
 class ExpertChallenge(ZOperation):

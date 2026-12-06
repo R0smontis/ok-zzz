@@ -4,8 +4,10 @@
 # 路径: zzz_od/application/city_fund/city_fund_app.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 from onedragon.base.operation.operation_edge import node_from
+from onedragon.base.operation.application_run_record import AppRunRecord
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_notify import node_notify, NotifyTiming
+from onedragon.base.operation.operation_base import OperationResult
 from onedragon.base.operation.operation_round_result import OperationRoundResult
 from zzz_od.application.city_fund import city_fund_const
 from zzz_od.application.zzz_application import ZApplication
@@ -13,13 +15,15 @@ from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.back_to_normal_world import BackToNormalWorld
 from zzz_od.operation.goto.goto_menu import GotoMenu
 from onedragon.base.geometry.rectangle import Rect
-from src.navigation.menus import menu_words, main_menu_target, selected_tab, pad_press
+from src.navigation.menus import menu_bar_labels, menu_words, main_menu_target, selected_tab, pad_press
 from src.navigation.city_fund import is_season_screen, season_screen
 
 
 class CityFundApp(ZApplication):
 
     """丽都城募:领取成长任务/等级回馈奖励(随版本周期开放,含每日刷新任务)。无消耗。"""
+
+    STATUS_UNAVAILABLE = '丽都城募未开放，已跳过'
 
     def __init__(self, ctx: ZContext):
         """
@@ -33,6 +37,7 @@ class CityFundApp(ZApplication):
         )
 
     def handle_init(self):
+        self.result_notice = None
         self._pad_menu_steps=0
         self._pad_menu_confirms=0
         self._pad_task_claims=0
@@ -76,10 +81,17 @@ class CityFundApp(ZApplication):
         season=season_screen(self,self.last_screenshot)
         if season is not None:
             return season
-        if getattr(self.ctx.controller,'background_mode',False):
-            if self._fund_page():
-                return self.round_success('已核验丽都城募界面')
-            return main_menu_target(self,'丽都城募')
+        background = getattr(self.ctx.controller, 'background_mode', False)
+        if background and self._fund_page():
+            return self.round_success('已核验丽都城募界面')
+        labels = menu_bar_labels(self, self.last_screenshot)
+        if '丽都城募' not in labels and {'更多', '代理人', '商城', '调频'}.issubset(labels):
+            agent, shop, signal = (labels[name].x for name in ('代理人', '商城', '调频'))
+            # The menu compacts when the entry is removed. OCR missing the label leaves a two-cell gap.
+            if 0 < signal - shop <= 1.4 * (shop - agent):
+                return self.round_success(self.STATUS_UNAVAILABLE)
+        if background:
+            return main_menu_target(self, '丽都城募', labels=labels)
         area = self.ctx.screen_loader.get_area('菜单', '底部列表')
         return self.round_by_ocr_and_click(self.last_screenshot, '丽都城募', area=area,
                                            success_wait=1, retry_wait=1)
@@ -173,12 +185,23 @@ class CityFundApp(ZApplication):
 
         return self.round_success()  # 两个按钮都未找到，说明已领取完毕
 
+    @node_from(from_name='点击丽都城募', status=STATUS_UNAVAILABLE)
     @node_from(from_name='等级全部领取')
     @node_from(from_name='等级全部领取', success=False)
     @operation_node(name='返回大世界')
     def back_to_world(self) -> OperationRoundResult:
-        op = BackToNormalWorld(self.ctx)
-        return self.round_by_op_result(op.execute())
+        result = BackToNormalWorld(self.ctx).execute()
+        if result.success and self.previous_node.status == self.STATUS_UNAVAILABLE:
+            self.result_notice = self.STATUS_UNAVAILABLE
+            return self.round_by_op_result(result, status=self.STATUS_UNAVAILABLE)
+        return self.round_by_op_result(result)
+
+    def _update_record_after_stop(self, result: OperationResult):
+        if self.run_record is not None and result.success and result.status == self.STATUS_UNAVAILABLE:
+            # Recheck on the next run rather than marking the new season's rewards as claimed today.
+            self.run_record.update_status(AppRunRecord.STATUS_WAIT)
+        else:
+            super()._update_record_after_stop(result)
 
 
 def __debug():

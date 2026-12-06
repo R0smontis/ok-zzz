@@ -757,7 +757,7 @@ class BagelStoreSafe(BagelOperation):
         if self._drag_repeated < self.DRAG_REPEAT_LIMIT:
             self._drag_repeated += 1
             self._pending_before = after.copy()
-            self._drag_item(source, destination, kind=kind)
+            self._drag_item(source, destination, kind=ACTION_STACK)
             return self.round_wait(f'叠放画面无变化，第 {self._drag_repeated} 次重拖', wait=0.7)
         log.info(
             '贝果入箱：结果格 %s 叠到安全箱第 %s 格 %s 次都没变化（可能已叠满），改走空格',

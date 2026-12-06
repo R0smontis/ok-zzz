@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 from onedragon.base.geometry.rectangle import Rect
-from onedragon.utils import os_utils
+from onedragon.utils import cv2_utils, os_utils
 from src.controls.gamepad import press as pad
 from src.navigation.common import norm_text, ocr_rows
 from src.navigation.menus import focus_mask
@@ -29,8 +29,7 @@ def _a_template():
     path = Path(os_utils.get_resource_path('assets', 'template', 'hollow', 'dialog_continue_a', 'raw.png'))
     if not path.exists():
         path = Path(__file__).resolve().parents[2] / 'assets/template/hollow/dialog_continue_a/raw.png'
-    image = cv2.imread(str(path))
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB) if image is not None else None
+    return cv2_utils.read_image(str(path))
 
 
 def _a_positions(screen, rect):
@@ -189,10 +188,12 @@ def remove_corruption(op, screen):
         if not buttons and op.round_by_find_area(screen, '零号空洞-事件', '背包').is_success:
             pending['closed'] += 1
             if pending['closed'] >= 2:
+                op._pad_clear_pending = None
                 return op.round_success('已核验侵蚀面板关闭')
         else:
             pending['closed'] = 0
         if pending['waits'] >= 6:
+            op._pad_clear_pending = None
             return op.round_fail('侵蚀清除未生效，不重复确认')
         return op.round_wait('等待侵蚀面板关闭，未重复确认', wait=.5)
     focused = [row for row in buttons if label_focused(screen, row.center, 95)]

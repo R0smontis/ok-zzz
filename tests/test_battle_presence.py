@@ -165,3 +165,63 @@ def test_height_without_eligible_templates_is_not_enemy_evidence():
     contour = np.array([[[40, 30]], [[89, 30]], [[89, 57]], [[40, 57]]], np.int32)
     template = np.arange(200, dtype=np.float32).reshape(10, 20)
     assert _find_world_panel(hsv, [contour], 'health', shapes=[(1., template)]) is None
+
+
+@pytest.mark.parametrize('right', [False, True])
+def test_enemy_arrows_at_real_frame_edges_keep_their_full_frame_coordinates(right):
+    from zzz_od.auto_battle.battle_presence import find_enemy_direction_arrow
+
+    screen = frame()
+    if right:
+        points = np.array([[1920, 540], [1895, 528], [1895, 552]], np.int32)
+    else:
+        points = np.array([[0, 540], [25, 528], [25, 552]], np.int32)
+    cv2.fillPoly(screen, [points], (255, 35, 25))
+    found = find_enemy_direction_arrow(screen)
+    assert found is not None
+    assert found['rect'] == ([1895, 528, 25, 25] if right else [0, 528, 26, 25])
+
+
+@pytest.mark.parametrize('points', [
+    [[190, 140], [230, 140], [230, 184], [205, 160]],
+    [[230, 855], [230, 900], [190, 900], [205, 879]],
+])
+def test_internal_band_edges_do_not_turn_clipped_effects_into_enemy_arrows(points):
+    from zzz_od.auto_battle.battle_presence import find_enemy_direction_arrow
+
+    screen = frame()
+    cv2.fillPoly(screen, [np.array(points, np.int32)], (255, 35, 25))
+    assert find_enemy_direction_arrow(screen) is None
+
+
+def test_presence_template_reader_preserves_unicode_bgr_and_tolerates_read_failures(tmp_path, monkeypatch):
+    from zzz_od.auto_battle import battle_presence
+
+    image = np.array([[[17, 61, 203], [0, 128, 255]]], np.uint8)
+    path = tmp_path / '血条模板.png'
+    path.write_bytes(cv2.imencode('.png', image)[1].tobytes())
+    np.testing.assert_array_equal(battle_presence._imread_bgr(str(path)), image)
+    assert battle_presence._imread_bgr(str(tmp_path / 'missing.png')) is None
+    for contents in (b'', b'invalid image'):
+        path.write_bytes(contents)
+        assert battle_presence._imread_bgr(str(path)) is None
+    monkeypatch.setattr(battle_presence.np, 'fromfile', Mock(side_effect=PermissionError('file is locked')))
+    assert battle_presence._imread_bgr(str(path)) is None
+
+
+def test_unreadable_health_template_does_not_block_later_enemy_evidence(monkeypatch):
+    from zzz_od.auto_battle import battle_presence
+
+    battle_presence._health_shapes.cache_clear()
+    battle_presence._filled_health_shapes.cache_clear()
+    monkeypatch.setattr(battle_presence.np, 'fromfile', Mock(side_effect=OSError('file is unavailable')))
+    try:
+        assert battle_presence._health_shapes() == []
+        assert battle_presence._filled_health_shapes() == []
+        screen = frame()
+        cv2.fillPoly(screen, [np.array([[205, 540], [230, 528], [230, 552]], np.int32)], (255, 35, 25))
+        battle = SimpleNamespace(is_normal_attack_btn_available=Mock(return_value=True))
+        assert battle_presence.detect_battle_presence(screen, battle) == '敌人方向箭头'
+    finally:
+        battle_presence._health_shapes.cache_clear()
+        battle_presence._filled_health_shapes.cache_clear()

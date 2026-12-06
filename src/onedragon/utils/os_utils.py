@@ -82,6 +82,8 @@ def set_work_dir(work_dir: str | Path | None) -> None:
     """
     global _work_dir
     _work_dir = None if work_dir is None else Path(work_dir).resolve()
+    from onedragon.base.screen.template_info import clear_template_path_caches
+    clear_template_path_caches()
 
 
 def get_work_dir() -> str:

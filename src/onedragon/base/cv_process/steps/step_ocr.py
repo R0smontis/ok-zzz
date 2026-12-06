@@ -11,7 +11,6 @@ from cv2.typing import MatLike
 from onedragon.base.cv_process.cv_step import CvPipelineContext, CvStep
 from onedragon.base.matcher.match_result import MatchResultList
 from onedragon.base.matcher.ocr.ocr_matcher import OcrMatcher
-from onedragon.utils import gpu_executor
 
 
 class CvStepOcr(CvStep):
@@ -76,41 +75,34 @@ class CvStepOcr(CvStep):
         #     context.analysis_results.append(f"应用OCR设置: {new_options}")
         #     context.ocr.update_options(new_options)
 
-        # 执行 OCR。GPU worker 不继承调用线程的 thread-local，
-        # 因此由实际执行线程负责建立并恢复 trace 裁剪作用域。
+        # Keep OCR locks off the GPU queue; the model session serializes inference.
+        # Apply the pipeline crop offset on this thread and restore it afterwards.
         bus = getattr(context.ocr, "debug_trace_bus", None)
         parent_offset = bus.crop_offset if bus is not None else (0, 0)
         trace_offset = (
             parent_offset[0] + context.crop_offset[0],
             parent_offset[1] + context.crop_offset[1],
         )
-        if context.ocr.is_use_gpu():
-            future = gpu_executor.submit(
-                self._run_ocr_with_trace_offset,
-                context.ocr,
-                context.display_image,
-                trace_offset,
-            )
-            ocr_results = future.result()
-        else:
-            ocr_results = self._run_ocr_with_trace_offset(
-                context.ocr,
-                context.display_image,
-                trace_offset,
-            )
+        ocr_results = self._run_ocr_with_trace_offset(
+            context.ocr,
+            context.display_image,
+            trace_offset,
+        )
         context.ocr_result = ocr_results
         if not ocr_results:
             context.success = False
         context.analysis_results.append(f"OCR 识别到 {len(ocr_results)} 个文本项:")
 
-        # 绘制结果
-        display_with_ocr = context.display_image.copy()
+        # 仅在调试模式拷贝并绘制文本框，避免生产推理路径白白拷贝图像
+        draw = context.debug_mode and draw_text_box
+        display_with_ocr = context.display_image.copy() if draw else None
         for _text, match_list in ocr_results.items():
             for match in match_list:
                 context.analysis_results.append(f"  - '{match.data}' (置信度: {match.confidence:.2f}) at {match.rect}")
-                if context.debug_mode and draw_text_box:
+                if draw:
                     cv2.rectangle(display_with_ocr, (match.rect.x1, match.rect.y1), (match.rect.x2, match.rect.y2), (255, 0, 255), 2)
-        context.display_image = display_with_ocr
+        if draw:
+            context.display_image = display_with_ocr
 
     @staticmethod
     def _run_ocr_with_trace_offset(

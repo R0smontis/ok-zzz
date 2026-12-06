@@ -115,7 +115,141 @@ def test_trusted_initial_ratio_lifts_warmup_cap_and_chunks_large_turn(
     finally:
         warm.stop()
 
+def test_turn_worker_waits_without_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    """暂停转向时不应以固定频率截图；收到目标后才恢复采样。"""
+    monkeypatch.setattr(input_worker, 'TURN_SAMPLE_INTERVAL', 0.002)
+    calls = 0
+    sent: list[float] = []
 
+    def sample() -> float:
+        nonlocal calls
+        calls += 1
+        return 0.0
+
+    worker = input_worker._TurnWorker(sent.append, sample)
+    try:
+        time.sleep(0.03)
+        assert calls == 0
+        worker.submit(20.0)
+        _wait(lambda: bool(sent))
+        assert calls >= input_worker.TURN_STABLE_FRAMES
+        assert sent == [pytest.approx(20.0)]
+    finally:
+        worker.stop()
+    assert not worker._thread.is_alive()
+
+
+@pytest.fixture
+def manual_turn_loop(monkeypatch):
+    """Drive the real loop at exact wakeups without sleeps or background sampling."""
+    loop = input_worker._TurnWorker._loop
+    monkeypatch.setattr(input_worker._TurnWorker, '_loop', lambda self: None)
+    now = [100.0]
+    monkeypatch.setattr(input_worker.time, 'monotonic', lambda: now[0])
+    sample = Mock(return_value=0.0)
+    sent = []
+    worker = input_worker._TurnWorker(sent.append, sample)
+
+    def run(*actions):
+        remaining = iter(actions)
+        worker._wake = Mock()
+        worker._wake.wait.side_effect = lambda timeout=None: next(remaining)(timeout)
+        loop(worker)
+
+    yield worker, now, sample, sent, run
+    worker.stop()
+
+
+def test_idle_history_is_discarded_before_the_first_submitted_turn(manual_turn_loop):
+    worker, _, sample, sent, run = manual_turn_loop
+    worker._history.extend([0.0] * input_worker.TURN_STABLE_FRAMES)
+    worker._still_since = 99.0
+
+    def idle(timeout):
+        assert timeout is None
+        sample.assert_not_called()
+        assert not worker._history and worker._still_since is None
+        worker.submit(20.0)
+
+    def collecting(timeout):
+        assert timeout == input_worker.TURN_SAMPLE_INTERVAL
+        assert not sent
+
+    def dispatched(timeout):
+        assert timeout == input_worker.TURN_SAMPLE_INTERVAL
+        assert sample.call_count == input_worker.TURN_STABLE_FRAMES
+        assert sent == [20.0]
+        worker.stop()
+
+    run(idle, collecting, collecting, dispatched)
+
+
+@pytest.mark.parametrize('pending,quiet', [
+    (3.0, input_worker.TURN_SMALL_POST_QUIET),
+    (12.0, input_worker.TURN_POST_TURN_QUIET),
+])
+def test_post_turn_quiet_skips_sampling_until_the_deadline(manual_turn_loop, pending, quiet):
+    worker, now, sample, sent, run = manual_turn_loop
+    worker._pending = pending
+    worker._anchor = 0.0
+    worker._pending_at = now[0]
+
+    def first_quiet(timeout):
+        assert timeout == input_worker.TURN_SAMPLE_INTERVAL
+        sample.assert_not_called()
+        now[0] += quiet / 2
+
+    def second_quiet(timeout):
+        assert timeout == input_worker.TURN_SAMPLE_INTERVAL
+        sample.assert_not_called()
+        now[0] = worker._pending_at + quiet + 1e-6
+
+    def sampled(timeout):
+        assert timeout == input_worker.TURN_SAMPLE_INTERVAL
+        sample.assert_called_once_with()
+        assert not sent
+        worker.stop()
+
+    run(first_quiet, second_quiet, sampled)
+
+
+def test_expired_target_becomes_idle_even_when_heading_is_unreadable(manual_turn_loop):
+    worker, now, sample, sent, run = manual_turn_loop
+    sample.return_value = None
+    worker.submit(20.0)
+
+    def expire(timeout):
+        assert timeout == input_worker.TURN_SAMPLE_INTERVAL
+        now[0] += input_worker.TURN_TARGET_FRESH_SECONDS + 1e-6
+
+    def idle(timeout):
+        assert timeout is None
+        sample.assert_called_once_with()
+        assert not sent and not worker._history
+        worker.stop()
+
+    run(expire, idle)
+
+
+def test_pausing_discards_history_before_a_new_target(manual_turn_loop):
+    worker, _, sample, sent, run = manual_turn_loop
+    worker._history.extend([0.0] * input_worker.TURN_STABLE_FRAMES)
+    worker._still_since = 99.0
+    worker.submit(None)
+    worker.submit(20.0)
+
+    def collecting(timeout):
+        assert timeout == input_worker.TURN_SAMPLE_INTERVAL
+        assert not sent and worker._still_since is None
+
+    def dispatched(timeout):
+        assert sample.call_count == input_worker.TURN_STABLE_FRAMES
+        assert sent == [20.0]
+        worker.stop()
+
+    run(collecting, collecting, dispatched)
+
+ 
 def test_chunked_sample_isolated_and_prior_plus_outlier_guard_protect_ratio(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

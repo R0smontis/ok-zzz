@@ -64,7 +64,7 @@ class CvService:
         self.template_loader = od_ctx.template_loader
         # Cache parsed data only; each load still owns its pipeline and steps.
         self._pipeline_data_cache = {}
-
+        self._template_contour_cache: dict[str, tuple[tuple[int, int], np.ndarray]] = {}
         # 可用的步骤类型
         self.available_steps: dict[str, type[CvStep]] = {
             '按区域裁剪': CvStepCropByArea,
@@ -305,29 +305,40 @@ class CvService:
         file_path = os.path.join(self.TEMPLATE_DIR, f"{template_name}.npy")
         try:
             np.save(file_path, contour)
+            self._template_contour_cache.pop(template_name, None)
             return True
         except Exception:
             return False
 
     def load_template_contour(self, template_name: str) -> np.ndarray:
         """
-        加载模板轮廓
+        加载模板轮廓（按文件 mtime_ns/size 缓存，避免高频流水线重复读盘）
         :param template_name: 模板名称
         :return:
         """
         file_path = os.path.join(self.TEMPLATE_DIR, f"{template_name}.npy")
-        if not os.path.exists(file_path):
-            return None
         try:
-            return np.load(file_path)
+            st = os.stat(file_path)
+        except OSError:
+            self._template_contour_cache.pop(template_name, None)
+            return None
+        signature = (st.st_mtime_ns, st.st_size)
+        cached = self._template_contour_cache.get(template_name)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        try:
+            contour = np.load(file_path)
         except Exception:
             return None
+        self._template_contour_cache[template_name] = (signature, contour)
+        return contour
 
     def delete_template_contour(self, template_name: str):
         """
         删除一个模板轮廓
         """
         file_path = os.path.join(self.TEMPLATE_DIR, f"{template_name}.npy")
+        self._template_contour_cache.pop(template_name, None)
         if os.path.exists(file_path):
             os.remove(file_path)
 
@@ -341,3 +352,5 @@ class CvService:
         new_file_path = os.path.join(self.TEMPLATE_DIR, f"{new_name}.npy")
         if os.path.exists(old_file_path) and not os.path.exists(new_file_path):
             os.rename(old_file_path, new_file_path)
+            self._template_contour_cache.pop(old_name, None)
+            self._template_contour_cache.pop(new_name, None)

@@ -23,7 +23,7 @@ from onedragon.base.matcher.match_result import MatchResult
 from onedragon.base.screen import screen_utils
 from onedragon.base.screen.screen_area import ScreenArea
 from onedragon.base.screen.screen_utils import FindAreaResultEnum
-from onedragon.utils import cal_utils, cv2_utils, gpu_executor, str_utils, thread_utils
+from onedragon.utils import cal_utils, cv2_utils, str_utils, thread_utils
 from onedragon.utils.log_utils import log
 from zzz_od.auto_battle.atomic_op.atomic_op_factory import AtomicOpFactory
 from zzz_od.auto_battle.auto_battle_agent_context import AutoBattleAgentContext
@@ -41,7 +41,7 @@ if TYPE_CHECKING:
     from zzz_od.context.zzz_context import ZContext
 
 
-_battle_state_check_executor = ThreadPoolExecutor(thread_name_prefix='od_battle_state_check', max_workers=16)
+_battle_state_check_executor = ThreadPoolExecutor(thread_name_prefix='od_battle_state_check', max_workers=8)
 
 
 def guarded_battle_action(method):
@@ -128,26 +128,42 @@ class AutoBattleContext:
             sub_dir: 子文件夹
             op_name: 模板名称
         """
-        # 先设置为空 防止中途错误又保留了旧的值
+        # 先在局部变量初始化，避免中途失败时把未就绪对象留在 self.auto_op 或漏掉旧操作器清理。
         previous = self.auto_op
         self.auto_op = None
 
         key = f'{sub_dir}-{op_name}'
         # 只有是从合并文件读取 才使用缓存
         read_from_merged = self.ctx.battle_assistant_config.use_merged_file
-        if read_from_merged and key in self._op_cache:
-            self.auto_op = self._op_cache[key]
-        else:
-            self.auto_op = AutoBattleOperator(
-                ctx=self,
-                sub_dir=sub_dir,
-                template_name=op_name,
-                read_from_merged=read_from_merged,
-            )
-            success, msg = self.auto_op.init_before_running()
-            if not success:
-                raise Exception(msg)
+        new_op: AutoBattleOperator | None = None
+        try:
+            if read_from_merged and key in self._op_cache:
+                new_op = self._op_cache[key]
+            else:
+                candidate = AutoBattleOperator(
+                    ctx=self,
+                    sub_dir=sub_dir,
+                    template_name=op_name,
+                    read_from_merged=read_from_merged,
+                )
+                try:
+                    success, msg = candidate.init_before_running()
+                except Exception:
+                    candidate.dispose()
+                    raise
+                if not success:
+                    candidate.dispose()
+                    raise Exception(msg)
+                new_op = candidate
+        except Exception:
+            if previous is not None:
+                if any(previous is cached for cached in self._op_cache.values()):
+                    previous.stop_running()
+                else:
+                    previous.dispose()
+            raise
 
+        self.auto_op = new_op
         if previous is not None and previous is not self.auto_op:
             # 换成别的操作器：先停掉旧的，未进入缓存的旧操作器还要销毁，
             # 否则它会留在状态记录服务里继续接收状态并抢占共享执行线程。
@@ -652,27 +668,23 @@ class AutoBattleContext:
         if in_battle:
             # 闪避相关
             audio_future = submit_check('audio', _battle_state_check_executor, self.dodge_context.check_dodge_audio, screenshot_time)
-            if self.ctx.model_config.flash_classifier_gpu:
-                submit_check('flash', gpu_executor, self.dodge_context.check_dodge_flash, screen, screenshot_time, audio_future)
-            else:
-                submit_check('flash', _battle_state_check_executor, self.dodge_context.check_dodge_flash, screen, screenshot_time, audio_future)
+            # Only ONNX session creation/run belongs on the GPU queue. Recognition
+            # may take OCR locks or await other checks; doing so there can deadlock.
+            submit_check('flash', _battle_state_check_executor, self.dodge_context.check_dodge_flash, screen, screenshot_time, audio_future)
 
-            # 角色状态
+            # 角色状态（闪避助手实时弹刀与自定义闪避模板需要角色与冷却/破防状态）
             submit_check('agent', _battle_state_check_executor, self.agent_context.check_agent_related, hud_screen, screenshot_time)
 
-            # 目标状态
-            submit_check('target', _battle_state_check_executor, self.target_context.run_all_checks, screen, screenshot_time)
+            if not passive:
+                # 目标状态
+                submit_check('target', _battle_state_check_executor, self.target_context.run_all_checks, screen, screenshot_time)
 
-            # 快速支援
-            submit_check('quick_assist', _battle_state_check_executor, self.check_quick_assist, hud_screen, screenshot_time)
-            submit_check('switch_backup', _battle_state_check_executor, self.check_switch_backup, hud_screen, screenshot_time)
-
+                # 快速支援
+                submit_check('quick_assist', _battle_state_check_executor, self.check_quick_assist, hud_screen, screenshot_time)
+                submit_check('switch_backup', _battle_state_check_executor, self.check_switch_backup, hud_screen, screenshot_time)
             # 距离
             if check_distance:
-                if self.ctx.model_config.ocr_use_gpu:
-                    submit_check('distance', gpu_executor, self._check_distance_with_lock, screen, screenshot_time)
-                else:
-                    submit_check('distance', _battle_state_check_executor, self._check_distance_with_lock, screen, screenshot_time)
+                submit_check('distance', _battle_state_check_executor, self._check_distance_with_lock, screen, screenshot_time)
         else:
             # 连携
             if chain_ui_visible is None:
@@ -684,11 +696,7 @@ class AutoBattleContext:
             # 战斗结束
             check_battle_end = check_battle_end_normal_result or check_battle_end_hollow_result or check_battle_end_defense_result
             if check_battle_end:
-                if self.ctx.model_config.ocr_use_gpu:
-                    executor = gpu_executor
-                else:
-                    executor = _battle_state_check_executor
-                submit_check('battle_end', executor,
+                submit_check('battle_end', _battle_state_check_executor,
                     self._check_battle_end,
                     screen, screenshot_time,
                     check_battle_end_normal_result, check_battle_end_hollow_result, check_battle_end_defense_result

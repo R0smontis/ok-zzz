@@ -60,7 +60,9 @@ def save_screenshot(ctx: ZContext, image: MatLike | None, prefix: str) -> Path |
     path = directory / f'{prefix}_{round(time.time() * 1000)}.png'
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        written = cv2.imwrite(str(path), cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
+        written, encoded = cv2.imencode('.png', cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
+        if written:
+            path.write_bytes(encoded.tobytes())
     except (OSError, cv2.error):
         log.warning('保存贝果现场截图失败', exc_info=True)
         return None

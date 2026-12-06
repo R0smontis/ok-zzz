@@ -670,6 +670,15 @@ msgstr "房卡房间"
 msgid "keycard_reserve"
 msgstr "房卡保留数"
 
+msgid "loadout_preset"
+msgstr "预设组合"
+
+msgid "record_keys_text"
+msgstr "录制按键绑定"
+
+msgid "record_overlay_show"
+msgstr "录制悬浮窗"
+
 msgid "auto_buy_keycard"
 msgstr "自动购买房卡"
 

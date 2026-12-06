@@ -105,9 +105,8 @@ class CommissionAssistantApp(ZApplication):
             self._story.reset()
             self._load_auto_op()
             return self.round_success('自动战斗模式')
-
-        self.screenshot()
-
+        if self.last_screenshot is None:
+            self.screenshot()
         # start = datetime.now()
 
         # 邀约同行移动时 下面的current_screen会识别不到
@@ -326,12 +325,7 @@ class CommissionAssistantApp(ZApplication):
         command_idx, _ = str_utils.find_most_similar(target_command_list, ocr_result_list)
 
         if command_idx != 4:  # 松开按键
-            if self.fishing_btn_pressed == 'd':
-                self.ctx.controller.move_d(release=True)
-            elif self.fishing_btn_pressed == 'a':
-                self.ctx.controller.move_a(release=True)
-            self.fishing_btn_pressed = None
-
+            self._release_fishing_btn()
         if command_idx is not None:
             self.fishing_done = False
 
@@ -368,13 +362,10 @@ class CommissionAssistantApp(ZApplication):
                     self.fishing_btn_pressed = 'a'
                     self.ctx.controller.move_a(press=True)
                     power = self.round_by_find_area(self.last_screenshot, '钓鱼', '按键-强力-左')
-
-                right = self.round_by_find_area(self.last_screenshot, '钓鱼', '按键-右')
-                if right.is_success:
+                elif (right := self.round_by_find_area(self.last_screenshot, '钓鱼', '按键-右')).is_success:
                     self.fishing_btn_pressed = 'd'
                     self.ctx.controller.move_d(press=True)
                     power = self.round_by_find_area(self.last_screenshot, '钓鱼', '按键-强力-右')
-
                 if power is not None and power.is_success:
                     time.sleep(0.05)  # 稍微等待前面长按 避免按键冲突
                     self.ctx.controller.keyboard_press('space', press_time=0.05)
@@ -393,18 +384,28 @@ class CommissionAssistantApp(ZApplication):
                     return self.round_wait(result.status, wait=0.1)
 
             if self.fishing_done:
+                self._release_fishing_btn()
                 return self.round_success('钓鱼结束')
 
             op = WaitNormalWorld(self.ctx, check_once=True)
             result = self.round_by_op_result(op.execute())
             if result.is_success:
+                self._release_fishing_btn()
                 return self.round_success('钓鱼结束')
 
         return self.round_retry('未识别到指令', wait=0.1)
 
+    def _release_fishing_btn(self) -> None:
+        if self.fishing_btn_pressed == 'd':
+            self.ctx.controller.move_d(release=True)
+        elif self.fishing_btn_pressed == 'a':
+            self.ctx.controller.move_a(release=True)
+        self.fishing_btn_pressed = None
+
     def handle_pause(self):
         ZApplication.handle_pause(self)
         self._story.reset()
+        self._release_fishing_btn()
         self._unlisten_btn()
         if self.run_mode != 0:
             self.ctx.auto_battle_context.stop_auto_battle()
@@ -417,8 +418,8 @@ class CommissionAssistantApp(ZApplication):
 
     def after_operation_done(self, result: OperationResult):
         ZApplication.after_operation_done(self, result)
+        self._release_fishing_btn()
         self._unlisten_btn()
-
 
 def __debug():
     ctx = ZContext()

@@ -507,7 +507,18 @@ def craft_step(op, screen):
         op._craft_results.append('制造收获')
         return op.round_wait('手柄一键收获制造台', wait=1.5)
     idle = [r for r in rows if _text(r.data) == '开工' and r.center.y > 900]
-    if not idle or getattr(op, '_craft_tried', 0) >= len(idle):
+    if not idle:
+        op._craft_done = True
+        return op.round_wait('制造台已处理', wait=.3)
+    prev_idle = getattr(op, '_craft_last_idle', None)
+    if prev_idle is not None and len(idle) < prev_idle:
+        # 上一台制造台成功开工后空闲台数减少，清零单台重试计数以继续开剩余空闲台。
+        op._craft_tried = 0
+        op._slot_moves = 0
+        op._craft_starts = 0
+        op._good_moves = 0
+    op._craft_last_idle = len(idle)
+    if getattr(op, '_craft_tried', 0) >= len(idle):
         op._craft_done = True
         return op.round_wait('制造台已处理', wait=.3)
     slot = idle[0]
