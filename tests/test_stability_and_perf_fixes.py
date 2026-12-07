@@ -534,3 +534,80 @@ def test_bagel_input_worker_shutdown_stops_backward(monkeypatch):
     assert events[-1] == 'up'
     assert not w._backward_thread.is_alive()
     assert not w._forward_thread.is_alive()
+
+
+def test_ocr_color_filter_rejects_inverted_bounds():
+    service = OcrService(Mock())
+    image = np.zeros((8, 8, 3), dtype=np.uint8)
+
+    with pytest.raises(ValueError, match='下界不能高于上界'):
+        service._apply_color_filter(image, [[2, 0, 0], [1, 255, 255]])
+
+
+def test_ocr_cache_snapshots_mutable_color_range():
+    matcher = Mock()
+    matcher.ocr.side_effect = lambda image, *_: ['visible'] if np.any(image) else []
+    service = OcrService(matcher)
+    image = np.full((8, 8, 3), 10, dtype=np.uint8)
+    color_range = [[0, 0, 0], [20, 20, 20]]
+
+    assert service.get_ocr_result_list(image, color_range=color_range) == ['visible']
+    color_range[1][0] = 5
+    assert service.get_ocr_result_list(image, color_range=color_range) == []
+    assert matcher.ocr.call_count == 2
+
+def test_template_loader_negative_cache_is_published_after_metadata(monkeypatch, tmp_path):
+    import onedragon.base.screen.template_loader as source
+
+    monkeypatch.setattr(source, 'get_template_dir_path', lambda *_: str(tmp_path / 'missing'))
+    monkeypatch.setattr(source, 'is_template_existed', lambda *_args, **_kwargs: False)
+    loader = TemplateLoader()
+    signature = loader._missing_directory_signature
+    signature_entered = threading.Event()
+    continue_first = threading.Event()
+
+    def delayed_signature(sub_dir, template_id):
+        result = signature(sub_dir, template_id)
+        if threading.current_thread().name == 'template-cache-first':
+            signature_entered.set()
+            assert continue_first.wait(2)
+        return result
+
+    loader._missing_directory_signature = delayed_signature
+    errors = []
+    results = []
+
+    def load():
+        try:
+            results.append(loader.get_template('category', 'missing'))
+        except Exception as exc:
+            errors.append(exc)
+
+    first = threading.Thread(target=load, name='template-cache-first')
+    first.start()
+    try:
+        assert signature_entered.wait(1)
+        second = threading.Thread(target=load, name='template-cache-second')
+        second.start()
+        second.join(timeout=1)
+        assert not second.is_alive()
+    finally:
+        continue_first.set()
+        first.join(timeout=1)
+
+    assert not first.is_alive()
+    assert not errors
+    assert results == [None, None]
+
+
+def test_binary_area_with_empty_crop_returns_false_without_ocr():
+    from onedragon.base.geometry.rectangle import Rect
+    from onedragon.base.screen.screen_area import ScreenArea
+    from onedragon.base.screen.screen_utils import FindAreaResultEnum, find_area_in_screen_binary
+
+    ocr_service = Mock()
+    ctx = SimpleNamespace(ocr_service=ocr_service)
+    area = ScreenArea(text='目标', pc_rect=Rect(200, 0, 300, 100))
+
+    assert find_area_in_screen_binary(ctx, np.zeros((100, 100, 3), dtype=np.uint8), area) == FindAreaResultEnum.FALSE
+    ocr_service.get_ocr_result_list.assert_not_called()

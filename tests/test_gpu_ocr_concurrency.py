@@ -123,3 +123,22 @@ def test_popup_and_battle_ocr_complete_with_queued_gpu_inference(monkeypatch, ki
         finally:
             release_popup.set()
             release_gpu.set()
+
+
+def test_ok_ocr_color_conversion_does_not_hold_the_ocr_lock(monkeypatch):
+    import cv2
+
+    matcher = OkOcrMatcher(lambda: SimpleNamespace(ocr=lambda _image: [[]]))
+    original = cv2.cvtColor
+    conversion_lock_free = []
+
+    def check_lock(image, code):
+        acquired = matcher._lock.acquire(blocking=False)
+        conversion_lock_free.append(acquired)
+        if acquired:
+            matcher._lock.release()
+        return original(image, code)
+
+    monkeypatch.setattr(cv2, 'cvtColor', check_lock)
+    assert matcher._raw_ocr(np.zeros((8, 8, 3), dtype=np.uint8)) == []
+    assert conversion_lock_free == [True]

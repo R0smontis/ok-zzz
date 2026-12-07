@@ -1,5 +1,6 @@
 """Mask owned RGB frames without mutating capture buffers or older screenshots."""
 import cv2
+from unittest.mock import Mock
 import numpy as np
 import pytest
 
@@ -67,3 +68,41 @@ def test_uid_mask_can_update_an_owned_frame_without_copying():
     expected = op.fill_uid_black(owned)
     assert op.fill_uid_black(owned, new_image=False) is owned
     np.testing.assert_array_equal(owned, expected)
+
+def test_frame_geometry_snapshot_is_reused_only_for_the_same_dimensions(monkeypatch):
+    from src.runtime.frame_geometry import FrameGeometry
+    from zzz_od.controller import zzz_controller
+
+    op = controller()
+    op.standard_width, op.standard_height = 16, 9
+    op.frame_geometry = None
+    op._frame_geometry_key = None
+    calls = []
+    original_snapshot = FrameGeometry.snapshot
+
+    def counted_snapshot(instance):
+        calls.append(instance)
+        return original_snapshot(instance)
+
+    monkeypatch.setattr(zzz_controller.FrameGeometry, 'snapshot', counted_snapshot)
+
+    first = np.zeros((18, 32, 3), dtype=np.uint8)
+    op.normalize_frame(first)
+    op.normalize_frame(first.copy())
+    assert len(calls) == 1
+
+    op.normalize_frame(np.zeros((18, 40, 3), dtype=np.uint8))
+    assert len(calls) == 2
+    assert op.normalize_frame(np.zeros((0, 40, 3), dtype=np.uint8)) is None
+    assert op.frame_geometry is None
+    op.normalize_frame(first)
+    assert len(calls) == 3
+
+
+def test_frame_geometry_cache_clears_after_invalid_frame(monkeypatch):
+    op = controller()
+    op.frame_geometry = {'source': [10, 10]}
+    op._frame_geometry_key = (10, 10, 1920, 1080)
+    assert op.normalize_frame(np.zeros((0, 10, 3), dtype=np.uint8)) is None
+    assert op.frame_geometry is None
+    assert op._frame_geometry_key is None

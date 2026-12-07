@@ -519,3 +519,43 @@ def test_point_selection_on_a_normal_map_keeps_the_verified_target(monkeypatch):
     assert navigation.choose_point(op, screen).is_success
     read.assert_called_once_with(op, screen)
     op.ctx.controller.btn_press.assert_not_called()
+
+
+def test_map_template_permission_error_is_a_missing_candidate(tmp_path, monkeypatch):
+    from pathlib import Path
+    import src.navigation.map as navigation
+
+    name = 'permission-denied-template'
+    directory = tmp_path / 'assets' / 'template' / 'map' / name
+    directory.mkdir(parents=True)
+    raw = cv2.imencode('.png', np.full((3, 3, 3), 127, np.uint8))[1]
+    (directory / 'raw.png').write_bytes(raw.tobytes())
+    monkeypatch.setattr(navigation.os_utils, 'get_work_dir', lambda: str(tmp_path))
+    original_exists = Path.exists
+
+    def denied_for_mask(path):
+        if path == directory / 'mask.png':
+            raise PermissionError('access denied')
+        return original_exists(path)
+
+    monkeypatch.setattr(Path, 'exists', denied_for_mask)
+    navigation._template.cache_clear()
+    try:
+        assert navigation._template(name) is None
+    finally:
+        navigation._template.cache_clear()
+
+def test_choose_point_does_not_read_quick_nav_twice_when_grid_is_absent(monkeypatch):
+    import src.navigation.map as navigation
+
+    op, screen = fixture('bakery-final-hover', '布亚斯特城区', '吼吼饼铺')
+    quick_read = Mock(return_value=None)
+    map_read = Mock(return_value={
+        'info': False, 'detail': True, 'title': '布亚斯特城区', 'point': '吼吼饼铺',
+        'can_go': False, 'selected': None, 'rows': [],
+    })
+    monkeypatch.setattr(navigation, '_get_quick_nav_state', quick_read)
+    monkeypatch.setattr(navigation, 'map_state', map_read)
+    assert navigation.choose_point(op, screen).is_success is False
+    quick_read.assert_called_once_with(op, screen)
+    map_read.assert_called_once_with(op, screen)

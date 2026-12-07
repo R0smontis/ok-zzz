@@ -107,12 +107,16 @@ def find_area_in_screen_binary(
         return FindAreaResultEnum.AREA_NO_CONFIG
     if not area.can_match:
         return FindAreaResultEnum.FALSE
+    if screen is None or screen.size == 0:
+        return FindAreaResultEnum.FALSE
 
     find: bool = False
     if area.is_text_area:
         if crop_first:
-            binary_screen = cv2_utils.to_binary(
-                cv2_utils.crop_image_only(screen, area.rect), threshold=binary_threshold)
+            cropped = cv2_utils.crop_image_only(screen, area.rect)
+            if cropped.size == 0:
+                return FindAreaResultEnum.FALSE
+            binary_screen = cv2_utils.to_binary(cropped, threshold=binary_threshold)
             ocr_result_list = ctx.ocr_service.get_ocr_result_list(
                 image=binary_screen,
                 color_range=area.color_range,

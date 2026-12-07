@@ -4,6 +4,7 @@
 # 路径: one_dragon/base/matcher/ocr/ocr_service.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 from collections import deque
+from copy import deepcopy
 import threading
 import time
 from dataclasses import dataclass
@@ -92,8 +93,14 @@ class OcrService:
         if color_range is None:
             return image
 
-        # 应用颜色范围过滤
-        mask = cv2.inRange(image, np.array(color_range[0]), np.array(color_range[1]))
+        lower_bound = np.asarray(color_range[0])
+        upper_bound = np.asarray(color_range[1])
+        if np.any(lower_bound.ravel() > upper_bound.ravel()):
+            raise ValueError(
+                f'颜色过滤配置的下界不能高于上界 下界 {color_range[0]} 上界 {color_range[1]} '
+                f'请检查画面配置里该区域的 color_range'
+            )
+        mask = cv2.inRange(image, lower_bound, upper_bound)
         return cv2.cvtColor(mask, cv2.COLOR_GRAY2RGB)
 
     def _get_ocr_result_list_from_cache(
@@ -169,6 +176,8 @@ class OcrService:
         if cache_entity is not None:
             ocr_result_list = cache_entity.ocr_result_list
         else:
+            # 缓存与过滤使用同一份范围快照，避免调用方原地修改已缓存的配置。
+            color_range = deepcopy(color_range)
             if crop_first and rect is not None:
                 # 先裁剪再过滤：颜色过滤是逐像素操作，与"整帧过滤后裁剪"逐像素等价，
                 # 但只处理目标区域（1920x1080 帧上实测约 40 倍差距）。

@@ -105,3 +105,39 @@ def test_negative_template_cache_recovers_when_a_file_appears_in_an_existing_dir
         assert not loader._missing and not loader._missing_signatures and not loader._missing_checked_at
     finally:
         template_info.clear_template_path_caches()
+
+
+def test_negative_template_cache_uses_pre_probe_directory_signature(tmp_path, monkeypatch):
+    from onedragon.base.screen import template_info, template_loader
+
+    directory = tmp_path / '分类' / '模板'
+    directory.parent.mkdir()
+    get_directory = lambda *_args, **_kwargs: str(directory)
+    monkeypatch.setattr(template_info, 'get_template_dir_path', get_directory)
+    monkeypatch.setattr(template_loader, 'get_template_dir_path', get_directory)
+    template_info.clear_template_path_caches()
+    now = [100.0]
+    monkeypatch.setattr(template_loader.time, 'monotonic', lambda: now[0])
+    original_exists = template_loader.is_template_existed
+    probes = 0
+
+    def create_during_probe(*args, **kwargs):
+        nonlocal probes
+        probes += 1
+        if probes == 1:
+            directory.mkdir()
+            raw = cv2.imencode('.png', np.full((2, 3), 127, np.uint8))[1]
+            (directory / 'raw.png').write_bytes(raw.tobytes())
+            return False
+        return original_exists(*args, **kwargs)
+
+    monkeypatch.setattr(template_loader, 'is_template_existed', create_during_probe)
+    loader = template_loader.TemplateLoader()
+    try:
+        assert loader.get_template('分类', '模板') is None
+        now[0] += template_loader._MISSING_RECHECK_SECONDS
+        loaded = loader.get_template('分类', '模板')
+        assert loaded is not None and loaded.raw is not None
+        assert probes == 2
+    finally:
+        template_info.clear_template_path_caches()

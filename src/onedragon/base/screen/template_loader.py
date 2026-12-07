@@ -76,16 +76,22 @@ class TemplateLoader:
         :return: 模板图片
         """
         key = '%s:%s' % (sub_dir, template_id)
+        missing_signature = None
         if _exists is None:
             missing, _exists = self._negative_cache_is_valid(sub_dir, template_id)
             if missing:
                 return None
             if _exists is None:
+                # Snapshot before probing: a file appearing between the probe and
+                # cache publication must change the signature on the next check.
+                missing_signature = self._missing_directory_signature(sub_dir, template_id)
                 _exists = is_template_existed(sub_dir, template_id, need_raw=False)
         if not _exists:
-            self._missing.add(key)
-            self._missing_signatures[key] = self._missing_directory_signature(sub_dir, template_id)
+            if missing_signature is None:
+                missing_signature = self._missing_directory_signature(sub_dir, template_id)
+            self._missing_signatures[key] = missing_signature
             self._missing_checked_at[key] = time.monotonic()
+            self._missing.add(key)
             return None
         template: TemplateInfo = TemplateInfo(sub_dir, template_id)
         self._missing.discard(key)

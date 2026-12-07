@@ -167,19 +167,22 @@ def _read_color_template(path: Path):
 @lru_cache(maxsize=12)
 def _template(name):
     base = Path(os_utils.get_work_dir()) / 'assets/template/map' / name
-    if not (base/'raw.png').exists():
+    try:
+        raw_exists = (base / 'raw.png').exists()
+    except OSError:
+        raw_exists = False
+    if not raw_exists:
         base = Path(__file__).resolve().parents[2] / 'assets/template/map' / name
     raw_path = base / 'raw.png'
     mask_path = base / 'mask.png'
     raw = _read_color_template(raw_path)
     mask = None
-    if mask_path.exists():
-        try:
-            data = np.fromfile(str(mask_path), dtype=np.uint8)
-            if data.size > 0:
-                mask = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
-        except (OSError, ValueError, cv2.error):
-            return None
+    try:
+        data = np.fromfile(str(mask_path), dtype=np.uint8)
+        if data.size > 0:
+            mask = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
+    except (OSError, ValueError, cv2.error):
+        return None
     if raw is None or mask is None:
         return None
     return raw, mask
@@ -306,7 +309,18 @@ def choose_point(op, screen):
         if result.is_success:
             op._background_go_requests = 1
         return result
-    state = map_state(op, screen) if grid is None else map_state(op, screen, grid=grid)
+    previous_prefetch = getattr(op, '_prefetched_quick_nav', _UNSET)
+    op._prefetched_quick_nav = (screen, grid)
+    try:
+        state = map_state(op, screen)
+    finally:
+        if previous_prefetch is _UNSET:
+            try:
+                del op._prefetched_quick_nav
+            except AttributeError:
+                pass
+        else:
+            op._prefetched_quick_nav = previous_prefetch
     if state is None:
         return op.round_retry('未核验地图，暂停传送点搜索', wait=.5)
     if not _area_match(state, op.area_name):
