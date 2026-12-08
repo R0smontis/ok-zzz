@@ -19,18 +19,20 @@ def test_queue_reports_account_app_and_each_result(daily_context):
     ctx.run_context.progress_listener = shown.__setitem__
     group = ctx.run_context.get_group_config(1)
     group.set_app_enable('email', True); group.set_app_enable('coffee', True)
-    factories['email'].get_run_record.return_value = SimpleNamespace(check_and_update_status=Mock(), is_done=True)
+    factories['coffee'].get_run_record.return_value = SimpleNamespace(check_and_update_status=Mock(), is_done=True)
+    email = factories['email'].create_application.return_value
     coffee = factories['coffee'].create_application.return_value
     seen = []
-    coffee.execute.side_effect = lambda: seen.append(dict(shown)) or OperationResult(False, '未找到咖啡店')
+    email.execute.side_effect = lambda: seen.append(dict(shown)) or OperationResult(False, '未找到邮件')
     app = queue(ctx)
     app.switch_instance()
     drain_account(app)
-    # While 咖啡店 ran, its position among the account's enabled apps was visible.
+    # Reward apps still run; completed one-time daily apps report an explicit skip.
     assert seen[0]['当前账号'] == '01（第 1/2 个）'
-    assert seen[0]['当前应用'] == '咖啡店（第 2/2 项）'
-    assert shown['账号 01 邮件'] == '今日已完成，跳过'
-    assert shown['账号 01 咖啡店'].startswith('失败：未找到咖啡店（')
+    assert seen[0]['当前应用'] == '邮件（第 1/2 项）'
+    assert shown['账号 01 邮件'].startswith('失败：未找到邮件（')
+    assert shown['账号 01 咖啡店'] == '今日已完成，跳过'
+    coffee.execute.assert_not_called()
     assert shown['进度'] == '执行 1，成功 0，跳过 1，失败 1'
 
 

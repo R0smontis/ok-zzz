@@ -89,7 +89,13 @@ class LiveDebugPanel(QWidget):
             og.my_app.live_debug = self.service
             og.executor._live_debug = self.service
         except Exception as error:
+            self.service = None
+            self.start_button.setEnabled(True)
+            self.stop_button.setEnabled(False)
+            self.acquire_button.setEnabled(False)
+            self.release_button.setEnabled(False)
             self.status_label.setText(f'实时监控启动失败：{error}')
+            return
         self.refresh()
 
     def stop(self):

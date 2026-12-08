@@ -2,8 +2,8 @@
 """一条龙日常任务（ok-ww DailyTask 式组织）。
 
 单任务承载全部日常：从 UI 勾选要跑的应用（按一条龙默认优先级顺序
-执行），写回应用组配置后交给一条龙队列执行——当日已完成的应用自动
-跳过，支持多账号实例循环（instance_run 配置）。
+执行），写回应用组配置后交给一条龙队列执行。已完成的一次性日常跳过，
+邮件、活跃度、城募和周纪每次复查新奖励，支持多账号实例循环（instance_run 配置）。
 
 与原版差异：应用启用状态从"组配置文件编辑"变为任务下拉多选，
 底层仍是同一份 config/{实例}/one_dragon/_group.yml，互通。
@@ -24,7 +24,7 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
         self.group_name = '一条龙日常'
         self.group_icon = FluentIcon.CALENDAR
         self.default_expanded = True
-        self.description = '按下方编排顺序执行已勾选应用；可编辑各应用设置，当日已完成的应用自动跳过'
+        self.description = '按下方编排顺序执行已勾选应用；可编辑各应用设置，已完成日常自动跳过，领奖项目每次检查'
         self.default_config = {
             '启用应用': ['兑换码', '邮件', '每日签到', '录像店营业', '咖啡店',
                        '体力刷本', '活跃度奖励', '丽都城募', '丽都周纪 (领奖励)'],

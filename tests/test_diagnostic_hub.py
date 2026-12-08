@@ -214,12 +214,35 @@ def test_auto_zip_has_private_300_second_evidence_and_shares_manual_report(colle
         assert 'Thread ' in stacks and any(name.endswith('/performance.jsonl') for name in names)
         assert image[476:480, 830:854].max() < 20
         assert all(value not in text for value in ('123456789', 'SESSIONTOKEN12345', 'PRIVATE_TYPED_TEXT'))
-        assert error_report.build_report(failure, tmp_path) == failure.archive
-        stage_duplicate = error_report.Failure(time=failure.time + 1, task_name='副本', message='阶段超时')
-        assert error_report.build_report(stage_duplicate, tmp_path) == failure.archive
-        assert list((tmp_path / 'debug/reports').glob('*.zip')) == [failure.archive]
+        distinct_failure = error_report.Failure(
+            time=failure.time + 1, task_name='副本', message='阶段超时')
+        distinct_archive = error_report.build_report(distinct_failure, tmp_path)
+        assert distinct_archive != failure.archive
+        with zipfile.ZipFile(distinct_archive) as distinct_zip:
+            top = distinct_zip.namelist()[0].split('/')[0]
+            report = json.loads(distinct_zip.read(f'{top}/report.json'))
+        assert report['error'] == '阶段超时'
+        assert len(list((tmp_path / 'debug/reports').glob('*.zip'))) == 2
     finally:
         registry.close()
+
+
+def test_separate_reports_same_second_get_unique_archives(tmp_path):
+    """同秒同任务的独立故障不能互相覆盖报告目录。"""
+    first = error_report.Failure(time=1_790_000_000, task_name='副本', message='错误一')
+    second = error_report.Failure(time=1_790_000_000, task_name='副本', message='错误二')
+
+    first_archive = error_report.build_report(first, tmp_path)
+    second_archive = error_report.build_report(second, tmp_path)
+
+    assert first_archive != second_archive
+    with zipfile.ZipFile(first_archive) as first_zip, zipfile.ZipFile(second_archive) as second_zip:
+        first_top = first_zip.namelist()[0].split('/')[0]
+        second_top = second_zip.namelist()[0].split('/')[0]
+        first_report = json.loads(first_zip.read(f'{first_top}/report.json'))
+        second_report = json.loads(second_zip.read(f'{second_top}/report.json'))
+    assert first_report['error'] == '错误一'
+    assert second_report['error'] == '错误二'
 
 
 def test_disabled_auto_packaging_keeps_local_collection(collectors, monkeypatch, tmp_path):
@@ -311,13 +334,29 @@ def test_start_card_hook_is_idempotent_and_never_touches_widgets_on_worker(monke
     timer = Mock(return_value=object())
     monkeypatch.setattr(statuses, '_start_timer', timer)
 
+    class TitleLabel:
+        def __init__(self):
+            self._text = ''
+
+        def text(self):
+            return self._text
+
+        def setText(self, text):
+            assert threading.get_ident() == main_thread
+            self._text = text
+
     class Bar:
         def __init__(self):
-            self.title, self.hidden, self.done = '', False, False
+            self.titleLabel = TitleLabel()
+            self.title = ''
+            self.resize_calls = 0
+            self.hidden, self.done = False, False
 
         def setTitle(self, title):
             assert threading.get_ident() == main_thread
             self.title = title
+            self.titleLabel.setText(title)
+            self.resize_calls += 1
 
     class Card:
         def __init__(self):
@@ -328,7 +367,8 @@ def test_start_card_hook_is_idempotent_and_never_touches_widgets_on_worker(monke
             calls.append('original')
             self.status_bar.hidden = executor.paused
             self.status_bar.done = not executor.connected
-            self.status_bar.setTitle('Running: Trigger Tasks' if executor.connected else 'Game Window Disconnected')
+            self.status_bar.setTitle(
+                'Running: Trigger Tasks' if executor.connected else 'Game Window Disconnected')
             return 'original-result'
 
     statuses._augment_start_card(Card)
@@ -336,10 +376,13 @@ def test_start_card_hook_is_idempotent_and_never_touches_widgets_on_worker(monke
     card = Card()
     assert card.update_status() == 'original-result'
     assert card.status_bar.title == 'Running: Trigger Tasks'
+    assert card.status_bar.resize_calls == 1
     hub.publish('task', '副本 · 等待')
     card.update_status()
     card.update_status()
+    assert card.status_bar.titleLabel.text() == 'Running: Trigger Tasks · 副本 · 等待'
     assert card.status_bar.title == 'Running: Trigger Tasks · 副本 · 等待'
+    assert card.status_bar.resize_calls == 6
     assert timer.call_count == 1
     before = len(calls)
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -348,13 +391,16 @@ def test_start_card_hook_is_idempotent_and_never_touches_widgets_on_worker(monke
     queued.pop()()
     executor.paused = True
     card.update_status()
-    assert card.status_bar.hidden and card.status_bar.title == 'Running: Trigger Tasks'
+    assert card.status_bar.hidden and card.status_bar.titleLabel.text() == 'Running: Trigger Tasks'
     executor.paused, executor.connected = False, False
     card.update_status()
-    assert card.status_bar.done and card.status_bar.title.startswith('Game Window Disconnected · ')
+    assert card.status_bar.done and card.status_bar.titleLabel.text().startswith('Game Window Disconnected · ')
+    assert card.status_bar.resize_calls == 13
     hub.clear()
     card.update_status()
+    assert card.status_bar.titleLabel.text() == 'Game Window Disconnected'
     assert card.status_bar.title == 'Game Window Disconnected'
+    assert card.status_bar.resize_calls == 15
 
 
 def test_system_sampling_uses_nonblocking_process_counters_and_cached_gpu(monkeypatch):

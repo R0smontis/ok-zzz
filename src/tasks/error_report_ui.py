@@ -81,7 +81,8 @@ def record_notification(message, title=None, images=None):
 def open_report_dialog(parent, failure):
     """Build the report, explain it, and on confirmation open the issue form and the folder."""
     try:
-        archive = build_report(failure, _work_dir(), version=_version())
+        root = _work_dir()
+        archive = build_report(failure, root, version=_version())
     except Exception as error:
         InfoBar.error(title='错误报告生成失败', content=str(error), orient=Qt.Horizontal,
                       isClosable=True, position=InfoBarPosition.TOP, duration=8000, parent=parent)
@@ -95,7 +96,7 @@ def open_report_dialog(parent, failure):
     box.yesButton.setText('前往提交')
     box.cancelButton.setText('取消')
     if box.exec():
-        QDesktopServices.openUrl(QUrl(issue_url(failure, _repository(), archive, _version())))
+        QDesktopServices.openUrl(QUrl(issue_url(failure, _repository(), archive, _version(), root=root)))
         reveal(archive)
     return archive
 

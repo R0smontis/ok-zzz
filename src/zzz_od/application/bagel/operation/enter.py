@@ -147,6 +147,9 @@ class BagelEnter(BagelOperation):
         self._resume_check = False
         self.card_picked = False
         self._bagel_hub_go = 0
+        self._bagel_guide_started = False
+        self._bagel_intro_presses = 0
+        self._bagel_intro_pressed_at = -100
         self._bagel_map_steps = 0
         self._bagel_difficulty_steps = 0
         self._bagel_prepare_steps = 0
@@ -280,7 +283,10 @@ class BagelEnter(BagelOperation):
     def open_hub(self) -> OperationRoundResult:
         """首次重建快捷手册入口；后续各局复用已打开的贝果页面。"""
         if pad_driven(self.ctx):
-            from src.navigation.bagel import map_selection, prepare_visible, warehouse_visible
+            from src.navigation.bagel import handle_entry_overlay, map_selection, prepare_visible, warehouse_visible
+            overlay = handle_entry_overlay(self, self.last_screenshot)
+            if overlay is not None:
+                return overlay
             at_prepare = prepare_visible(self, self.last_screenshot)
             at_map = map_selection(self, self.last_screenshot) is not None
             at_warehouse = warehouse_visible(self, self.last_screenshot)
@@ -349,7 +355,7 @@ class BagelEnter(BagelOperation):
     def enter_by_compendium(self) -> OperationRoundResult:
         """传送成功后才打开快捷手册，完整识别主页面后继续。"""
         operation = BagelOpenCompendium(self.ctx)
-        operation.timeout_seconds = min(90, max(0, self.timeout_seconds - self.operation_usage_time))
+        operation.timeout_seconds = min(150, max(0, self.timeout_seconds - self.operation_usage_time))
         return self.round_by_op_result(operation.execute())
 
     @node_from(from_name='从快捷手册进入贝果')

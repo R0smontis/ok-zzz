@@ -260,3 +260,31 @@ def test_paste_code_only_borrows_the_clipboard_for_the_paste(monkeypatch):
     redemption.paste_code(SimpleNamespace(), 'ZZZ888')
     assert pressed == ['y']
     assert seen.formats == {13: '原本的剪贴板文本', 8: b'DIB bytes'}
+
+
+def test_new_redemption_run_resets_exhausted_attempts_and_stale_phase(pasted):
+    op, _ = frame('redeem-code-panel')
+    op.code_idx = 4
+    op._redeem_pastes = 3
+    op._redeem_phase = 'result'
+    op._redeem_world_ready = True
+    op.handle_init()
+    result = redeem_round(op, op.last_screenshot, ['ZZZ888'], Mock())
+    assert result.result == R.WAIT and pasted == ['ZZZ888']
+    assert op.code_idx == 0 and not getattr(op, '_redeem_world_ready', False)
+
+
+def test_redemption_start_recovers_unknown_menu_then_uses_new_frame(monkeypatch):
+    import zzz_od.application.redemption_code.redemption_code_app as module
+    op, _ = frame('redeem-code-panel')
+    op.handle_init()
+    events = []
+    world = Mock()
+    world.execute.side_effect = lambda: (events.append('world'), SimpleNamespace(success=True))[1]
+    monkeypatch.setattr(module, 'BackToNormalWorld', lambda ctx: world)
+    op.screenshot = lambda: events.append('new-frame')
+    op.round_by_goto_screen = lambda **kwargs: events.append('menu') or op.round_success()
+    assert op.open_menu().is_success
+    assert events == ['world', 'new-frame', 'menu']
+    op.open_menu()
+    assert events[-1] == 'menu' and events.count('world') == 1

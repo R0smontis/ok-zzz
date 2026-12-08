@@ -13,6 +13,9 @@ def normalize_game_path(value):
     if not isinstance(value, str) or not value.strip():
         return ''
     path = os.path.normpath(os.path.expandvars(value.strip().strip('"')))
+    drive, _ = os.path.splitdrive(path)
+    if not drive or not os.path.isabs(path):
+        return ''
     if os.path.isdir(path):
         path = os.path.join(path, GAME_EXE)
     if os.path.basename(path).casefold() != GAME_EXE.casefold():
@@ -106,7 +109,11 @@ def _set_manager_path(manager, path):
 def configure_game_path(manager, account=None, selected_path='', discovered_paths=None):
     """Adopt only an unset path. Explicit UI edits use apply_selected_game_path."""
     if account is not None and account.game_path:
-        return account.game_path
+        account_path = normalize_game_path(account.game_path)
+        if account_path and manager is not None and not normalize_game_path(
+                manager.config.get('pc_full_path', '')):
+            _set_manager_path(manager, account_path)
+        return account_path or account.game_path
     path = normalize_game_path(selected_path)
     configured = manager.config.get('pc_full_path', '') if manager is not None else ''
     if not path and configured:

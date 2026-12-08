@@ -203,6 +203,49 @@ def test_region_outside_the_visible_columns_is_scrolled_into_view():
 
 def test_known_region_gives_up_after_a_full_scroll():
     op, screen = fixture('map-quick-nav', '斯科特哨站', '某点')  # A frame where it never appears.
-    for _ in range(8):
+    results = []
+    for _ in range(25):
+        result = quick_nav(op, screen)
+        results.append(result)
+        if result.is_fail:
+            break
+    assert results[-1].is_fail
+    assert all(result.result == R.WAIT for result in results[:-1])
+    assert set(pressed(op)) == {'xbox_dpad_right', 'xbox_dpad_left'}
+
+
+def test_tracked_region_artwork_does_not_create_a_second_focused_tile():
+    op, screen = fixture('qn-tracked-hand', '布亚斯特城区', '吼吼饼铺')
+    state = quick_nav_state(op, screen)
+    assert len(state['tiles']) == 9
+    assert [name for name, _, lit in state['tiles'] if lit] == ['HAND总部']
+    assert quick_nav(op, screen).result == R.WAIT
+    assert pressed(op) == ['xbox_dpad_right']
+
+
+def test_region_search_reverses_at_the_right_edge_and_reaches_left_target():
+    op, screen = fixture('qn-tracked-hand', '布亚斯特城区', '吼吼饼铺')
+    for _ in range(4):
         assert quick_nav(op, screen).result == R.WAIT
-    assert quick_nav(op, screen).is_fail
+    assert 'xbox_dpad_left' in pressed(op)
+    op.ctx.controller.btn_press.reset_mock()
+    _, destination = fixture('qn-open', '布亚斯特城区', '吼吼饼铺')
+    target_op, _ = fixture('qn-open', '布亚斯特城区', '吼吼饼铺')
+    grid = quick_nav_state(target_op, destination)
+    assert quick_nav(op, destination, grid=grid).result == R.WAIT
+    assert pressed(op) == ['xbox_a']
+    assert op._quick_nav_pending_area == '布亚斯特城区'
+
+
+def test_offscreen_region_returns_from_points_before_searching():
+    op, screen = fixture('map-quick-nav-region', '斯科特哨站', '某点')
+    assert quick_nav(op, screen).result == R.WAIT
+    assert pressed(op) == ['xbox_b']
+
+
+def test_ambiguous_focus_waits_without_premature_missing_region_failure():
+    op, screen = fixture('qn-tracked-hand', '布亚斯特城区', '吼吼饼铺')
+    grid = quick_nav_state(op, screen)
+    grid['tiles'] = [(name, center, False) for name, center, _ in grid['tiles']]
+    assert quick_nav(op, screen, grid=grid).result == R.WAIT
+    op.ctx.controller.btn_press.assert_not_called()

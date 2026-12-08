@@ -44,6 +44,8 @@ python tools/live_debug.py --root D:\ok-zzz\data\apps\ok-zzz\working events
 python tools/live_debug.py --root D:\ok-zzz\data\apps\ok-zzz\working bundle D:\Temp\live-bundle
 ```
 
+`frame` 和 `bundle` 的截图与同名 JSON 使用同一个帧 ID。若画面已被淘汰或截取时窗口已改变，命令会报错，不会改存更新的画面。
+
 向 `command` 子命令传 JSON 时，建议写入文件后用 `@文件路径` 传入，避免 PowerShell 引号转义问题：
 
 ```json

@@ -8,7 +8,7 @@ preselected scheme (「确认方案」, X on controller prompts, 2026-10-21).
 """
 from onedragon.base.geometry.rectangle import Rect
 from src.navigation.common import bump, norm_text, ocr_rows
-from src.navigation.menus import pad_press, press_labelled
+from src.navigation.menus import pad_press, press_labelled, selected_tab
 
 INTRO_BUTTON = '开启丽都城募'
 INTRO_RECT = Rect(1500, 980, 1920, 1065)
@@ -18,6 +18,26 @@ PICKER_CONFIRM = '确认方案'
 PICKER_BUTTON_RECT = Rect(560, 730, 1400, 830)
 REVEAL_PRESSES = 2
 CONFIRM_PRESSES = 3
+
+
+_FUND_TABS = ('等级回馈', '成长任务', '城募赠礼')
+
+
+def selected_fund_tab(op):
+    """Confirm the current tab on this frame, retrying a wider crop if needed.
+
+    The tight header crop intermittently lost 成长任务 on the 2026-12-08
+    client. The fallback requires all three header labels and the same unique
+    yellow highlight; it never reuses a prior frame's selected tab.
+    """
+    current = selected_tab(op, Rect(1100, 15, 1850, 90), _FUND_TABS)
+    if current is not None:
+        return current
+    rect = Rect(1080, 0, 1910, 110)
+    words = {norm_text(row.data) for row in ocr_rows(op, op.last_screenshot, rect)}
+    if set(_FUND_TABS).issubset(words):
+        return selected_tab(op, rect, _FUND_TABS)
+    return None
 
 
 def is_season_screen(op, screen):
@@ -62,3 +82,14 @@ def _click(op, screen, label, rect, action):
         return op.round_fail(f'{action}后画面未变化')
     op.ctx.controller.click(target.center)
     return op.round_wait(action, wait=1.5)
+
+
+def claim_all_visible(op, rect):
+    words = {norm_text(row.data) for row in ocr_rows(op, op.last_screenshot, rect)}
+    if '全部领取' in words:
+        return True
+    # Observed 1080p yellow font: 取 is read as 严/和 in the cropped footer.
+    # Require the explicit X hint too; never accept a generic 领取 or another action.
+    words = {norm_text(row.data) for row in ocr_rows(
+        op, op.last_screenshot, Rect(1600, 990, 1890, 1065))}
+    return 'X' in words and bool(words & {'全部领严', '全部领和'})

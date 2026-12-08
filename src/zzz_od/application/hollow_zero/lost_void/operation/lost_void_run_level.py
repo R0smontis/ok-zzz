@@ -1478,6 +1478,18 @@ class LostVoidRunLevel(ZOperation):
             log.info('入口层超时且完成过武备选择 本层放弃感叹号 直接前往下层入口')
             return self.round_success(status='准备重试')
 
+        if (self.region_type == LostVoidRegionType.FRIENDLY_TALK
+                and getattr(self.interact_target, 'is_exclamation', False)
+                and interact_class_name not in self.had_been_list):
+            # 挚交会谈的桌台可能挡住通往NPC的直线路径。若感叹号寻路超时，
+            # 放弃本层交互标记并重新扫描距离点/出口，避免在非战斗区域误走战斗重开。
+            self.had_been_list.append(interact_class_name)
+            self.attempt_start_time = time.time()
+            self.nothing_times = 0
+            self.stuck_state = LostVoidStuckState()
+            log.info('挚交会谈感叹号寻路超时，忽略交互标记并重新寻找出口')
+            return self.round_success(status='准备重试')
+
         if self.restart_count < 3:
             self.restart_count += 1
             log.info(f'寻路失败或阵亡，开始第 {self.restart_count} 次重试')

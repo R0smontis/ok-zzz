@@ -1,0 +1,52 @@
+[
+  {
+    "image": "bagel-clean-hub",
+    "hub_visible": false,
+    "title_words": [
+      "新人指南",
+      "LB"
+    ],
+    "go_words": [
+      "赛季时间35天",
+      "SOUNOSCAPE",
+      "前往空洞",
+      "EASD"
+    ],
+    "map_selection": null
+  },
+  {
+    "image": "bagel-run2-stopped",
+    "hub_visible": false,
+    "title_words": [
+      "新人指南",
+      "LB"
+    ],
+    "go_words": [
+      "赛季时间35天",
+      "SOUNOSCAPE",
+      "前往空洞",
+      "EASD"
+    ],
+    "map_selection": null
+  },
+  {
+    "image": "bagel-map-manual",
+    "hub_visible": false,
+    "title_words": [
+      "日",
+      "新人指南",
+      "LB"
+    ],
+    "go_words": [
+      "EMPTY",
+      "EMPTY",
+      "装备价值：",
+      "12000",
+      "前往备战"
+    ],
+    "map_selection": [
+      "雅努斯幻境",
+      "常规"
+    ]
+  }
+]

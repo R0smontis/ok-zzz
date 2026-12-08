@@ -28,6 +28,55 @@ def test_wgc_does_not_require_optional_border_suppression(monkeypatch, build, ex
     assert factory.call_count == (1 if 19041 <= build < 20348 else 0)
 
 
+
+
+def test_wgc_selection_skips_missing_window_before_construction(monkeypatch):
+    from ok.device.capture_methods import update
+    from src.controls.capture_compat import install_wgc_no_window_guard
+
+    original = update.get_win_graphics_capture
+    constructor = Mock()
+    monkeypatch.setattr(update, 'get_win_graphics_capture', constructor)
+    install_wgc_no_window_guard()
+    guarded = update.get_win_graphics_capture
+    assert guarded is not constructor
+    assert guarded(None, SimpleNamespace(exists=False, hwnd=0), None) is None
+    constructor.assert_not_called()
+
+
+def test_wgc_selection_keeps_valid_window_path(monkeypatch):
+    from ok.device.capture_methods import update
+    from src.controls.capture_compat import install_wgc_no_window_guard
+
+    expected = object()
+    monkeypatch.setattr(update, 'get_win_graphics_capture', Mock(return_value=expected))
+    install_wgc_no_window_guard()
+    window = SimpleNamespace(exists=True, hwnd=7)
+    assert update.get_win_graphics_capture(None, window, None) is expected
+
+
+def test_device_path_guard_preserves_valid_configured_executable(monkeypatch, tmp_path):
+    from ok.device.DeviceManager import DeviceManager
+    from src.controls.capture_compat import install_device_path_compat
+
+    exe = tmp_path / 'ZenlessZoneZero.exe'
+    exe.write_bytes(b'game')
+    malformed = r'\miHoYo Launcher\games\ZenlessZoneZero Game\ZenlessZoneZero.exe'
+    original = Mock(side_effect=lambda manager: manager.config.__setitem__('pc_full_path', malformed))
+    monkeypatch.setattr(DeviceManager, 'update_pc_device', original)
+    install_device_path_compat()
+    window = SimpleNamespace(exe_full_path=malformed)
+    manager = SimpleNamespace(
+        config={'pc_full_path': str(exe)},
+        device_dict={'pc': {'device': 'windows', 'full_path': malformed}},
+        hwnd_window=window,
+    )
+
+    DeviceManager.update_pc_device(manager)
+
+    assert manager.config['pc_full_path'] == str(exe)
+    assert manager.device_dict['pc']['full_path'] == str(exe)
+    assert window.exe_full_path == str(exe)
 @pytest.fixture
 def capture(monkeypatch):
     import ctypes

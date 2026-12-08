@@ -97,6 +97,9 @@ class LiveDebugService:
     def start(self):
         if self.started:
             return
+        self.threads = [thread for thread in self.threads if thread.is_alive()]
+        if self.threads:
+            raise LiveError('上一轮监控线程仍在退出，请稍后重试')
         self.folder.mkdir(parents=True, exist_ok=True)
         self.stop_event.clear()
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), self._handler())
@@ -105,35 +108,59 @@ class LiveDebugService:
         discovery = {'protocol': 1, 'url': self.url, 'token': self.token, 'pid': os.getpid(),
                      'session_id': self.session_id, 'started_at': time.time()}
         temporary = self.folder / 'session.json.tmp'
-        temporary.write_text(json.dumps(discovery), encoding='utf-8')
-        temporary.replace(self.folder / 'session.json')
+        try:
+            temporary.write_text(json.dumps(discovery), encoding='utf-8')
+            temporary.replace(self.folder / 'session.json')
+        except Exception:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.server.server_close()
+            self.server = None
+            raise
         logging.getLogger('ok').addHandler(self.log_handler)
         self.started = True
         start_observing = getattr(self.adapter, 'start_observing', None)
-        if callable(start_observing):
-            start_observing()
-        for name, target in (('LiveHTTP', self.server.serve_forever),
-                             ('LiveMonitor', self._monitor), ('LiveCommands', self._worker)):
-            thread = threading.Thread(target=target, name=name, daemon=True)
-            self.threads.append(thread)
-            thread.start()
+        try:
+            for name, target in (('LiveHTTP', self.server.serve_forever),
+                                 ('LiveMonitor', self._monitor), ('LiveCommands', self._worker)):
+                thread = threading.Thread(target=target, name=name, daemon=True)
+                self.threads.append(thread)
+                thread.start()
+            if callable(start_observing):
+                start_observing()
+        except Exception:
+            self.stop()
+            raise
         self.event('service_started', address=self.url)
         logging.getLogger('ok').info('实时调试已启动：%s（仅本机）', self.url)
 
     def stop(self):
         if not self.started:
             return
-        self.stop_event.set()
+        with self.lock:
+            self.stop_event.set()
         self.release('停止监控')
         stop_observing = getattr(self.adapter, 'stop_observing', None)
         if callable(stop_observing):
-            stop_observing()
-        self.server.shutdown()
-        self.server.server_close()
+            try:
+                stop_observing()
+            except Exception as error:
+                self.event('observer_stop_error', error=str(error))
+                logging.getLogger('ok').error('实时调试停止输入监听失败：%s', error)
+        http_thread = next((thread for thread in self.threads if thread.name == 'LiveHTTP'), None)
+        if self.server is not None:
+            if http_thread is not None and http_thread.is_alive():
+                self.server.shutdown()
+            self.server.server_close()
         for thread in self.threads:
-            if thread is not threading.current_thread():
+            if thread is not threading.current_thread() and thread.ident is not None:
                 thread.join(timeout=1)
-        self.threads.clear()
+        self.threads = [thread for thread in self.threads if thread.is_alive()]
+        with self.lock:
+            self.frames.clear()
+            self.encoded_frames.clear()
         logging.getLogger('ok').removeHandler(self.log_handler)
         path = self.folder / 'session.json'
         try:
@@ -141,7 +168,11 @@ class LiveDebugService:
                 path.unlink()
         except (OSError, ValueError):
             pass
-        self.started = False
+        with self.lock:
+            self.started = False
+            self.server = None
+            self.capture_error = ''
+            self.runtime = {}
 
     def event(self, kind, **details):
         if not sensitive_capture.allows() and kind in (
@@ -159,6 +190,8 @@ class LiveDebugService:
                     'latest_seq': self.sequence, 'oldest_seq': self.events[0]['seq'] if self.events else 0}
 
     def publish(self, frame, hwnd, captured_at=None, geometry=None):
+        if self.stop_event.is_set():
+            return
         token = sensitive_capture.capture_token()
         if frame is None or not sensitive_capture.allows(frame) or not hwnd or frame.size == 0:
             return
@@ -174,7 +207,8 @@ class LiveDebugService:
             display = cv2.cvtColor(display, cv2.COLOR_BGRA2BGR)
         with self.lock:
             # Another publisher may have appended while this frame was resized.
-            if not sensitive_capture.allows(frame, token) or not self._accepts_frame(hwnd, captured_at):
+            if (self.stop_event.is_set() or not sensitive_capture.allows(frame, token)
+                    or not self._accepts_frame(hwnd, captured_at)):
                 return
             self.frame_sequence += 1
             self.frames.append({'id': self.frame_sequence, 'hwnd': hwnd,
@@ -225,7 +259,8 @@ class LiveDebugService:
         item = self.frame(frame_id)
         if not sensitive_capture.allows(item['image']):
             raise LiveError('截图暂不可用')
-        if item['hwnd'] != self.adapter.target()['hwnd']:
+        target = self.adapter.target()
+        if item['hwnd'] != target.get('hwnd') or item['geometry'] != target.get('geometry'):
             raise LiveError('窗口已改变，请等待新截图')
         key = (item['id'], preview, jpeg)
         with self.lock:
@@ -243,9 +278,10 @@ class LiveDebugService:
             raise LiveError('截图编码失败')
         data = encoded.tobytes()
         with self.lock:
-            self.encoded_frames[key] = data
-            while len(self.encoded_frames) > 8:
-                self.encoded_frames.popitem(last=False)
+            if not self.stop_event.is_set():
+                self.encoded_frames[key] = data
+                while len(self.encoded_frames) > 8:
+                    self.encoded_frames.popitem(last=False)
         return data, item['id']
 
     def _monitor(self):
@@ -258,7 +294,13 @@ class LiveDebugService:
                 if not target.get('hwnd'):
                     with self.lock:
                         self.frames.clear()
+                        self.encoded_frames.clear()
                     raise LiveError('请选择有效的游戏窗口')
+                with self.lock:
+                    if self.frames and (self.frames[-1]['hwnd'] != target['hwnd']
+                            or self.frames[-1]['geometry'] != target.get('geometry')):
+                        self.frames.clear()
+                        self.encoded_frames.clear()
                 captured = self.adapter.capture()
                 if captured is not None:
                     self.publish(*captured)
@@ -429,7 +471,9 @@ class LiveDebugService:
             return {'lease_seconds': LEASE_SECONDS}
         if op == 'analyze':
             item = self.frame(c.get('frame_id'))
-            if time.time()-item['captured_at'] > 3 or item['hwnd'] != self.adapter.target()['hwnd']:
+            target = self.adapter.target()
+            if (time.time()-item['captured_at'] > 3 or item['hwnd'] != target.get('hwnd')
+                    or item['geometry'] != target.get('geometry')):
                 raise LiveError('画面过期，请等待新截图')
             result = self.adapter.analyze(item['image'], c, item['source_size'])
             return {'frame': self.frame_metadata(item), **result}

@@ -95,7 +95,8 @@ class GameRuntime:
     def target(self):
         hwnd = int(self.app.window_hwnd() or 0)
         try:
-            if not hwnd or not win32gui.IsWindow(hwnd) or win32gui.IsIconic(hwnd):
+            if (not hwnd or not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd)
+                    or win32gui.IsIconic(hwnd)):
                 return {'hwnd': 0, 'geometry': None}
             rect = win32gui.GetClientRect(hwnd)
             if rect[2] <= 10 or rect[3] <= 10:

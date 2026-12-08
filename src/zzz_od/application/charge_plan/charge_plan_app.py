@@ -272,6 +272,7 @@ class ChargePlanApp(ZApplication):
         return self._can_restore_charge(required_charge - self.battery_charge)
 
     def record_battle_charge(self, charge: int) -> None:
+        self.challenge_count = getattr(self, 'challenge_count', 0) + 1
         self.battery_charge = max(0, self.battery_charge - max(0, charge))
 
     def record_charge_refill(self, source: str, amount: int) -> None:
@@ -358,7 +359,9 @@ class ChargePlanApp(ZApplication):
             )
             log.error(self.challenge_failure)
             return self.round_fail(self.challenge_failure)
-        self.challenge_count = getattr(self, 'challenge_count', 0) + 1
+        # 战斗次数由每次胜利后的 consume_battle_charge 记录，包括电量不足提前退出。
+        if self.current_plan.category_name == '合成电池':
+            self.challenge_count = getattr(self, 'challenge_count', 0) + 1
         self.last_tried_plan = None
         return self.round_success()
 

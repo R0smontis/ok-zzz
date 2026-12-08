@@ -2,7 +2,7 @@
 """一条龙总调度（ok-zzz 重建）。
 
 对齐 GroupApplication + OneDragonApp 的语义（自 one_dragon 重建而非逐行移植）：
-按组配置顺序执行启用的应用 → 当日已完成的应用跳过 → 全部完成后
+按组配置顺序执行启用的应用 → 跳过已完成的一次性日常、复查可新增奖励 → 全部完成后
 切换下一个实例（游戏路径不同则先关游戏再切）→ 循环直到实例跑完。
 
 与原版的差异：多实例循环节点图简化为单节点内的协作循环
@@ -23,6 +23,9 @@ STATUS_NEXT = 'next'
 STATUS_ALL_DONE = 'all_done'
 STATUS_INSTANCE_NEXT = 'instance_next'
 STATUS_INSTANCE_ALL_DONE = 'instance_all_done'
+
+# 这些奖励会在当天后续活动中继续产生；每次队列运行都检查实际页面。
+RECHECK_REWARD_APPS = frozenset({'email', 'engagement_reward', 'city_fund', 'ridu_weekly'})
 
 
 class ZOneDragonApp(ZApplication):
@@ -117,7 +120,7 @@ class ZOneDragonApp(ZApplication):
             app_id, instance_idx=self.ctx.current_instance_idx)
         if run_record is not None:
             run_record.check_and_update_status()
-            if run_record.is_done:
+            if run_record.is_done and app_id not in RECHECK_REWARD_APPS:
                 self._skipped_done_count += 1
                 log.info(f'跳过已完成应用 {app_name}')
                 self._record_result(app_name, '今日已完成，跳过')

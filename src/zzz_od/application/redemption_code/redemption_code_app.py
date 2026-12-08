@@ -48,7 +48,11 @@ class RedemptionCodeApp(ZApplication):
         执行前的初始化 由子类实现
         注意初始化要全面 方便一个指令重复使用
         """
-        pass
+        self.code_idx = 0
+        self.unused_code_list = []
+        for name in tuple(self.__dict__):
+            if name.startswith('_redeem_'):
+                self.__dict__.pop(name, None)
 
     @operation_node(name='检测新兑换码', is_start_node=True)
     def check_new_code(self) -> OperationRoundResult:
@@ -62,6 +66,12 @@ class RedemptionCodeApp(ZApplication):
     @node_from(from_name='检测新兑换码', status='有新的兑换码')
     @operation_node(name='打开菜单')
     def open_menu(self) -> OperationRoundResult:
+        if not getattr(self, '_redeem_world_ready', False):
+            result = BackToNormalWorld(self.ctx).execute()
+            if not result.success:
+                return self.round_by_op_result(result)
+            self._redeem_world_ready = True
+            self.screenshot()
         return self.round_by_goto_screen(screen_name='菜单')
 
     @node_from(from_name='打开菜单')

@@ -491,14 +491,20 @@ def quick_nav_state(op, screen):
         ok = next((r for r in rows if _text(r.data) == '确认' and 560 < r.center.y < 700), None)
         return dict(dialog=True, confirm_focused=ok is not None and label_focused(screen, ok.center, 120))
     mask = focus_mask(screen)
-    tiles = []
+    tile_labels = {}
     for r in rows:
         col, row = int(r.center.x // 636), next((i for i, y in enumerate((312, 591, 870)) if abs(r.center.y - y) < 40), None)
         if row is None or not has_cjk(r) or col > 2 or r.center.x - 636 * col < 300:
             continue  # tile names sit at the bottom right of their tile
         x0, x1, y0, y1 = 12 + 636 * col, 636 + 636 * col, 102 + 279 * row, 368 + 279 * row
         lit = outlined(mask,y0 + 20, y1 - 20, x0 - 2, x0 + 10) and outlined(mask,y0 + 20, y1 - 20, x1 - 10, x1 + 2)
-        tiles.append((_text(r.data), r.center, lit))
+        # Artwork may contain text above the actual bottom-right label (HAND总部
+        # also says 未经许可严禁进入). Count each physical tile only once.
+        key = (row, col)
+        prior = tile_labels.get(key)
+        if prior is None or r.center.y > prior[1].y:
+            tile_labels[key] = (_text(r.data), r.center, lit)
+    tiles = [tile_labels[key] for key in sorted(tile_labels)]
     # Real point cards are ~291x130 at y=938, with only five lit rows in the old
     # 1060:1071 bottom probe. A single dim/antialiased row loses that focus. Match
     # both tall side edges instead; yellow artwork inside an unfocused card is not focus.
@@ -592,14 +598,32 @@ def quick_nav(op, screen, *, grid=_UNSET):
     lit_tiles = [t for t in state['tiles'] if t[2]]
     focused_points = [p for p in state['points'] if p[2]]
     if target_tile is None:
-        # The region grid is four columns wide and shows three; moving the focus right
-        # scrolls it and wraps around (live 2026-10-12: 斯科特哨站, 光映广场, 绮梦度假村).
-        scrolls = getattr(op, '_quick_nav_scrolls', 0)
         known = any(_match(name, op.area_name) for name in QUICK_NAV_REGIONS)
-        if not known or scrolls >= 8 or focused_points or len(lit_tiles) != 1:
+        if not known:
             return op.round_fail(f'快捷导航中没有区域 {op.area_name}：{names}')
+        if len(focused_points) == 1:
+            _press(op, 'back')
+            op._quick_nav_pending_area = None
+            return op.round_wait('目标区域不在当前点位列表，返回区域选择', wait=.8)
+        if len(lit_tiles) != 1 or focused_points:
+            return op.round_wait(f'快捷导航焦点未唯一核验，未操作：{names}', wait=.6)
+        # A tracked quest can open the grid on a different page. Do not assume
+        # the starting column or wraparound: reverse when focus stops moving.
+        scrolls = getattr(op, '_quick_nav_scrolls', 0)
+        seen = (tuple(t[0] for t in state['tiles']), lit_tiles[0][0])
+        prior, unchanged = getattr(op, '_quick_nav_grid', (None, 0))
+        unchanged = unchanged + 1 if seen == prior else 0
+        direction = getattr(op, '_quick_nav_grid_direction', 'right')
+        if unchanged >= 3:
+            if direction == 'left':
+                return op.round_fail(f'快捷导航中没有区域 {op.area_name}：{names}')
+            direction, unchanged = 'left', 0
+        if scrolls >= 24:
+            return op.round_fail(f'快捷导航中没有区域 {op.area_name}：{names}')
+        op._quick_nav_grid = (seen, unchanged)
+        op._quick_nav_grid_direction = direction
         op._quick_nav_scrolls = scrolls + 1
-        _press(op, 'dpad_right')
+        _press(op, 'dpad_' + direction)
         return op.round_wait(f'手柄滚动快捷导航区域：{lit_tiles[0][0]} → {op.area_name}', wait=.6)
     if len(focused_points) == 1:
         # Focus is on the point strip, which lists the points of the lit (selected) region.

@@ -85,6 +85,22 @@ def test_issue_link_is_prefilled_and_short(tmp_path):
     assert 'r.zip' in body and 'v0.2.2' in body and len(body) < 1500
     assert len(url) < 8000
 
+def test_issue_link_masks_session_token_in_message_task_and_archive(tmp_path):
+    token = 'SESSIONTOKEN12345'
+    session = tmp_path/'debug'/'live'/'session.json'
+    session.parent.mkdir(parents=True)
+    session.write_text(json.dumps({'token': token}), encoding='utf-8')
+    failure = error_report.Failure(time=1792400000, task_name=f'task {token}', message=f'failed {token}')
+    archive = tmp_path/f'{token}.zip'
+
+    url = issue_url(failure, 'https://github.com/o/r', archive, root=tmp_path)
+    parsed = urlparse(url)
+    body = parse_qs(parsed.query)['body'][0]
+
+    assert token not in parsed.query
+    assert token not in body
+    assert '***' in body
+
 
 @pytest.fixture
 def reporting_ui(tmp_path, monkeypatch):
