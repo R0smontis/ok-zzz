@@ -1,5 +1,6 @@
 """The shipped presets must select the new character/boss actions, not generic attacks."""
 import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
 import numpy as np
@@ -7,6 +8,7 @@ import pytest
 
 from onedragon.base.conditional_operation.state_recorder import StateRecord
 from test_skill_release import skills  # noqa: F401 (pytest fixture)
+from zzz_od.auto_battle import auto_battle_context, auto_battle_target_context
 from zzz_od.auto_battle.auto_battle_operator import AutoBattleOperator
 from zzz_od.game_data.agent import AgentEnum
 from zzz_od.game_data.target_state import DETECTION_TASKS
@@ -68,7 +70,16 @@ def test_new_portraits_are_recognized_without_cached_skin(skills, agent_id, pref
         assert battle._match_quick_assist_agent_in(image, candidates) is agent
 
 
-def test_boss_crop_and_disabled_button_select_new_dungeon_interaction(skills, monkeypatch):
+@pytest.fixture
+def battle_checks(monkeypatch):
+    # The package smoke test shuts down the application-wide worker pools.
+    with ThreadPoolExecutor(max_workers=2) as recognition, ThreadPoolExecutor(max_workers=1) as targets:
+        monkeypatch.setattr(auto_battle_context, '_battle_state_check_executor', recognition)
+        monkeypatch.setattr(auto_battle_target_context, '_target_context_executor', targets)
+        yield
+
+
+def test_boss_crop_and_disabled_button_select_new_dungeon_interaction(skills, monkeypatch, battle_checks):
     battle, ctx, _ = skills
     battle.init_auto_op('全配队通用')
     for obj, name in ((battle.agent_context, 'check_agent_related'), (battle.dodge_context, 'check_dodge_audio'),
