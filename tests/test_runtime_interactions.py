@@ -44,7 +44,8 @@ def battle_context():
                              init_battle_context=Mock(), clear_all_states=Mock(),
                              start_context_async=Mock(),
                              state_record_service=SimpleNamespace(update_state=Mock(), batch_update_states=Mock()),
-                             is_normal_attack_btn_available=Mock(return_value=True))
+                             is_normal_attack_btn_available=Mock(return_value=True),
+                             match_boss_blocked_buttons=Mock(return_value=(False, False)))
     battle.start_actions = Mock()
     battle.stop_actions = Mock()
     def load(name, sub_dir):

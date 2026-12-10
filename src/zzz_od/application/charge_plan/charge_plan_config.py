@@ -163,6 +163,23 @@ class ChargePlanConfig(ApplicationConfig):
         for plan_item in self.data.get('plan_list', []):
             self.plan_list.append(ChargePlanItem.from_dict(plan_item))
 
+        self._migrate_legacy_mission_type_names()
+
+    # 上游 #2876：资源表已改名，旧计划仍需保留其身份、次数与编队设置。
+    _LEGACY_MISSION_TYPE_NAMES: ClassVar[dict[str, str]] = {
+        '迅雷与裂爪': '迅脊与裂爪',
+    }
+
+    def _migrate_legacy_mission_type_names(self) -> None:
+        modified = False
+        for plan in self.plan_list:
+            new_name = self._LEGACY_MISSION_TYPE_NAMES.get(plan.mission_type_name)
+            if new_name is not None:
+                plan.mission_type_name = new_name
+                modified = True
+        if modified:
+            self.save()
+
     def save(self):
         plan_list = []
 

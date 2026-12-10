@@ -17,6 +17,7 @@ class TargetCheckWay(Enum):
     CONNECTED_AREA_WIDTH_RATIO = "connected_area_width_ratio"
     CONNECTED_AREA_LENGTH_RATIO = "connected_area_length_ratio"
     TEMPLATE_MATCH_CONFIDENCE = "template_match_confidence"
+    TEMPLATE_MATCH_MULTI = "template_match_multi"
     OCR_RESULT_AS_NUMBER = "ocr_result_as_number"
     OCR_TEXT_CONTAINS = "ocr_text_contains"
     OCR_TEXT_SIMILARITY = "ocr_text_similarity"  # 使用编辑距离计算相似度
@@ -44,13 +45,14 @@ class DetectionTask:
     """
 
     task_id: str
-    pipeline_name: str
+    pipeline_name: str | None
     state_definitions: List[TargetStateDef]
     enabled: bool = True
     interval: float = 1.0
     is_async: bool = False
     # 用于动态频率的特殊配置
     dynamic_interval_config: dict = field(default_factory=dict)
+    area_name: str | None = None
 
 
 # 状态检测任务注册表
@@ -146,6 +148,18 @@ DETECTION_TASKS: List[DetectionTask] = [
                 },
                 clear_on_miss=True,
             ),
+        ],
+    ),
+    DetectionTask(
+        task_id="boss_avatar", pipeline_name=None, area_name="首领头像", interval=5.0, is_async=True,
+        state_definitions=[
+            TargetStateDef(f"首领-{name}", TargetCheckWay.TEMPLATE_MATCH_MULTI,
+                           {"template_name": f"target_state/{template}", "threshold": 0.85}, clear_on_miss=True)
+            for name, template in (
+                ("薇斯珀", "boss_vesper"), ("基塔布鲁", "boss_kita"), ("猎血清道夫", "boss_scavenger"),
+                ("熔狱行赭", "boss_ochre"), ("焚昼余火·法厄同", "boss_phaethon"),
+                ("库萨里库", "boss_kusariku"), ("新生之结", "boss_xinsheng"),
+            )
         ],
     ),
 ]

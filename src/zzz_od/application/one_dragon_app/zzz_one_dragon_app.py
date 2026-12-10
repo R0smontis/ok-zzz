@@ -68,7 +68,7 @@ class ZOneDragonApp(ZApplication):
             instance_idx=self.ctx.current_instance_idx)
 
     @node_from(from_name='执行应用', status=STATUS_ALL_DONE)
-    @operation_node(name='切换到下一个实例', is_start_node=True)
+    @operation_node(name='切换到下一个实例', is_start_node=True, screenshot_before_round=False)
     def switch_instance(self) -> OperationRoundResult:
         instance_list = self._instance_list()
         if not instance_list:
@@ -94,7 +94,7 @@ class ZOneDragonApp(ZApplication):
 
     @node_from(from_name='切换到下一个实例', status=STATUS_INSTANCE_NEXT)
     @node_from(from_name='执行应用', status=STATUS_NEXT)
-    @operation_node(name='执行应用')
+    @operation_node(name='执行应用', screenshot_before_round=False)
     def run_app(self) -> OperationRoundResult:
         app_list = self._group_app_list()
         self.current_app_idx += 1
@@ -173,7 +173,7 @@ class ZOneDragonApp(ZApplication):
         return self.round_success(status=STATUS_NEXT)
 
     @node_from(from_name='切换到下一个实例', status=STATUS_INSTANCE_ALL_DONE)
-    @operation_node(name='一条龙结束')
+    @operation_node(name='一条龙结束', screenshot_before_round=False)
     def finish(self) -> OperationRoundResult:
         summary = (f'执行 {self._executed_app_count} 项，成功 {self._success_app_count} 项，'
                    f'已完成跳过 {self._skipped_done_count} 项，失败 {len(self._fail_app_list)} 项')

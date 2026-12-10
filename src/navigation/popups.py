@@ -155,11 +155,13 @@ def info_popup(op, screen):
 
 
 def confirm_game_data_updated(op):
-    """Confirm 「游戏数据已更新，请重新登录」 on any screen, then unwind this operation.
+    """Confirm the update prompt outside EnterGame and request a fresh login.
 
-    Unlike notice dialogs this prompt has no close button. The task cannot continue until the game
-    returns to its title, so confirm once and interrupt instead of retrying every node forever.
+    Other operations must leave their current node because the game returns to its title.
     """
+    # EnterGame handles this prompt in its own nodes instead of unwinding the login flow.
+    if callable(getattr(op, 'check_game_data_updated', None)):
+        return None
     screen = op.last_screenshot
     if screen is None or getattr(op.ctx, 'screen_loader', None) is None \
             or getattr(op.ctx, 'ocr_service', None) is None:
@@ -186,8 +188,7 @@ def dismiss_info_popup(op):
     """WAIT after closing an informational popup, FAIL when it does not close, None when there is none."""
     screen = op.last_screenshot
     if getattr(screen, 'shape', (0, 0))[:2] == (1080, 1920) and getattr(screen, 'ndim', 0) == 3:
-        if confirm_game_data_updated(op) is not None:
-            return None
+        confirm_game_data_updated(op)
         startup = dismiss_startup_popup(op)
         if startup is not None:
             return startup

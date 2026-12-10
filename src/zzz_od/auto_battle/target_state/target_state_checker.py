@@ -35,8 +35,9 @@ class TargetStateChecker:
             TargetCheckWay.OCR_TEXT_SIMILARITY: self._check_ocr_text_similarity,
             TargetCheckWay.MAP_CONTOUR_LENGTH_TO_PERCENT: self._check_map_contour_length_to_percent,
         }
+        self._last_template_hit: dict[str, TargetStateDef] = {}
 
-    def run_task(self, screen: MatLike, task: DetectionTask, debug_mode: bool = False) -> Tuple[CvPipelineContext, List[Tuple[str, Any]]]:
+    def run_task(self, screen: MatLike, task: DetectionTask, debug_mode: bool = False) -> Tuple[CvPipelineContext | None, List[Tuple[str, Any]]]:
         """
         运行一个检测任务组，并返回所有解读出的状态
         :param screen: 屏幕截图
@@ -44,6 +45,9 @@ class TargetStateChecker:
         :param debug_mode: 是否开启CV流水线的调试模式
         :return: CV结果上下文, 状态元组列表 (state_name, result)
         """
+        if task.area_name is not None:
+            return None, self._match_target_templates(screen, task)
+
         # 记录任务开始时间
         start_time = time.time()
 
@@ -63,6 +67,25 @@ class TargetStateChecker:
             results.append((state_def.state_name, interpreted_value))
 
         return cv_result, results
+
+    def _match_target_templates(self, screen: MatLike, task: DetectionTask) -> List[Tuple[str, Any]]:
+        area = self.ctx.screen_loader.get_area('战斗画面', task.area_name)
+        preferred = self._last_template_hit.get(task.task_id)
+        hit = None
+        if area is not None:
+            def matches(state):
+                sub_dir, template = state.check_params['template_name'].split('/')
+                return self.ctx.tm.crop_and_match_template(
+                    screen, area.rect, sub_dir, template, threshold=state.check_params['threshold']).max is not None
+
+            if preferred is not None and matches(preferred):
+                hit = preferred
+            else:
+                hit = next((state for state in task.state_definitions if state is not preferred and matches(state)), None)
+            if hit is not None:
+                self._last_template_hit[task.task_id] = hit
+        return [(state.state_name, True if state is hit else None if state.clear_on_miss else False)
+                for state in task.state_definitions]
 
     def _interpret_result(self, cv_result: CvPipelineContext, state_def: TargetStateDef) -> Any:
         """
