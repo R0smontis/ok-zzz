@@ -91,19 +91,36 @@ class RandomPlayApp(ZApplication):
         footer=''.join(menu_words(self,Rect(1450,840,1900,1000)))
         return next((state for state in self.BUSINESS_STATES if state in footer),None)
 
+    VIDEO_TABS=('纪实','怀旧','冒险','幻想','喜剧','动作','惊悚','悬疑',
+                '访谈','都市','时尚','灾难','悲剧','亲情','广告','爱情')
+
     def _business_page(self):
+        """经营状况 + 录像分类；右下角营业按钮的字可以读不出来。
+
+        issue #2（2026-12-10）：那一帧有「经营状况」「无人咨询」和两个录像分类，右下角只识别到
+        «0 0 0»；旧判定必须要「开始营业/正在营业」，于是「选择宣传员」一直重试到失败。
+        """
         tabs=menu_words(self,Rect(1200,10,1900,100))
-        return '经营状况' in tabs and self._business_state() is not None
+        if '经营状况' not in tabs:
+            return False
+        if self._business_state() is not None:
+            return True
+        categories=[t for t in tabs if t in self.VIDEO_TABS]
+        return len(categories)>=2 or '无人咨询' in tabs or '咨询中' in tabs
 
     def _business_cards(self):
         return menu_words(self,Rect(870,510,1800,570))
 
     def _promoter_applied(self):
-        """The first promoter card shows the chosen promoter; any readable name counts when it had none."""
+        """宣传员卡位已不再显示「选择宣传员」，且能看到选中的名字时视为已应用。"""
         cards=[w for w in self._business_cards() if w!='选择宣传员']
         if self._pad_promoter_name:
             return self._pad_promoter_name in cards
-        return self._pad_promoter_confirms>0 and any(cjk_count(w)>=2 or w[-2:].isdigit() for w in cards)
+        if self._pad_promoter_confirms>0:
+            return any(cjk_count(w)>=2 or w[-2:].isdigit() for w in cards)
+        # issue #2：本人这次已经打开过列表，占位字消失说明已经选上；头像未必带得出可读名字，
+        # 不能因此重新走一遍检查。
+        return self._pad_promoter_open>0 and '选择宣传员' not in self._business_cards()
 
     def _confirm_promoter(self,name):
         if self._pad_promoter_confirms>=3:
@@ -311,6 +328,10 @@ class RandomPlayApp(ZApplication):
             if self._business_page() and self._promoter_applied():
                 return self.round_success('已核验宣传员已应用：'+(self._pad_promoter_name or '未识别名字的宣传员'))
             if not self._promoter_page():
+                if self._business_page() and self._pad_promoter_open<3:
+                    # 又回到经营页但没打开列表：重新按 A 打开，不空等 12 次。
+                    pad_press(self,'a');self._pad_promoter_open+=1
+                    return self.round_retry('重新打开宣传员列表，等待实际页面',wait=1)
                 return self.round_retry('未核验宣传员选择页，未操作',wait=1)
             names=[w for w in menu_words(self,Rect(20,100,450,210)) if cjk_count(w)>=2 or w[-2:].isdigit()]
             name=names[0] if names else None
