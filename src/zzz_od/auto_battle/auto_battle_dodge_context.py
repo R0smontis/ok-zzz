@@ -410,19 +410,22 @@ class AutoBattleDodgeContext:
 
         log.info('加载声音模板完成')
 
-    def check_dodge_flash(self, screen: MatLike, screenshot_time: float, audio_future: Future[bool] | None = None) -> bool:
+    def check_dodge_flash(self, screen: MatLike, screenshot_time: float,
+                          audio_future: Future[bool] | None = None, frame_paced: bool = False) -> bool:
         """
         识别画面是否有闪光。
         :param screen: 屏幕截图
         :param screenshot_time: 截图时间
         :param audio_future: 音频识别结果的Future对象
+        :param frame_paced: 常驻助手已按新鲜截图统一限频
         :return: 是否应该闪避 （识别到闪光或者声音）
         """
         if not self._check_dodge_flash_lock.acquire(blocking=False):
             return False
 
         try:
-            if screenshot_time - self._last_check_dodge_time < cal_utils.random_in_range(self._check_dodge_interval):
+            if (not frame_paced and screenshot_time - self._last_check_dodge_time
+                    < cal_utils.random_in_range(self._check_dodge_interval)):
                 # 还没有达到识别间隔
                 return False
 
@@ -455,7 +458,7 @@ class AutoBattleDodgeContext:
         finally:
             self._check_dodge_flash_lock.release()
 
-    def check_dodge_audio(self, screenshot_time: float) -> bool:
+    def check_dodge_audio(self, screenshot_time: float, frame_paced: bool = False) -> bool:
         """
         识别音频是否有闪避提示。
         :param screenshot_time: 截图时间
@@ -465,7 +468,8 @@ class AutoBattleDodgeContext:
             return False
 
         try:
-            if screenshot_time - self._last_check_audio_time < cal_utils.random_in_range(self._check_audio_interval):
+            if (not frame_paced and screenshot_time - self._last_check_audio_time
+                    < cal_utils.random_in_range(self._check_audio_interval)):
                 # 还没有达到识别间隔
                 return False
             if self._audio_template is None:

@@ -5,6 +5,38 @@ from test_runtime_interactions import initialized_assistant, task_factory  # noq
 from src.tasks.auto_combat_task import DodgeAssistantTriggerTask
 
 
+def test_first_enemy_scan_publishes_the_current_attack_hud_before_starting(initialized_assistant):
+    task, ctx, _, presence = initialized_assistant()
+    task._watchdog_stop.set()
+    battle = ctx.auto_battle_context
+    calls = Mock()
+    calls.attach_mock(battle.clear_all_states, 'clear')
+    calls.attach_mock(battle.state_record_service.update_state, 'state')
+    calls.attach_mock(battle.start_actions, 'start')
+    presence.return_value = '敌人血条'
+
+    task.run()
+
+    assert [call[0] for call in calls.mock_calls] == ['clear', 'state', 'start']
+    record = battle.state_record_service.update_state.call_args.args[0]
+    assert record.state_name == '按键可用-普通攻击'
+    assert record.trigger_time == battle.check_battle_state.call_args.args[1]
+
+
+def test_hud_entry_followup_catches_brief_opening_health_bar(initialized_assistant, monkeypatch):
+    task, _, _, presence = initialized_assistant()
+    task._watchdog_stop.set()
+    clock = [1000.]
+    monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+    presence.side_effect = [None, '敌人血条', None]
+    task.run()
+    assert not task._actions_running
+
+    clock[0] += .10
+    task.run()
+    assert task._actions_running
+
+
 def test_no_attack_hud_skips_enemy_scan_and_combat_recognition(initialized_assistant):
     task, ctx, _, presence = initialized_assistant()
     battle = ctx.auto_battle_context
@@ -98,27 +130,96 @@ def test_arrow_requires_continuous_evidence_not_one_particle_frame(initialized_a
     assert task._actions_running
 
 
-def test_enemy_scan_does_not_block_fresh_warning_callback(initialized_assistant):
+def test_enemy_scan_does_not_block_new_frames_or_yellow_warning(initialized_assistant, monkeypatch):
     import threading
-    task, ctx, _, presence=initialized_assistant()
+    from concurrent.futures import ThreadPoolExecutor
+    from src.tasks import auto_combat_task
+
+    task, ctx, _, presence = initialized_assistant()
     task._watchdog_stop.set()
-    entered,done=threading.Event(),threading.Event()
-    accepted=[]
-    def warn():
-        entered.wait(1)
-        accepted.append(task._on_dodge_event('闪避识别-红光',time.time()))
-        done.set()
-    worker=threading.Thread(target=warn)
-    worker.start()
+    entered, release = threading.Event(), threading.Event()
+
     def detect(*args, **kwargs):
         entered.set()
-        assert done.wait(.3), 'enemy scan held the lifecycle lock'
+        assert release.wait(2)
         return None
-    presence.side_effect=detect
-    task._last_frame_check=None
+
+    presence.side_effect = detect
+    presence.reset_mock()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        monkeypatch.setattr(auto_combat_task, '_enemy_scan_executor', executor)
+        try:
+            task.run()
+            assert entered.wait(1)
+            before = ctx.auto_battle_context.check_battle_state.call_count
+            task.run()
+            assert ctx.auto_battle_context.check_battle_state.call_count == before + 1
+            assert task._on_dodge_event('闪避识别-黄光', time.time())
+            assert task._actions_running
+            presence.assert_called_once()
+        finally:
+            release.set()
+
+
+def test_enemy_scan_from_previous_phase_cannot_start_combat(initialized_assistant, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from src.tasks import auto_combat_task
+
+    task, ctx, _, presence = initialized_assistant()
+    task._watchdog_stop.set()
+    entered, release = threading.Event(), threading.Event()
+
+    def detect(*args, **kwargs):
+        entered.set()
+        assert release.wait(2)
+        return '敌人血条'
+
+    presence.side_effect = detect
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        monkeypatch.setattr(auto_combat_task, '_enemy_scan_executor', executor)
+        try:
+            task.run()
+            assert entered.wait(1)
+            ctx.auto_battle_context.is_normal_attack_btn_available.return_value = False
+            task.run()
+        finally:
+            release.set()
+    assert not task._actions_running and not task._input_allowed()
+
+
+def test_enemy_recheck_completed_after_deadline_does_not_renew(initialized_assistant, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from src.tasks import auto_combat_task
+
+    task, ctx, _, presence = initialized_assistant()
+    task._watchdog_stop.set()
+    clock = [1000.]
+    monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+    presence.return_value = '敌人血条'
     task.run()
-    worker.join(1)
-    assert accepted==[True] and task._actions_running
+    old_guard = task._make_input_guard()
+    assert old_guard() and task._input_until == 1010.
+    entered, release = threading.Event(), threading.Event()
+
+    def detect(*args, **kwargs):
+        entered.set()
+        assert release.wait(2)
+        return '敌人血条'
+
+    presence.side_effect = detect
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        monkeypatch.setattr(auto_combat_task, '_enemy_scan_executor', executor)
+        try:
+            clock[0] = 1009.9
+            task.run()
+            assert entered.wait(1)
+            clock[0] = 1010.05
+        finally:
+            release.set()
+    assert task._input_until == 1010. and not old_guard()
+    ctx.controller.btn_controller.reset.assert_not_called()
 
 
 def test_no_hud_skips_all_combat_models_and_clears_ready_skills(ctx, monkeypatch):
@@ -141,18 +242,72 @@ def test_no_hud_skips_all_combat_models_and_clears_ready_skills(ctx, monkeypatch
         assert battle.state_record_service.get_state_recorder('按键可用-'+state).last_record_time==0
 
 
-def test_frame_interval_is_left_to_the_framework_trigger(initialized_assistant, monkeypatch):
-    """截图间隔由框架 should_trigger 统一节流；run() 不再用第二个时钟整拍跳过。"""
-    task, _, _, presence = initialized_assistant()
+def test_fast_combat_frames_keep_role_and_target_checks_on_the_general_budget(initialized_assistant, monkeypatch):
+    task, ctx, _, _ = initialized_assistant()
+    task._watchdog_stop.set()
+    check_state = ctx.auto_battle_context.check_battle_state
+    check_state.reset_mock()
+    monkeypatch.setattr(task, '_next_detail_check', 0.)
+    clock = [1000.]
+    monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+    for offset in (0., .02, .04, .06, .08):
+        clock[0] = 1000. + offset
+        task.run()
+    flags = [call.kwargs for call in check_state.call_args_list]
+    assert all(flag['frame_paced_warnings'] for flag in flags)
+    assert [flag['check_detail'] for flag in flags] == [True, False, True, False, True]
+
+
+def test_reused_capture_is_not_processed_twice_or_used_to_extend_input(initialized_assistant, monkeypatch):
+    task, ctx, _, presence = initialized_assistant()
+    task._watchdog_stop.set()
+    monotonic, wall = [1000.], [2000.]
+    monkeypatch.setattr(time, 'monotonic', lambda: monotonic[0])
+    monkeypatch.setattr(time, 'time', lambda: wall[0])
+    task.executor._last_frame_time = wall[0]
+    presence.return_value = '敌人血条'
+    task.run()
+    check_state = ctx.auto_battle_context.check_battle_state
+    assert task._input_allowed()
+    assert check_state.call_args.args[1] == 2000.
+    calls = check_state.call_count
+    monotonic[0] += .251
+    wall[0] += .251
+
+    task.run()
+
+    assert check_state.call_count == calls
+    assert not task._input_allowed()
+
+
+def test_only_idle_enemy_detection_is_throttled(initialized_assistant, monkeypatch):
+    task, ctx, _, presence = initialized_assistant()
     task._watchdog_stop.set()
     presence.reset_mock()
-    presence.return_value = None
-    clock = [time.monotonic()]
+    check_state = ctx.auto_battle_context.check_battle_state
+    check_state.reset_mock()
+    clock = [1000.]
     monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
     task.run()
-    assert presence.call_count == 1
-    task.run()  # 时钟未前进：旧实现会在这里整拍跳过
-    assert presence.call_count == 2
+    clock[0] = 1000.079
+    task.run()
+    assert presence.call_count == 1 and check_state.call_count == 2
+    clock[0] = 1000.08
+    task.run()
+    assert presence.call_count == 2 and check_state.call_count == 3
+    clock[0] += .149
+    task.run()
+    assert presence.call_count == 2 and check_state.call_count == 4
+    clock[0] = 1000.231
+    task.run()
+    assert presence.call_count == 3 and check_state.call_count == 5
+    ctx.auto_battle_context.is_normal_attack_btn_available.return_value = False
+    clock[0] += .01
+    task.run()
+    ctx.auto_battle_context.is_normal_attack_btn_available.return_value = True
+    clock[0] += .01
+    task.run()
+    assert presence.call_count == 4 and check_state.call_count == 7
 
 
 def test_boss_interaction_keeps_existing_lease_and_only_its_keys(initialized_assistant):

@@ -55,6 +55,11 @@ class Transport(ZOperation):
         else:
             return self.round_success(status=Transport.STATUS_NOT_IN_MAP)
 
+    def handle_init(self) -> None:
+        for key in tuple(self.__dict__):
+            if key.startswith(('_map_open_', '_quick_nav_')) or key == '_icon_fallback':
+                self.__dict__.pop(key)
+
     @node_from(from_name='画面识别', status=STATUS_NOT_IN_MAP)
     @operation_node(name='返回大世界')
     def back_to_world(self) -> OperationRoundResult:

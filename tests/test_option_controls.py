@@ -36,6 +36,11 @@ def test_global_recognition_settings_accept_strict_qt_translation(monkeypatch, t
         assert settings['识别帧率上限'] == 20
         box.setCurrentText('60 帧/秒')
         assert settings['识别帧率上限'] == 60
+        combat_box = card.config_widget_by_key['战斗识别帧率上限'].combo_box
+        assert combat_box.currentText() == '50 帧/秒'
+        combat_box.setCurrentText('40 帧/秒')
+        assert settings['战斗识别帧率上限'] == 40
+        assert settings['识别帧率上限'] == 60
     finally:
         card.close()
         card.deleteLater()

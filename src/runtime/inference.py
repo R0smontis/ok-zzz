@@ -11,14 +11,18 @@ from onnxruntime.capi.onnxruntime_pybind11_state import InvalidArgument
 from onedragon.utils import gpu_executor
 
 log = logging.getLogger(__name__)
-recognition_config = ConfigOption('识别计算设置', {'计算设备': 'GPU优先', '识别帧率上限': 30},
+_RECOGNITION_RATES = (20, 30, 40, 50, 60)
+recognition_config = ConfigOption('识别计算设置',
+    {'计算设备': 'GPU优先', '识别帧率上限': 30, '战斗识别帧率上限': 50},
     description='闪避、YOLO和OCR的计算设备；修改后重启程序生效。GPU不可用时自动使用CPU。',
     config_type={'计算设备': {'type': 'drop_down', 'options': ['GPU优先', 'CPU']},
-                 '识别帧率上限': {'type': 'drop_down', 'options': [20, 30, 40, 50, 60],
-                     'localized_choices': True,
-                     'option_labels': {fps: f'{fps} 帧/秒' for fps in (20, 30, 40, 50, 60)}}},
+                 **{key: {'type': 'drop_down', 'options': list(_RECOGNITION_RATES),
+                          'localized_choices': True,
+                          'option_labels': {fps: f'{fps} 帧/秒' for fps in _RECOGNITION_RATES}}
+                    for key in ('识别帧率上限', '战斗识别帧率上限')}},
     config_description={'计算设备': 'GPU运行YOLO/OCR；CPU辅助计算限制2线程并禁用空转；截图和小区域模板仍使用CPU',
-                        '识别帧率上限': '任务识别的最高帧率，默认30帧；20帧更省CPU，40～60帧响应更快；不限制调试录像帧率'})
+                        '识别帧率上限': '通用识别最高帧率，默认30帧；包括助手的角色与目标状态识别',
+                        '战斗识别帧率上限': '自动战斗与闪避助手的预警和关键战斗状态最高帧率，默认50帧'})
 _status = {}
 _status_lock = threading.Lock()
 
@@ -30,14 +34,15 @@ def gpu_requested():
     return manager.get_config(recognition_config).get('计算设备', 'GPU优先') != 'CPU'
 
 
-def recognition_interval():
+def recognition_interval(*, battle=False):
+    key, default = ('战斗识别帧率上限', 50) if battle else ('识别帧率上限', 30)
     manager = getattr(og, 'global_config', None)
-    fps = 30 if manager is None else manager.get_config(recognition_config).get('识别帧率上限', 30)
+    fps = default if manager is None else manager.get_config(recognition_config).get(key, default)
     try:
         fps = int(fps)
-    except (TypeError, ValueError):
-        fps = 30
-    return 1 / (fps if fps in (20, 30, 40, 50, 60) else 30)
+    except (TypeError, ValueError, OverflowError):
+        fps = default
+    return 1 / (fps if fps in _RECOGNITION_RATES else default)
 
 
 @lru_cache(maxsize=1)

@@ -165,6 +165,32 @@ def test_task_publishes_exact_warning_kind(initialized_assistant, warning, code)
     assert warning in [r.state_name for r in records]
 
 
+def test_validated_fast_frames_are_not_throttled_again_by_the_warning_template():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import numpy as np
+    from zzz_od.auto_battle.auto_battle_dodge_context import AutoBattleDodgeContext
+
+    dodge = AutoBattleDodgeContext.__new__(AutoBattleDodgeContext)
+    dodge._check_dodge_flash_lock = threading.Lock()
+    dodge._check_audio_lock = threading.Lock()
+    dodge._check_dodge_interval = dodge._check_audio_interval = .02
+    dodge._last_check_dodge_time = dodge._last_check_audio_time = 100.
+    dodge._flash_model = SimpleNamespace(run=Mock(return_value=SimpleNamespace(class_idx=2)))
+    dodge.event_listener = Mock(return_value=True)
+    dodge._audio_template = np.ones(5)
+    dodge._audio_recorder = SimpleNamespace(get_audio_snapshot=Mock(return_value=(2, None)))
+
+    assert not dodge.check_dodge_flash('frame', 100.01)
+    assert not dodge.check_dodge_audio(100.01)
+    dodge._flash_model.run.assert_not_called()
+    dodge._audio_recorder.get_audio_snapshot.assert_not_called()
+    assert dodge.check_dodge_flash('frame', 100.01, frame_paced=True)
+    assert not dodge.check_dodge_audio(100.01, frame_paced=True)
+    dodge.event_listener.assert_called_once_with('闪避识别-黄光', 100.01)
+    dodge._audio_recorder.get_audio_snapshot.assert_called_once_with(None)
+
+
 def test_audio_after_visual_is_suppressed_even_after_empty_frame(initialized_assistant, monkeypatch):
     from src.tasks.auto_combat_task import DodgeAssistantTriggerTask
     task, ctx, _, _ = initialized_assistant(DodgeAssistantTriggerTask)

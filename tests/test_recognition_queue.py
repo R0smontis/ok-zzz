@@ -52,6 +52,36 @@ def test_failed_or_cancelled_work_does_not_block_subsequent_frames():
     assert fresh is not old
 
 
+def test_fast_warning_lane_is_separate_and_detail_can_skip_a_frame(monkeypatch):
+    from types import SimpleNamespace
+    from zzz_od.auto_battle import auto_battle_context as module
+    battle = module.AutoBattleContext.__new__(module.AutoBattleContext)
+    battle.ctx = SimpleNamespace()
+    battle.dodge_context = Mock()
+    battle.agent_context = Mock()
+    battle.target_context = Mock()
+    battle.check_quick_assist = Mock()
+    battle.check_switch_backup = Mock()
+    battle.state_record_service = Mock()
+    battle.auto_op = battle.directional_ultimate = None
+    battle.auto_ultimate_enabled = True
+    battle._blocked_buttons = set()
+    battle.recognition_checks = SingleFlightChecks()
+    detail, warning = Mock(), Mock()
+    detail.submit.side_effect = warning.submit.side_effect = lambda *args: Future()
+    monkeypatch.setattr(module, '_battle_state_check_executor', detail)
+    monkeypatch.setattr(module, '_battle_warning_executor', warning)
+
+    battle.check_battle_state('frame', 1., attack_hud_visible=True, frame_paced_warnings=True, check_detail=False)
+    battle.check_battle_state('frame2', 1.02, attack_hud_visible=True, frame_paced_warnings=True)
+    assert [call.args[0] for call in warning.submit.call_args_list] == [
+        battle.dodge_context.check_dodge_audio, battle.dodge_context.check_dodge_flash]
+    assert all(call.args[-1] is True for call in warning.submit.call_args_list)
+    assert [call.args[0] for call in detail.submit.call_args_list] == [
+        battle.check_quick_assist, battle.check_switch_backup,
+        battle.agent_context.check_agent_related, battle.target_context.run_all_checks]
+
+
 def test_battle_dispatch_uses_single_flight_for_every_detection(monkeypatch):
     from types import SimpleNamespace
     from zzz_od.auto_battle import auto_battle_context as module

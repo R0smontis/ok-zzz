@@ -12,7 +12,8 @@ from src.runtime.frame_geometry import FrameGeometry
 
 
 def _text(value):
-    text = norm_text(value, 'map')
+    text = norm_text(value, 'map').replace('芭萊大廈前', '芭莱大厦前')
+    text = text.replace('空洞1斯卡莫空洞', '[空洞]斯卡莫空洞')
     return 'HDD' if text.upper().replace('.', '') == 'HDD' else text
 
 
@@ -98,18 +99,21 @@ def choose_area(op, screen):
         tiles = [tile for tile in grid['tiles'] if tile[2]]
         points = [point for point in grid['points'] if point[2]]
         target = next((tile for tile in grid['tiles'] if _match(tile[0], op.area_name)), None)
-        if len(tiles) != 1 or len(points) > 1 or target is None:
-            return op.round_retry('区域九宫格目标或焦点未唯一核验，未操作', wait=.6)
+        if len(tiles) != 1 or len(points) > 1:
+            return op.round_retry('快捷导航区域焦点未唯一核验，未操作', wait=.6)
         current = tiles[0]
         if points:
             if current is target:
+                op.__dict__.pop('_quick_nav_region_search', None)
                 area = op.ctx.map_service.area_name_map.get(op.area_name)
                 visible = [point[0] for point in grid['points']]
                 if area is None or not all(any(_match(name, expected) for expected in area.tp_list) for name in visible):
                     return op.round_retry('区域九宫格点位列表尚未核验目标区域，未操作', wait=.6)
                 return op.round_success(f'已核验地图区域及传送点列表：{op.area_name}')
             _press(op, 'back')
-            return op.round_retry('传送点列表不属于目标区域，返回区域九宫格', wait=.8)
+            return op.round_retry('传送点列表不属于目标区域，返回区域选择', wait=.8)
+        if target is None:
+            return _search_quick_nav_region(op, grid['tiles'], current)
         prior, unchanged, total = getattr(op, '_background_region_search', (None, 0, 0))
         unchanged = unchanged + 1 if current[0] == prior else 0
         if unchanged >= 3 or total >= 18:
@@ -490,8 +494,21 @@ def _quick_nav_frame(op, screen):
     return cv2.resize(screen[y:1080-y, x:1920-x], (1920, 1080), interpolation=cv2.INTER_LINEAR)
 
 
+_QUICK_NAV_COLUMNS = 7
+_QUICK_NAV_VISIBLE_COLUMNS = 3
+_QUICK_NAV_COLUMN_WIDTH = 636
+_QUICK_NAV_ROW_CENTERS = (312, 591, 870)
+_QUICK_NAV_EDGE_RETRIES = 3
+
+
+def _quick_nav_cell(center):
+    col = int(center.x // _QUICK_NAV_COLUMN_WIDTH)
+    row = next((i for i, y in enumerate(_QUICK_NAV_ROW_CENTERS) if abs(center.y - y) < 40), None)
+    return row, col
+
+
 def quick_nav_state(op, screen):
-    """快捷导航 page: 3x3 region tiles above, the selected region's named points below.
+    """快捷导航 shows three columns of a three-row, seven-column region grid above the point strip.
 
     The controller focus is an outline: a tile lights both side edges, a point has a
     rounded card outline around its image and label. Returns None for any other page.
@@ -505,20 +522,26 @@ def quick_nav_state(op, screen):
         ok = next((r for r in rows if _text(r.data) == '确认' and 560 < r.center.y < 700), None)
         return dict(dialog=True, confirm_focused=ok is not None and label_focused(screen, ok.center, 120))
     mask = focus_mask(screen)
-    tile_labels = {}
+    labels = {}
     for r in rows:
-        col, row = int(r.center.x // 636), next((i for i, y in enumerate((312, 591, 870)) if abs(r.center.y - y) < 40), None)
-        if row is None or not has_cjk(r) or col > 2 or r.center.x - 636 * col < 300:
-            continue  # tile names sit at the bottom right of their tile
-        x0, x1, y0, y1 = 12 + 636 * col, 636 + 636 * col, 102 + 279 * row, 368 + 279 * row
-        lit = outlined(mask,y0 + 20, y1 - 20, x0 - 2, x0 + 10) and outlined(mask,y0 + 20, y1 - 20, x1 - 10, x1 + 2)
-        # Artwork may contain text above the actual bottom-right label (HAND总部
-        # also says 未经许可严禁进入). Count each physical tile only once.
-        key = (row, col)
-        prior = tile_labels.get(key)
-        if prior is None or r.center.y > prior[1].y:
-            tile_labels[key] = (_text(r.data), r.center, lit)
-    tiles = [tile_labels[key] for key in sorted(tile_labels)]
+        row, col = _quick_nav_cell(r.center)
+        col_left = _QUICK_NAV_COLUMN_WIDTH * col
+        if (row is None or not has_cjk(r) or col >= _QUICK_NAV_VISIBLE_COLUMNS
+                or r.center.x - col_left < 300):
+            continue  # Tile names sit at the bottom right of their tile.
+        key = row, col
+        prior = labels.get(key)
+        name = _text(r.data)
+        # A tile may contain printed artwork text above its region name.
+        if prior is None or (name in QUICK_NAV_REGIONS, r.center.y) > (prior[0] in QUICK_NAV_REGIONS, prior[1].y):
+            labels[key] = name, r.center
+    tiles = []
+    for (row, col), (name, center) in sorted(labels.items()):
+        x0, x1 = 12 + _QUICK_NAV_COLUMN_WIDTH * col, _QUICK_NAV_COLUMN_WIDTH * (col + 1)
+        y0, y1 = 102 + 279 * row, 368 + 279 * row
+        lit = (outlined(mask, y0 + 20, y1 - 20, x0 - 2, x0 + 10)
+               and outlined(mask, y0 + 20, y1 - 20, x1 - 10, x1 + 2))
+        tiles.append((name, center, lit))
     # Real point cards are ~291x130 at y=938, with only five lit rows in the old
     # 1060:1071 bottom probe. A single dim/antialiased row loses that focus. Match
     # both tall side edges instead; yellow artwork inside an unfocused card is not focus.
@@ -551,9 +574,35 @@ def quick_nav_state(op, screen):
     return dict(dialog=False, tiles=tiles, points=points)
 
 
-QUICK_NAV_REGIONS = ('布亚斯特城区', '维尔乌姆城区', '奥蒙德研究站', '澄辉坪', '[空洞]航天城', '录像店',
-                     '六分街', '热望角', 'HIA俱乐部', '斯科特哨站', '光映广场', '绮梦度假村')
-"""The 快捷导航 region grid as of 2026-10-12, column by column."""
+QUICK_NAV_REGIONS = (
+    '布凯斯特城区', '[管制区]布亚斯特', '[空洞]斯卡莫空洞',
+    '布亚斯特城区', '维尔乌姆城区', '奥蒙德研究站',
+    '澄辉坪', '[空洞]航天城', '录像店',
+    '六分街', '热望角', 'HIA俱乐部',
+    '斯科特哨站', '光映广场', '绮梦度假村',
+    '黑雁工地旧址', '芭莱大厦前', '野火镇',
+    'HAND总部', '厄匹斯港', '星环',
+)
+"""Region names used to identify the quick-navigation page, independent of their order."""
+
+
+def _search_quick_nav_region(op, tiles, current):
+    names = ', '.join(name for name, _, _ in tiles)
+    if not any(_match(name, op.area_name) for name in QUICK_NAV_REGIONS):
+        return op.round_fail(f'快捷导航中没有区域 {op.area_name}：{names}')
+
+    # Focus can move within the same viewport before the page starts scrolling.
+    seen = (_quick_nav_cell(current[1]), tuple((_quick_nav_cell(center), name) for name, center, _ in tiles))
+    direction, prior, unchanged, presses = getattr(op, '_quick_nav_region_search', ('right', None, 0, 0))
+    unchanged = unchanged + 1 if seen == prior else 0
+    max_presses = _QUICK_NAV_COLUMNS - 1 + _QUICK_NAV_EDGE_RETRIES
+    if unchanged >= _QUICK_NAV_EDGE_RETRIES or presses >= max_presses:
+        if direction == 'left':
+            return op.round_fail(f'快捷导航中没有区域 {op.area_name}：{names}')
+        direction, unchanged, presses = 'left', 0, 0
+    op._quick_nav_region_search = direction, seen, unchanged, presses + 1
+    _press(op, 'dpad_' + direction)
+    return op.round_wait(f'手柄向{"右" if direction == "right" else "左"}查找区域：{current[0]} → {op.area_name}', wait=.6)
 
 
 def leave_quick_nav(op, screen):
@@ -575,7 +624,8 @@ def quick_nav(op, screen, *, grid=_UNSET):
     pressed on the dialog that a verified press on the target point opened.
     """
     steps = getattr(op, '_quick_nav_steps', 0)
-    if steps >= 40:
+    # Allow both the seven-column grid and the longer point strip to be swept in both directions.
+    if steps >= 72:
         return op.round_fail(f'快捷导航未能到达 {op.area_name} / {op.tp_name}')
     op._quick_nav_steps = steps + 1
     confirms = getattr(op, '_quick_nav_confirms', 0)
@@ -611,40 +661,17 @@ def quick_nav(op, screen, *, grid=_UNSET):
     target_tile = next((t for t in state['tiles'] if _match(t[0], op.area_name)), None)
     lit_tiles = [t for t in state['tiles'] if t[2]]
     focused_points = [p for p in state['points'] if p[2]]
-    if target_tile is None:
-        known = any(_match(name, op.area_name) for name in QUICK_NAV_REGIONS)
-        if not known:
-            return op.round_fail(f'快捷导航中没有区域 {op.area_name}：{names}')
-        if len(focused_points) == 1:
+    if len(lit_tiles) != 1 or len(focused_points) > 1:
+        return op.round_wait(f'快捷导航焦点未唯一核验，未操作：{names}', wait=.6)
+    if focused_points:
+        # The page may open with focus already on a tracked region's point strip.
+        if lit_tiles[0] is not target_tile:
             _press(op, 'back')
             op._quick_nav_pending_area = None
-            return op.round_wait('目标区域不在当前点位列表，返回区域选择', wait=.8)
-        if len(lit_tiles) != 1 or focused_points:
-            return op.round_wait(f'快捷导航焦点未唯一核验，未操作：{names}', wait=.6)
-        # A tracked quest can open the grid on a different page. Do not assume
-        # the starting column or wraparound: reverse when focus stops moving.
-        scrolls = getattr(op, '_quick_nav_scrolls', 0)
-        seen = (tuple(t[0] for t in state['tiles']), lit_tiles[0][0])
-        prior, unchanged = getattr(op, '_quick_nav_grid', (None, 0))
-        unchanged = unchanged + 1 if seen == prior else 0
-        direction = getattr(op, '_quick_nav_grid_direction', 'right')
-        if unchanged >= 3:
-            if direction == 'left':
-                return op.round_fail(f'快捷导航中没有区域 {op.area_name}：{names}')
-            direction, unchanged = 'left', 0
-        if scrolls >= 24:
-            return op.round_fail(f'快捷导航中没有区域 {op.area_name}：{names}')
-        op._quick_nav_grid = (seen, unchanged)
-        op._quick_nav_grid_direction = direction
-        op._quick_nav_scrolls = scrolls + 1
-        _press(op, 'dpad_' + direction)
-        return op.round_wait(f'手柄滚动快捷导航区域：{lit_tiles[0][0]} → {op.area_name}', wait=.6)
-    if len(focused_points) == 1:
-        # Focus is on the point strip, which lists the points of the lit (selected) region.
-        if lit_tiles != [target_tile]:
-            _press(op, 'back')
-            op._quick_nav_pending_area = None
+            op.__dict__.pop('_quick_nav_strip', None)
+            op.__dict__.pop('_quick_nav_strip_direction', None)
             return op.round_wait('点位列表不属于目标区域，返回区域选择', wait=.8)
+        op.__dict__.pop('_quick_nav_region_search', None)
         op._quick_nav_pending_area = op.area_name
         op._quick_nav_pending_waits = 0
         current = focused_points[0]
@@ -657,21 +684,22 @@ def quick_nav(op, screen, *, grid=_UNSET):
             direction = 'right' if wanted[1].x > current[1].x else 'left'
         else:
             # Off-screen points scroll in; sweep right first, then left once the strip stops moving.
-            seen = tuple(p[0] for p in state['points'])
+            visible = tuple(p[0] for p in state['points'])
+            seen = visible, current[0], round(current[1].x / 30)
             prior, unchanged = getattr(op, '_quick_nav_strip', (None, 0))
             unchanged = unchanged + 1 if seen == prior else 0
             direction = getattr(op, '_quick_nav_strip_direction', 'right')
             if unchanged >= 6:
                 if direction == 'left':
-                    return op.round_fail(f'{op.area_name} 中没有传送点 {op.tp_name}：{", ".join(seen)}')
+                    return op.round_fail(f'{op.area_name} 中没有传送点 {op.tp_name}：{", ".join(visible)}')
                 direction, unchanged = 'left', 0
             op._quick_nav_strip = (seen, unchanged)
             op._quick_nav_strip_direction = direction
         _press(op, 'dpad_' + direction)
         return op.round_wait(f'手柄查找传送点：{current[0]} → {op.tp_name}', wait=.6)
-    if len(lit_tiles) != 1 or focused_points:
-        return op.round_wait(f'快捷导航焦点未唯一核验，未操作：{names}', wait=.6)
     current = lit_tiles[0]
+    if target_tile is None:
+        return _search_quick_nav_region(op, state['tiles'], current)
     if current is target_tile:
         if getattr(op, '_quick_nav_pending_area', None) == op.area_name:
             waits = getattr(op, '_quick_nav_pending_waits', 0) + 1

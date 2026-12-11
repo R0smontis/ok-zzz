@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
-from src.navigation.map import quick_nav, quick_nav_state
+from src.navigation.map import QUICK_NAV_REGIONS, quick_nav, quick_nav_state
 from onedragon.base.geometry.point import Point
 from src.runtime.frame_geometry import FrameGeometry
 from zzz_od.operation.transport import Transport
@@ -201,17 +201,58 @@ def test_region_outside_the_visible_columns_is_scrolled_into_view():
     assert '斯科特哨站' in [name for name, _, _ in state['tiles']]
 
 
-def test_known_region_gives_up_after_a_full_scroll():
+def test_known_region_reverses_at_each_edge_before_failing():
     op, screen = fixture('map-quick-nav', '斯科特哨站', '某点')  # A frame where it never appears.
-    results = []
-    for _ in range(25):
-        result = quick_nav(op, screen)
-        results.append(result)
-        if result.is_fail:
+    for _ in range(6):
+        assert quick_nav(op, screen).result == R.WAIT
+    assert quick_nav(op, screen).is_fail
+    assert pressed(op) == ['xbox_dpad_right'] * 3 + ['xbox_dpad_left'] * 3
+
+
+@pytest.mark.parametrize('start, target, opens_on_point', [
+    ((0, 0), (6, 2), False),
+    ((4, 0), (0, 1), False),
+    ((6, 2), (0, 0), True),
+    ((3, 2), (2, 1), True),
+])
+def test_quick_nav_teleports_from_different_starts_across_seven_columns(start, target, opens_on_point):
+    assert len(set(QUICK_NAV_REGIONS)) == 21
+    op, screen = fixture('map-quick-nav', QUICK_NAV_REGIONS[3 * target[0] + target[1]], '传送点')
+    col, row = start
+    left = min(col, 4)
+    point_focused = opens_on_point
+    state = None
+
+    for _ in range(28):
+        if state is None:
+            tiles = [(QUICK_NAV_REGIONS[3 * c + r], Point(520 + 636 * (c - left), 312 + 279 * r),
+                      (c, r) == (col, row)) for c in range(left, left + 3) for r in range(3)]
+            points = [('传送点', Point(280, 1040), point_focused)]
+            grid = dict(dialog=False, tiles=tiles, points=points)
+        else:
+            grid = state
+
+        result = quick_nav(op, screen, grid=grid)
+        if state and op._quick_nav_confirms:
             break
-    assert results[-1].is_fail
-    assert all(result.result == R.WAIT for result in results[:-1])
-    assert set(pressed(op)) == {'xbox_dpad_right', 'xbox_dpad_left'}
+        assert result.result == R.WAIT
+        button = pressed(op)[-1]
+        if button == 'xbox_b':
+            assert point_focused and (col, row) != target
+            point_focused = False
+        elif button == 'xbox_a':
+            assert (col, row) == target
+            if point_focused:
+                state = dict(dialog=True, confirm_focused=True)
+            else:
+                point_focused = True
+        else:
+            assert not point_focused
+            col = min(6, max(0, col + (button == 'xbox_dpad_right') - (button == 'xbox_dpad_left')))
+            row = min(2, max(0, row + (button == 'xbox_dpad_down') - (button == 'xbox_dpad_up')))
+            left = min(col, max(left, col - 2))
+
+    assert op._quick_nav_confirms == 1
 
 
 def test_tracked_region_artwork_does_not_create_a_second_focused_tile():

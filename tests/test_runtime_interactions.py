@@ -67,8 +67,22 @@ def battle_context():
                            init_for_application=Mock())
 
 
+def install_inline_enemy_scan(monkeypatch):
+    from concurrent.futures import Future
+    from src.tasks import auto_combat_task
+
+    class InlineExecutor:
+        def submit(self, function, *args):
+            future = Future()
+            future.set_result(function(*args))
+            return future
+
+    monkeypatch.setattr(auto_combat_task, '_enemy_scan_executor', InlineExecutor())
+
+
 @pytest.fixture
 def initialized_assistant(task_factory, monkeypatch):
+    install_inline_enemy_scan(monkeypatch)
     from zzz_od.application.battle_assistant import battle_assistant_input_mode as input_mode
     from zzz_od.auto_battle import battle_presence
     monkeypatch.setattr(input_mode, 'apply_battle_assistant_input_mode', Mock(return_value=(True, 'ok')))
@@ -83,6 +97,7 @@ def initialized_assistant(task_factory, monkeypatch):
         task = task_factory(cls, ctx)
         task.enable()
         task.run()
+        task._next_enemy_scan = 0.0
         created.append(task)
         return task, ctx, frames, presence
 
@@ -103,9 +118,12 @@ def test_idle_hud_prepares_detection_without_starting_actions(initialized_assist
     assert task.info['助手状态'] == '等待敌人'
 
 
-def test_enemy_disappearance_is_ignored_until_ten_second_burst_expires(initialized_assistant):
+def test_enemy_disappearance_releases_at_deadline(initialized_assistant, monkeypatch):
     import time
     task, ctx, _, presence = initialized_assistant()
+    task._watchdog_stop.set()
+    clock = [1000.0]
+    monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
     presence.return_value = '锁定敌人'
     task._last_frame_check = None
     task.run()
@@ -119,14 +137,17 @@ def test_enemy_disappearance_is_ignored_until_ten_second_burst_expires(initializ
     assert old_guard() and task._actions_running
     assert presence.call_count == checked
     ctx.auto_battle_context.stop_actions.assert_not_called()
-    task._input_until = time.monotonic() - 1
-    task._last_frame_check = None
+    clock[0] = 1009.05
+    task.run()
+    assert old_guard() and presence.call_count == checked + 1
+    clock[0] = 1010.
     task.run()
     assert not old_guard() and not task._actions_running
     ctx.auto_battle_context.stop_actions.assert_called_once()
     ctx.controller.btn_controller.reset.assert_called_once()
     # Models remain loaded; the next enemy starts a new, independently gated sequence.
     presence.return_value = '敌人血条'
+    clock[0] += .201
     task._last_frame_check = None
     task.run()
     assert task._input_allowed() and not old_guard()
@@ -179,7 +200,7 @@ def test_frozen_capture_stops_assistant_and_changed_frame_can_restart_it(initial
     assert ctx.auto_battle_context.start_actions.call_count == 2
 
 
-def test_burst_rechecks_once_at_deadline_and_opens_another_ten_seconds(initialized_assistant, monkeypatch):
+def test_burst_rechecks_before_deadline_and_renews_current_executor(initialized_assistant, monkeypatch):
     import time
     task, ctx, _, presence = initialized_assistant()
     task._watchdog_stop.set()  # Control time deterministically in this test.
@@ -191,21 +212,22 @@ def test_burst_rechecks_once_at_deadline_and_opens_another_ten_seconds(initializ
     old_guard = task._make_input_guard()
     checked = presence.call_count
     assert task._input_until == 1010
-    for timestamp in (1000.02, 1001, 1005, 1009.99):
+    for timestamp in (1000.02, 1001, 1005, 1008.99):
         clock[0] = timestamp
         task.run()
         assert task._input_allowed()
     assert presence.call_count == checked
     assert task._input_until == 1010
-    clock[0] = 1010
-    assert not task._input_allowed()
-    task._last_frame_check = None
+    clock[0] = 1009.25
     task.run()
     assert presence.call_count == checked + 1
-    assert task._input_until == 1020
-    assert task._input_allowed() and not old_guard()
-    assert ctx.auto_battle_context.start_actions.call_count == 2
-    ctx.controller.btn_controller.reset.assert_called_once()
+    assert task._input_until == 1019.25
+    clock[0] = 1010
+    task.run()
+    assert task._input_allowed() and old_guard()
+    ctx.auto_battle_context.start_actions.assert_called_once()
+    ctx.auto_battle_context.stop_actions.assert_not_called()
+    ctx.controller.btn_controller.reset.assert_not_called()
 
 
 def test_combat_warning_does_not_shorten_or_extend_existing_burst(initialized_assistant, monkeypatch):
@@ -217,6 +239,7 @@ def test_combat_warning_does_not_shorten_or_extend_existing_burst(initialized_as
     presence.return_value = '敌人血条'
     task._last_frame_check = None
     task.run()
+    presence.return_value = None
     clock[0] = 1009.0
     task._last_frame_check = None
     task.run()
@@ -411,6 +434,51 @@ def test_old_executor_completion_cannot_change_new_session_count():
     op._on_task_done(finished, generation=3)
     assert op.running_executor_cnt.get() == 1
     op._on_task_done(finished, generation=5)
+    assert op.running_executor_cnt.get() == 0
+
+
+@pytest.mark.parametrize('triggered', [False, True])
+def test_fast_chain_release_completes_without_reentering_task_lock(monkeypatch, triggered):
+    from concurrent.futures import Future
+    from onedragon.base.conditional_operation import operator
+    from onedragon.thread.atomic_int import AtomicInt
+    from zzz_od.auto_battle.atomic_op.btn_chain_right import AtomicBtnChainRight
+
+    op = operator.ConditionalOperator.__new__(operator.ConditionalOperator)
+    op._task_lock = threading.Lock()
+    op._run_generation = 1
+    op.is_running = True
+    op.last_trigger_time = {}
+    op.running_executor_cnt = AtomicInt()
+    op.running_executor = None
+    op._emit_debug_decision = Mock()
+    ctx = SimpleNamespace(chain_right=Mock())
+    release = AtomicBtnChainRight(ctx, release=True)
+    info = SimpleNamespace(op_list=[release], expr_display='连携技', priority=None)
+    scene = SimpleNamespace(interval_seconds=0, priority=1, match_execution=Mock(return_value=info))
+    op.normal_scene = scene
+    op.trigger_2_scene = {'连携技': scene}
+
+    class CompletedFuture(Future):
+        def add_done_callback(self, callback):
+            assert not op._task_lock.locked()
+            super().add_done_callback(callback)
+
+    def run_immediately(executor):
+        future = CompletedFuture()
+        executor.running = True
+        future.set_result(executor._run())
+        return future
+
+    monkeypatch.setattr(operator.OperationExecutor, 'run_async', run_immediately)
+    monkeypatch.setattr(operator, 'time', SimpleNamespace(
+        time=lambda: 10.0, sleep=lambda _: setattr(op, 'is_running', False),
+    ))
+    if triggered:
+        op._trigger_scene('连携技')
+    else:
+        op._normal_scene_loop(op._run_generation)
+    ctx.chain_right.assert_called_once_with(False, None, True)
     assert op.running_executor_cnt.get() == 0
 
 
@@ -830,6 +898,7 @@ def test_dialogue_enable_never_activates_game(dialogue_task):
 
 
 def test_combat_options_restart_and_stop_on_end(task_factory, monkeypatch):
+    install_inline_enemy_scan(monkeypatch)
     from zzz_od.auto_battle import battle_presence
     monkeypatch.setattr(battle_presence, 'detect_battle_presence', Mock(return_value='敌人血条'))
     from zzz_od.application.battle_assistant import battle_assistant_input_mode as input_mode
@@ -896,6 +965,24 @@ def test_invalid_interval_returns_ui_error(task_factory, interval):
     task = task_factory(DodgeAssistantTriggerTask)
     valid, message = task.validate('截图间隔秒', interval)
     assert not valid and message
+
+
+@pytest.mark.parametrize('task_cls', [AutoCombatTask, DodgeAssistantTriggerTask])
+def test_assistants_use_separate_combat_frame_rate_with_a_user_interval_floor(task_factory, monkeypatch, task_cls):
+    manager = SimpleNamespace(get_config=lambda _: {'识别帧率上限': 30, '战斗识别帧率上限': 50})
+    monkeypatch.setattr(og, 'global_config', manager, raising=False)
+    task = task_factory(task_cls)
+    task._enabled = True
+    task.should_trigger()
+    assert task.trigger_interval == pytest.approx(1 / 30)
+
+    task._input_phase = 'normal'
+    task.should_trigger()
+    assert task.trigger_interval == pytest.approx(1 / 50)
+
+    task.config['截图间隔秒'] = .04
+    task.should_trigger()
+    assert task.trigger_interval == pytest.approx(.04)
 
 
 def test_dodge_interval_throttles(task_factory, monkeypatch):

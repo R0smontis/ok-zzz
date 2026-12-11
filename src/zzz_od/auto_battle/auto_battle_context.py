@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 
 
 _battle_state_check_executor = ThreadPoolExecutor(thread_name_prefix='od_battle_state_check', max_workers=8)
+_battle_warning_executor = ThreadPoolExecutor(thread_name_prefix='od_battle_warning', max_workers=2)
 
 
 def guarded_battle_action(method):
@@ -290,6 +291,7 @@ class AutoBattleContext:
         App关闭后进行的操作 关闭一切可能资源操作
         """
         self.stop_auto_battle()
+        _battle_warning_executor.shutdown(wait=False, cancel_futures=True)
         _battle_state_check_executor.shutdown(wait=False, cancel_futures=True)
 
         self.agent_context.after_app_shutdown()
@@ -631,6 +633,8 @@ class AutoBattleContext:
         chain_ui_visible: bool | None = None,
         hud_screen: MatLike | None = None,
         blocked_buttons: tuple[bool, bool] | None = None,
+        frame_paced_warnings: bool = False,
+        check_detail: bool = True,
     ) -> bool:
         """
         识别战斗状态的总入口
@@ -681,19 +685,24 @@ class AutoBattleContext:
 
         # 统一提交检测任务
         if in_battle:
-            # 闪避相关
-            audio_future = submit_check('audio', _battle_state_check_executor, self.dodge_context.check_dodge_audio, screenshot_time)
-            # Only ONNX session creation/run belongs on the GPU queue. Recognition
-            # may take OCR locks or await other checks; doing so there can deadlock.
-            submit_check('flash', _battle_state_check_executor, self.dodge_context.check_dodge_flash, screen, screenshot_time, audio_future)
+            warning_executor = _battle_warning_executor if frame_paced_warnings else _battle_state_check_executor
+            frame_pacing = (True,) if frame_paced_warnings else ()
+            audio_future = submit_check('audio', warning_executor, self.dodge_context.check_dodge_audio,
+                                        screenshot_time, *frame_pacing)
+            # Separate workers let visual warnings and audio share a frame without
+            # waiting in the queue behind role templates or target OCR.
+            submit_check('flash', warning_executor, self.dodge_context.check_dodge_flash,
+                         screen, screenshot_time, audio_future, *frame_pacing)
 
-            # 角色状态（闪避助手实时弹刀与自定义闪避模板需要角色与冷却/破防状态）
-            submit_check('agent', _battle_state_check_executor, self.agent_context.check_agent_related, hud_screen, screenshot_time)
+            if check_detail:
+                # 闪避助手也需要角色、切人冷却和格挡状态。
+                submit_check('agent', _battle_state_check_executor, self.agent_context.check_agent_related,
+                             hud_screen, screenshot_time)
+                if not passive:
+                    submit_check('target', _battle_state_check_executor, self.target_context.run_all_checks,
+                                 hud_screen, screenshot_time)
 
             if not passive:
-                # 目标状态
-                submit_check('target', _battle_state_check_executor, self.target_context.run_all_checks, hud_screen, screenshot_time)
-
                 # 快速支援
                 submit_check('quick_assist', _battle_state_check_executor, self.check_quick_assist, hud_screen, screenshot_time)
                 submit_check('switch_backup', _battle_state_check_executor, self.check_switch_backup, hud_screen, screenshot_time)

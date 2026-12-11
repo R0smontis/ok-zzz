@@ -157,12 +157,15 @@ class ConditionalOperator(ConditionalOperatorLoader):
 
             # log.debug('开始等待新的主循环')
             to_sleep: float | None = None
+            future: Future | None = None
 
             # 上锁后确保运行状态不会被篡改
             with self._task_lock:
                 if not self.is_running or generation != self._run_generation:
                     # 已经被stop_running中断了 不继续
                     break
+                if self.running_executor_cnt.get() > 0:
+                    continue
 
                 trigger_time = time.time()
                 last_trigger_time = self.last_trigger_time.get(normal_scene_id, 0)
@@ -190,8 +193,10 @@ class ConditionalOperator(ConditionalOperatorLoader):
                         self.last_trigger_time[normal_scene_id] = trigger_time
                         self.running_executor_cnt.inc()
                         future = self.running_executor.run_async()
-                        future.add_done_callback(
-                            lambda done, gen=generation: self._on_task_done(done, gen))
+
+            if future is not None:
+                # 已经完成的 Future 会同步调用回调，回调需要获取 _task_lock。
+                future.add_done_callback(lambda done, gen=generation: self._on_task_done(done, gen))
 
             if to_sleep is not None:
                 # 等待时间不能写在锁里 要尽快释放锁
@@ -261,9 +266,10 @@ class ConditionalOperator(ConditionalOperatorLoader):
             self.running_executor = OperationExecutor(new_execution_info.op_list, trigger_time,
                                                       input_guard=self._make_input_guard())
             self.last_trigger_time[trigger_scene_id] = trigger_time
+            generation = self._run_generation
             future = self.running_executor.run_async()
-            future.add_done_callback(
-                lambda done, gen=self._run_generation: self._on_task_done(done, gen))
+
+        future.add_done_callback(lambda done: self._on_task_done(done, generation))
 
     def stop_running(self) -> None:
         """
