@@ -68,6 +68,7 @@ def test_popup_and_battle_ocr_complete_with_queued_gpu_inference(monkeypatch, ki
     battle.auto_op = None
     battle.auto_ultimate_enabled = True
     battle.directional_ultimate = None
+    battle._blocked_buttons = set()
     battle.recognition_checks = SingleFlightChecks()
     battle._check_end_lock = threading.Lock()
     battle._check_distance_lock = threading.Lock()

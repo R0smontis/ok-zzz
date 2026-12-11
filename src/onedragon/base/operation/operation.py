@@ -1596,7 +1596,19 @@ class Operation(OperationBase):
         if route is None or not route.can_go:
             return self.round_fail(f'无法从 {current_screen_name} 前往 {screen_name}')
 
-        result = self.round_by_find_and_click_area(screen, current_screen_name, route.node_list[0].from_area)
+        from_area = route.node_list[0].from_area
+        if (getattr(getattr(self.ctx, 'controller', None), 'background_mode', False)
+                and from_area in ('按钮-返回', '返回')):
+            # Unity menus may accept window-message clicks without changing screen. A
+            # verified route back action must use the controller in background mode.
+            from src.controls.gamepad import press as pad
+            if not pad(self.ctx, 'b'):
+                return self.round_retry('手柄返回未送达，等待重试', wait=retry_wait,
+                                         wait_round_time=retry_wait_round)
+            return self.round_wait(f'{current_screen_name} 手柄返回，等待{route.node_list[0].to_screen}',
+                                   wait=retry_wait, wait_round_time=retry_wait_round)
+
+        result = self.round_by_find_and_click_area(screen, current_screen_name, from_area)
         if result.is_success:
             if screen_switch_debounce > 0:
                 self._goto_screen_debounce_source = current_screen_name

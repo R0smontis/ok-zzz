@@ -378,7 +378,7 @@ def test_city_fund_reads_current_top_tabs_and_claims_actual_task_rewards():
     op=operation(CityFundApp);op.handle_init();fixture(op,'city-task-tab')
     assert op.click_fund().is_success
     assert op.click_task().is_success
-    assert op.click_task_claim().result==R.RETRY
+    assert op.click_task_claim().result==R.WAIT
     op.ctx.controller.btn_press.assert_called_once_with('xbox_x',press_time=.12)
     assert op.click_level().result==R.RETRY
     assert op.ctx.controller.btn_press.call_args.args==('xbox_lb',)
@@ -418,7 +418,7 @@ def test_season_screens_do_not_interrupt_the_fund_sequence():
     fixture(op,'city-task-tab')  # The picker closed onto the fund page.
     assert op.click_fund().is_success
     assert op.click_task().is_success
-    assert op.click_task_claim().result==R.RETRY
+    assert op.click_task_claim().result==R.WAIT
     assert pressed_buttons(op)==['xbox_x','xbox_x']  # Picker confirm, then 成长任务 全部领取.
 
 

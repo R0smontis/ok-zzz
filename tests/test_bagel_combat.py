@@ -350,7 +350,12 @@ def test_run_flow_constructs_the_guard_only_in_combat_mode(monkeypatch):
     captured = []
 
     class FakeWalker:
-        STATUS_DONE = '路线走完'
+        STATUS_DONE = bagel_app.BagelRouteWalker.STATUS_DONE
+        STATUS_ANCHOR_MISS = bagel_app.BagelRouteWalker.STATUS_ANCHOR_MISS
+        STATUS_TIME_LOW = bagel_app.BagelRouteWalker.STATUS_TIME_LOW
+        STATUS_SPAWN_FAILED = bagel_app.BagelRouteWalker.STATUS_SPAWN_FAILED
+        STATUS_KEYCARD_MISSING = bagel_app.BagelRouteWalker.STATUS_KEYCARD_MISSING
+        STATUS_CONFIG_INVALID = bagel_app.BagelRouteWalker.STATUS_CONFIG_INVALID
 
         def __init__(self, ctx, **kwargs):
             captured.append(kwargs)

@@ -115,6 +115,30 @@ def test_failed_restart_keeps_original_deadline(monkeypatch):
     assert op.attempt_start_time == 5
 
 
+def test_friendly_talk_interact_timeout_skips_marker_instead_of_restarting(monkeypatch):
+    import zzz_od.application.hollow_zero.lost_void.operation.lost_void_run_level as source
+    op = object.__new__(LostVoidRunLevel)
+    op.ctx = object()
+    op.region_type = LostVoidRegionType.FRIENDLY_TALK
+    op.interact_target = SimpleNamespace(is_exclamation=True)
+    op.had_been_list = []
+    op.attempt_start_time = 5
+    op.nothing_times = 12
+    op.stuck_state = LostVoidStuckState()
+    op._after_round_wait = lambda **_: None
+    monkeypatch.setattr(source.time, 'time', lambda: 1000)
+    monkeypatch.setattr(source, 'RestartInBattle', Mock(side_effect=AssertionError(
+        'A friendly-talk room is not a battle restart screen')))
+
+    result = op.handle_find_target_fail()
+
+    assert result.status == '准备重试'
+    assert op.had_been_list == ['感叹号']
+    assert op.attempt_start_time == 1000
+    assert op.nothing_times == 0
+    assert op.stuck_state.stuck_times == 0
+
+
 def test_static_chosen_target_triggers_escape_despite_peripheral_flicker(monkeypatch):
     import zzz_od.application.hollow_zero.lost_void.operation.lost_void_move_by_det as source
     op=object.__new__(LostVoidMoveByDet)

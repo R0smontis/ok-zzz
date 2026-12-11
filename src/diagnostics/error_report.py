@@ -268,9 +268,10 @@ def build_report(failure: Failure, root, version=None, now=None, *, automatic=Fa
     """Write locally; merged notifications/manual/stage writers share one completed ZIP."""
     root = Path(root).resolve()
     with _report_lock:
-        for previous, task_name, failure_time, previous_root, archive in reversed(_recent_reports):
-            if (root == previous_root and archive.exists() and (previous() is failure or (
-                    task_name == failure.task_name and abs(failure_time - failure.time) < MERGE_SECONDS))):
+        for previous, _, _, previous_root, archive in reversed(_recent_reports):
+            # FailureRegistry 已负责把同一故障的重复通知合并；不同 Failure
+            # 即使任务名和时间接近，也必须各自保留现场与错误正文。
+            if root == previous_root and archive.exists() and previous() is failure:
                 failure.archive = archive
                 return archive
         archive = _write_report(failure, root, version, automatic=automatic)
@@ -283,9 +284,15 @@ def _write_report(failure, root, version, *, automatic):
     import cv2
     root = Path(root)
     stamp = datetime.fromtimestamp(failure.time).strftime('%Y%m%d-%H%M%S')
+    slug = _slug(sanitize_text(failure.task_name))
     suffix = '-incident' if automatic else ''
-    folder = root/'debug/reports'/f'{stamp}-{_slug(sanitize_text(failure.task_name))}{suffix}'
-    (folder/'logs').mkdir(parents=True, exist_ok=True)
+    reports = root / 'debug' / 'reports'
+    folder = reports / f'{stamp}-{slug}{suffix}'
+    serial = 2
+    while folder.exists() or folder.with_suffix('.zip').exists():
+        folder = reports / f'{stamp}-{slug}-{serial}{suffix}'
+        serial += 1
+    (folder / 'logs').mkdir(parents=True, exist_ok=True)
     if automatic:
         (folder/'automatic-incident.json').write_text('{}', encoding='utf-8')
     secrets = _session_secrets(root)
@@ -338,11 +345,13 @@ def _write_report(failure, root, version, *, automatic):
     return archive
 
 
-def issue_url(failure: Failure, repository: str, archive: Path | None = None, version=None) -> str:
-    """A pre-filled 'new issue' link; the ZIP itself has to be attached by the user."""
-    message = sanitize_text(failure.message)
-    task_name = sanitize_text(failure.task_name)
-    version = sanitize_text(str(version)) if version is not None else None
+def issue_url(failure: Failure, repository: str, archive: Path | None = None, version=None, root=None) -> str:
+    """Create a pre-filled issue link, redacting local session secrets when ``root`` is supplied."""
+    secrets = _session_secrets(Path(root)) if root is not None else ()
+    message = sanitize_text(failure.message, secrets)
+    task_name = sanitize_text(failure.task_name, secrets)
+    version = sanitize_text(str(version), secrets) if version is not None else None
+    archive_name = sanitize_text(archive.name, secrets) if archive else '错误报告 ZIP'
     if len(message) > ISSUE_MESSAGE_CHARS:
         message = message[:ISSUE_MESSAGE_CHARS] + '…'
     first_line = message.splitlines()[0] if message else '运行失败'
@@ -352,6 +361,6 @@ def issue_url(failure: Failure, repository: str, archive: Path | None = None, ve
             f'**版本**：{version or "未知"}\n**系统**：{platform.platform()}\n\n'
             f'**错误信息**\n```\n{message}\n```\n\n'
             '**发生前在做什么**（选填）：\n\n'
-            f'**错误报告**：请把 `{archive.name if archive else "错误报告 ZIP"}` 拖到这里上传'
+            f'**错误报告**：请把 `{archive_name}` 拖到这里上传'
             '（已自动打开所在文件夹；画面已遮挡 UID，不含账号密码）。\n')
     return f'{repository.rstrip("/")}/issues/new?title={quote(title)}&body={quote(body)}'

@@ -423,7 +423,8 @@ def test_completed_challenge_keeps_plain_charge_status(monkeypatch):
     world_cleanup(monkeypatch)
     plan = ChargePlanItem(plan_times=1, run_times=1)
     app = started(plan_app([plan], loop=False))
-    app.battery_charge = 220
+    app.battery_charge = 240
+    app.record_battle_charge(20)
     app._init_network()
     app._current_node = app._node_map['挑战完成']
     app._previous_round_result = app.round_success('战斗结果-完成')
@@ -520,3 +521,36 @@ def test_low_charge_after_some_runs_is_still_reported(monkeypatch):
     result = finish(app, app.skip_plan_or_finish())
     assert result.is_success and result.status == '实战模拟室 音擎改装：电量不足；剩余电量 15'
     assert app.result_notice == result.status
+
+
+def test_three_verified_victories_before_low_charge_count_without_completion_node(monkeypatch):
+    from zzz_od.operation.compendium.combat_simulation import CombatSimulation
+    from zzz_od.operation.compendium.charge_power import consume_battle_charge
+    world_cleanup(monkeypatch)
+    plan = ChargePlanItem(category_name='实战模拟室', mission_type_name='代理人技能', plan_times=6)
+    app = started(plan_app([plan]))
+    app.current_plan = plan
+    app.battery_charge = 311
+    battle = SimpleNamespace(charge_plan_app=app, _battle_charge_cost=100)
+    for _ in range(3):
+        consume_battle_charge(battle)
+    assert app.challenge_count == 3 and app.battery_charge == 11
+    app._init_network()
+    app._current_node = app._node_map['实战模拟室']
+    app._previous_round_result = app.round_success(CombatSimulation.STATUS_CHARGE_NOT_ENOUGH)
+    result = finish(app, app.skip_plan_or_finish())
+    assert result.is_success and '本次未刷本' not in result.status
+    assert '电量不足' in result.status and '剩余电量 11' in result.status
+
+
+def test_challenge_completion_does_not_double_count_verified_battles():
+    plan = ChargePlanItem(category_name='实战模拟室', plan_times=2)
+    app = started(plan_app([plan]))
+    app.current_plan = plan
+    app.battery_charge = 200
+    app.record_battle_charge(100)
+    app._init_network()
+    app._current_node = app._node_map['挑战完成']
+    app._previous_round_result = app.round_success('战斗结果-完成')
+    assert app.challenge_complete().is_success
+    assert app.challenge_count == 1

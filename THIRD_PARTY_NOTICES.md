@@ -24,6 +24,7 @@
     画面/模板识别层 `screen`/`matcher`、CV 流水线 `cv_process`、YOLO 推理封装、工具函数）
   - `src/zzz_od/` ← 原仓库 `src/zzz_od/` 的战斗引擎、代理人与目标状态识别、闪避音频识别、键位配置、委托助手剧情推进策略
   - `assets/` 与 `config/` ← 原仓库的画面定义 YAML、战斗 DSL 配置、模板图、闪避音频模板
+  - `v0.2.18` 的战斗模板与训练副本数据同步自上游 [v2.6.2](https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon/tree/919db6c22235841bb5e4ab60018b345285ab16db)。
   - 依据 GPL-3.0 第 5 条，本项目的整体许可为 **GPL-3.0**。
 
 - **[zzz-bagel-plugin（贝果计划插件）](https://github.com/Cora093/zzz-bagel-plugin)**（GPL-3.0，v0.6.2，commit `e49672b`）

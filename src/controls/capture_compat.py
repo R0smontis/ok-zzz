@@ -90,10 +90,11 @@ def install_capture_compat():
     import win32gui
     import win32ui
     from ok.device.capture_methods import bitblt, bitblt_utils
-
     install_window_position_compat()
     install_device_selection_compat()
+    install_device_path_compat()
     install_windows_graphics_compat()
+    install_wgc_no_window_guard()
     install_wgc_blank_frame_guard()
     install_wgc_close_outside_lock()
     install_executor_frozen_capture_guard()
@@ -182,6 +183,46 @@ def install_device_selection_compat():
     DeviceManager._replace_pc_devices = replace
 
 
+
+
+def _usable_executable_path(value):
+    import os
+    if not isinstance(value, str) or not value.strip():
+        return False
+    path = os.path.normpath(value)
+    drive, _ = os.path.splitdrive(path)
+    return bool(drive and os.path.isabs(path) and os.path.isfile(path))
+
+
+def install_device_path_compat():
+    """Do not persist a drive-less process path over a valid game path."""
+    from ok.device.DeviceManager import DeviceManager
+    original = DeviceManager.update_pc_device
+    if getattr(original, '_zzz_preserve_valid_path', False) is True:
+        return
+
+    def update(manager, *args, **kwargs):
+        configured = manager.config.get('pc_full_path', '')
+        configured_valid = _usable_executable_path(configured)
+        result = original(manager, *args, **kwargs)
+        if not configured_valid:
+            return result
+        discovered = manager.config.get('pc_full_path', '')
+        if _usable_executable_path(discovered):
+            return result
+        manager.config['pc_full_path'] = configured
+        for device in getattr(manager, 'device_dict', {}).values():
+            if device.get('device') == 'windows':
+                device['full_path'] = configured
+        window = getattr(manager, 'hwnd_window', None)
+        if window is not None and not _usable_executable_path(getattr(window, 'exe_full_path', None)):
+            window.exe_full_path = configured
+        return result
+
+    update._zzz_preserve_valid_path = True
+    DeviceManager.update_pc_device = update
+
+
 def refresh_restarted_window(window):
     """Schedule discovery when the bound game restarts, without polling devices."""
     manager = getattr(window, 'device_manager', None)
@@ -226,12 +267,31 @@ def install_windows_graphics_compat():
             return False
 
     available._zzz_wgc_windows10 = True
+
     # Framework modules import this function by value. Replace only references
     # to that exact function, including modules already loaded before Globals.
     for name, module in tuple(sys.modules.items()):
         if name == 'ok' or name.startswith('ok.'):
             if vars(module).get('windows_graphics_available') is original:
                 module.windows_graphics_available = available
+
+
+def install_wgc_no_window_guard():
+    """Skip WGC construction until the selected window has a real HWND."""
+    from ok.device.capture_methods import update as module
+    original = module.get_win_graphics_capture
+    if getattr(original, '_zzz_skip_invalid_window', False) is True:
+        return
+
+    @functools.wraps(original)
+    def get_win_graphics_capture(capture_method, hwnd_window, exit_event):
+        if (hwnd_window is None or not getattr(hwnd_window, 'exists', False)
+                or not getattr(hwnd_window, 'hwnd', 0)):
+            return None
+        return original(capture_method, hwnd_window, exit_event)
+
+    get_win_graphics_capture._zzz_skip_invalid_window = True
+    module.get_win_graphics_capture = get_win_graphics_capture
 
 
 def _window_shown(hwnd):

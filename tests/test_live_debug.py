@@ -151,6 +151,19 @@ def test_read_only_analysis_and_event_ring(live):
     assert len(service.events) == 600
     assert all(e['seq']>900 for e in events['events'])
 
+def test_analysis_rejects_frame_after_window_resize(tmp_path):
+    game = SubstituteGame()
+    service = LiveDebugService(game, tmp_path/'live')
+    game.service = service
+    service.publish(game.image, game.hwnd, time.time(), game.geometry)
+    frame = service.frame()
+    game.geometry = [0, 0, 1920, 1080]
+
+    with pytest.raises(LiveError, match='画面过期'):
+        service._execute({'op': 'analyze', 'frame_id': frame['id']}, service.generation)
+
+    assert not game.inputs
+
 
 def test_lease_expiry_releases(live):
     service, client, game = live
@@ -168,6 +181,216 @@ def test_disconnected_game_still_reports_runtime(live):
     assert status['frame'] is None and status['capture_error']
     assert status['runtime']['window']['hwnd'] == 0
     assert 'tasks' in status['runtime'] and status['runtime']['observed_at'] > 0
+
+
+def test_disconnect_releases_encoded_frames(live):
+    service, _, game = live
+    service.screenshot(preview=True)
+    assert service.frames and service.encoded_frames
+
+    game.hwnd = 0
+    deadline = time.monotonic()+2
+    while service.status()['frame'] is not None and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert service.status()['frame'] is None
+    assert not service.encoded_frames
+
+def test_resolution_change_rejects_and_releases_stale_frame(live):
+    service, _, game = live
+    frame = service.frame()
+    service.screenshot(frame['id'], preview=True)
+    assert service.encoded_frames
+
+    game.capture_enabled = False
+    game.geometry = [0, 0, 1920, 1080]
+    with pytest.raises(LiveError):
+        service.screenshot(frame['id'], preview=True)
+
+    deadline = time.monotonic()+2
+    while service.status()['frame'] is not None and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert service.status()['frame'] is None
+    assert not service.encoded_frames
+
+
+def test_stop_releases_frames_and_rejects_late_publish(live):
+    service, _, game = live
+    service.screenshot(preview=True)
+    assert service.frames and service.encoded_frames
+
+    service.stop()
+    assert not service.frames and not service.encoded_frames
+    service.publish(game.image, game.hwnd, time.time()+1, game.geometry)
+    assert not service.frames and not service.encoded_frames
+
+
+def test_service_can_restart_after_stop(live):
+    service, _, game = live
+    old_session = service.session_id
+    service.stop()
+    service.start()
+    wait_for_frame(service)
+
+    assert service.started
+    assert service.server is not None
+    assert service.session_id == old_session
+    assert service.status()['capture_error'] == ''
+
+    service.stop()
+
+def test_service_does_not_restart_while_a_previous_monitor_is_blocked(tmp_path):
+    entered = threading.Event()
+    unblock = threading.Event()
+
+    class BlockingSnapshot(SubstituteGame):
+        def snapshot(self):
+            entered.set()
+            assert unblock.wait(5)
+            return super().snapshot()
+
+    game = BlockingSnapshot()
+    service = LiveDebugService(game, tmp_path/'live', interval=.05)
+    game.service = service
+    service.start()
+    assert entered.wait(2)
+    old_monitor = next(thread for thread in service.threads if thread.name == 'LiveMonitor')
+
+    service.stop()
+    assert old_monitor.is_alive()
+    with pytest.raises(LiveError, match='仍在退出'):
+        service.start()
+    assert not service.started
+    assert service.server is None
+    assert not (tmp_path/'live'/'session.json').exists()
+
+    unblock.set()
+    old_monitor.join(timeout=2)
+    assert not old_monitor.is_alive()
+
+    game.snapshot = SubstituteGame.snapshot.__get__(game)
+    service.start()
+    wait_for_frame(service)
+    service.stop()
+
+
+def test_observer_start_failure_rolls_back_service(tmp_path):
+    from src.live.service import LiveDebugService
+
+    class BrokenObserver(SubstituteGame):
+        stopped = False
+
+        def start_observing(self):
+            raise RuntimeError('observer startup failed')
+
+        def stop_observing(self):
+            self.stopped = True
+
+    game = BrokenObserver()
+    folder = tmp_path/'live'
+    service = LiveDebugService(game, folder, interval=.05)
+    game.service = service
+    with pytest.raises(RuntimeError, match='observer startup failed'):
+        service.start()
+
+    assert game.stopped
+    assert not service.started and not service.threads
+    assert not (folder/'session.json').exists()
+
+
+def test_session_publish_failure_closes_listener(tmp_path, monkeypatch):
+    from pathlib import Path
+    from src.live.service import LiveDebugService
+
+    game = SubstituteGame()
+    folder = tmp_path/'live'
+    service = LiveDebugService(game, folder, interval=.05)
+    original_write_text = Path.write_text
+
+    def fail_session_write(path, *args, **kwargs):
+        if path.name == 'session.json.tmp':
+            raise OSError('session write denied')
+        return original_write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'write_text', fail_session_write)
+    with pytest.raises(OSError, match='session write denied'):
+        service.start()
+
+    assert service.server is None and not service.started
+    assert not (folder/'session.json').exists()
+    assert not (folder/'session.json.tmp').exists()
+
+
+def test_http_thread_start_failure_rolls_back_service(tmp_path, monkeypatch):
+    import threading
+    from src.live.service import LiveDebugService
+
+    game = SubstituteGame()
+    folder = tmp_path/'live'
+    service = LiveDebugService(game, folder, interval=.05)
+    game.service = service
+    original_start = threading.Thread.start
+
+    def fail_http_start(thread):
+        if thread.name == 'LiveHTTP':
+            raise RuntimeError('HTTP thread start failed')
+        original_start(thread)
+
+    monkeypatch.setattr(threading.Thread, 'start', fail_http_start)
+    with pytest.raises(RuntimeError, match='HTTP thread start failed'):
+        service.start()
+
+    assert not service.started and not service.threads
+    assert not (folder/'session.json').exists()
+    assert service.server is None
+
+
+def test_observer_stop_failure_still_closes_service(live, monkeypatch):
+    service, _, game = live
+
+    def fail_stop():
+        raise RuntimeError('listener stop failed')
+
+    monkeypatch.setattr(game, 'stop_observing', fail_stop, raising=False)
+    service.stop()
+
+    assert not service.started
+    assert not (service.folder/'session.json').exists()
+
+
+def test_live_panel_preserves_monitor_start_error(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QApplication
+    from ok import og
+    from onedragon.utils import os_utils
+    from src.live import service as live_service
+    from src.tasks.live_debug_panel import LiveDebugPanel
+
+    class FailingService:
+        started = False
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError('monitor startup failed')
+
+    qt = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(og, 'my_app', SimpleNamespace(window_hwnd=lambda: 0))
+    monkeypatch.setattr(os_utils, 'get_work_dir', lambda: str(tmp_path))
+    monkeypatch.delenv('OK_ZZZ_LIVE_DEBUG', raising=False)
+    monkeypatch.setattr('sys.argv', ['main.py'])
+    monkeypatch.setattr(live_service, 'LiveDebugService', FailingService)
+    panel = LiveDebugPanel()
+    panel.timer.stop()
+    panel.refresh()
+    try:
+        panel.start()
+        assert 'monitor startup failed' in panel.status_label.text()
+        assert panel.start_button.isEnabled()
+        assert not panel.stop_button.isEnabled()
+    finally:
+        panel.deleteLater()
+        qt.processEvents()
 
 
 def test_readonly_battle_context_stops_without_controller():
@@ -533,6 +756,30 @@ def test_agent_request_file_starts_a_running_app_once(opt_in_panel):
     assert starts == [panel]
 
 
+def test_find_session_handles_session_disappearing_during_sort(tmp_path, monkeypatch):
+    from pathlib import Path
+    from src.live.client import find_session
+
+    session = tmp_path/'debug/live/session.json'
+    session.parent.mkdir(parents=True)
+    session.write_text('{}', encoding='utf-8')
+    original_stat = Path.stat
+    calls = 0
+
+    def remove_before_sort(path, *args, **kwargs):
+        nonlocal calls
+        if path == session:
+            calls += 1
+            if calls == 2:
+                path.unlink()
+                raise FileNotFoundError(path)
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'stat', remove_before_sort)
+    with pytest.raises(ValueError, match='没有运行中的实时调试接口'):
+        find_session(tmp_path)
+
+
 def test_client_enable_waits_for_the_requested_session(tmp_path):
     from src.live.client import enable_session
     folder = tmp_path/'debug/live'
@@ -567,6 +814,47 @@ def test_client_enable_reports_and_cleans_up_when_no_app_answers(tmp_path):
     assert not (tmp_path/'debug/live/request').exists()
 
 
+def test_save_frame_keeps_the_status_frame_when_capture_advances(tmp_path, monkeypatch):
+    client = LiveClient.__new__(LiveClient)
+    frames = {42: b'frame-42', 43: b'frame-43'}
+    current_id = 42
+
+    def request(path, *, binary=False):
+        nonlocal current_id
+        latest = current_id
+        current_id = 43  # A new frame arrives between the two requests.
+        if path == '/status':
+            return {'frame': {'id': latest, 'hwnd': 101}, 'control': False}
+        prefix, _, pinned = path.partition('?id=')
+        assert prefix == '/frame.png' and binary
+        selected = int(pinned) if pinned else latest
+        return frames[selected], {'X-Frame-Id': str(selected)}
+
+    monkeypatch.setattr(client, 'request', request)
+    destination = tmp_path/'frame.png'
+    result = client.save_frame(destination)
+    saved = json.loads(destination.with_suffix('.json').read_text(encoding='utf-8'))
+
+    assert destination.read_bytes() == frames[42]
+    assert result['frame_id'] == saved['image_frame_id'] == saved['status']['frame']['id'] == 42
+
+
+@pytest.mark.parametrize(('frame', 'error'), [
+    (None, '尚无游戏画面'),
+    ({'id': 42}, '截图帧与状态帧不一致'),
+])
+def test_save_frame_does_not_write_output_without_a_matching_frame(tmp_path, frame, error):
+    client = LiveClient.__new__(LiveClient)
+    client.request = Mock(side_effect=[{'frame': frame}, (b'other-frame', {'X-Frame-Id': '43'})])
+    destination = tmp_path/'frame.png'
+
+    with pytest.raises(ValueError, match=error):
+        client.save_frame(destination)
+
+    assert not destination.exists()
+    assert not destination.with_suffix('.json').exists()
+
+
 def test_live_preview_rejects_frozen_capture_and_stops_inputs(monkeypatch):
     import numpy as np
     from ok import og
@@ -588,6 +876,7 @@ def test_live_preview_rejects_frozen_capture_and_stops_inputs(monkeypatch):
     monkeypatch.setattr(og, 'executor', executor)
     monkeypatch.setattr(og, 'my_app', SimpleNamespace(context_if_ready=lambda: context))
     monkeypatch.setattr(live_runtime.win32gui, 'IsWindow', lambda hwnd: hwnd == 101)
+    monkeypatch.setattr(live_runtime.win32gui, 'IsWindowVisible', lambda hwnd: True)
     monkeypatch.setattr(live_runtime.win32gui, 'IsIconic', lambda hwnd: False)
     monkeypatch.setattr(live_runtime.win32gui, 'GetClientRect', lambda hwnd: (0, 0, 640, 360))
     monkeypatch.setattr(live_runtime.win32gui, 'GetWindowText', lambda hwnd: 'game')
@@ -639,3 +928,22 @@ def test_analyze_uses_the_frames_source_size_for_hud_alignment(ctx, monkeypatch)
     command = {'op': 'analyze', 'ocr': False}
     assert runtime.analyze(frame, command, (3024, 1898))['attack_hud_visible'] is True
     assert runtime.analyze(frame, command, (1920, 1080))['attack_hud_visible'] is False
+
+@pytest.mark.parametrize(('visible', 'minimized', 'expected_hwnd'), [
+    (False, False, 0),
+    (True, True, 0),
+    (True, False, 101),
+])
+def test_live_runtime_target_requires_a_visible_non_minimized_window(monkeypatch, visible, minimized,
+                                                                    expected_hwnd):
+    from src.live import runtime as live_runtime
+
+    monkeypatch.setattr(live_runtime.win32gui, 'IsWindow', lambda hwnd: hwnd == 101)
+    monkeypatch.setattr(live_runtime.win32gui, 'IsWindowVisible', lambda hwnd: visible)
+    monkeypatch.setattr(live_runtime.win32gui, 'IsIconic', lambda hwnd: minimized)
+    monkeypatch.setattr(live_runtime.win32gui, 'GetClientRect', lambda hwnd: (0, 0, 1920, 1080))
+    monkeypatch.setattr(live_runtime.win32gui, 'GetWindowText', lambda hwnd: 'game')
+    monkeypatch.setattr(live_runtime.win32gui, 'GetForegroundWindow', lambda: 0)
+    runtime = live_runtime.GameRuntime(SimpleNamespace(window_hwnd=lambda: 101), None)
+
+    assert runtime.target()['hwnd'] == expected_hwnd

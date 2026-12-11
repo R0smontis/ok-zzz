@@ -166,6 +166,30 @@ def test_transport_opens_map_from_verified_hollow_overworld(monkeypatch):
     op.ctx.controller.btn_press.assert_called_once_with('xbox_back', press_time=.12)
 
 
+def test_background_screen_route_return_uses_controller_instead_of_window_click(monkeypatch):
+    import onedragon.base.operation.operation as operation_module
+    op = operation(Transport)
+    route = SimpleNamespace(can_go=True, node_list=[SimpleNamespace(
+        from_area='按钮-返回', to_screen='大世界-普通')])
+    op.ctx.screen_loader = SimpleNamespace(
+        get_screen_route=Mock(return_value=route),
+        update_current_screen_name=Mock(),
+    )
+    op._goto_screen_debounce_source = None
+    op._goto_screen_debounce_start_time = 0
+    op._goto_screen_loading = False
+    op._goto_screen_loading_start_time = 0
+    monkeypatch.setattr(operation_module.screen_utils, 'get_match_screen_name',
+                        lambda *_args, **_kwargs: '菜单-更多功能')
+    op.round_by_find_and_click_area = Mock()
+
+    result = op.round_by_goto_screen(screen=op.last_screenshot, screen_name='大世界-普通')
+
+    assert result.result == R.WAIT
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_b', press_time=.12)
+    op.round_by_find_and_click_area.assert_not_called()
+
+
 def test_return_world_uses_pad_map_open_not_ignored_mouse(monkeypatch):
     from zzz_od.operation.back_to_normal_world import BackToNormalWorld
     import src.navigation.map as nav

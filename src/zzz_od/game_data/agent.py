@@ -38,6 +38,7 @@ class DmgTypeEnum(Enum):
     ICE = '冰属性'
     WIND = '风属性'
     LUMIFLUX = '流明属性'
+    LIAOYUAN = '燎源属性'
     UNKNOWN = '未知'
 
     @classmethod
@@ -556,16 +557,16 @@ class AgentEnum(Enum):
                 '蕾米埃尔-浮晖',
                 AgentStateCheckWay.FOREGROUND_COLOR_RANGE_LENGTH,
                 template_id='remielle_floating_radiance',
-                hsv_color=(150, 255, 255),
-                hsv_color_diff=(30, 255, 200),
+                hsv_color=(143, 140, 174),
+                hsv_color_diff=(7, 37, 81),
                 max_length=100,
             ),
             AgentStateDef(
                 '蕾米埃尔-虚曜',
                 AgentStateCheckWay.COLOR_RANGE_CONNECT,
                 template_id='remielle_voidflare',
-                hsv_color=(150, 255, 255),
-                hsv_color_diff=(30, 255, 200),
+                hsv_color=(150, 73, 222),
+                hsv_color_diff=(1, 62, 34),
                 connect_cnt=1,
             ),
         ],
@@ -587,3 +588,41 @@ class AgentEnum(Enum):
                    ])
 
     ROXY = Agent('roxy', '洛克茜', RareTypeEnum.S, AgentTypeEnum.STUN, DmgTypeEnum.WIND, ['roxy'])
+
+    PHOENIX = Agent('phoenix', '菲欧妮', RareTypeEnum.S, AgentTypeEnum.ANOMALY, DmgTypeEnum.FIRE,
+                    ['phoenix', 'phoenix_daydream_complex', 'phoenix_the_illness_called_life'],
+                    state_list=[
+                        AgentStateDef('菲欧妮-燔焰', AgentStateCheckWay.FOREGROUND_COLOR_RANGE_LENGTH,
+                                      template_id='phoenix', hsv_color=(4, 128, 255),
+                                      hsv_color_diff=(9, 128, 55), max_length=120),
+                        AgentStateDef('菲欧妮-升变', AgentStateCheckWay.COLOR_RANGE_CONNECT,
+                                      template_id='phoenix_pp', hsv_color=(10, 128, 255),
+                                      hsv_color_diff=(10, 128, 20), connect_cnt=4),
+                    ])
+
+    SEVERIAN = Agent('severian', '赛维里安', RareTypeEnum.S, AgentTypeEnum.ATTACK, DmgTypeEnum.WIND,
+                     ['severian', 'severianskin'],
+                     state_list=[AgentStateDef('赛维里安-流息', AgentStateCheckWay.FOREGROUND_COLOR_RANGE_LENGTH,
+                                               template_id='severian', hsv_color=(19, 125, 220),
+                                               hsv_color_diff=(6, 50, 30), max_length=150)])
+
+    SUNBRINGER = Agent('sunbringer', '挽昼', RareTypeEnum.S, AgentTypeEnum.ARMORER, DmgTypeEnum.LIAOYUAN,
+                       ['sunbringer_eldreda', 'sunbringer_lindverne', 'sunbringer_dracaene',
+                        'sunbringer_eldreda_moonlit_promenade', 'sunbringer_lindverne_moonlit_promenade',
+                        'sunbringer_dracaene_moonlit_promenade'],
+                       state_list=[
+                           AgentStateDef('挽昼-怨火', AgentStateCheckWay.FOREGROUND_COLOR_RANGE_LENGTH,
+                                         template_id='sunbringer_rage', hsv_color=(100, 255, 255),
+                                         hsv_color_diff=(30, 120, 120), max_length=100),
+                           AgentStateDef('挽昼-残痕', AgentStateCheckWay.COLOR_RANGE_CONNECT,
+                                         template_id='sunbringer_scar', hsv_color=(179, 255, 255),
+                                         hsv_color_diff=(30, 120, 50), connect_cnt=5, min_value_trigger_state=0),
+                       ])
+
+    ROBIN = Agent('robin', '知更鸟', RareTypeEnum.S, AgentTypeEnum.DEFENSE, DmgTypeEnum.ETHER,
+                  ['robin', 'robin_cosmic_beat'],
+                  state_list=[AgentStateDef('知更鸟-星耀值', AgentStateCheckWay.FOREGROUND_COLOR_RANGE_LENGTH,
+                                            template_id='robin_star', hsv_color=(100, 30, 100),
+                                            hsv_color_diff=(15, 20, 100), max_length=160)])
+
+    KAFKA = Agent('kafka', '卡芙卡', RareTypeEnum.S, AgentTypeEnum.ANOMALY, DmgTypeEnum.ELECTRIC, ['kafka'])

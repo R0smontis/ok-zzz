@@ -28,7 +28,7 @@ class OpenAndEnterGame(Operation):
 
     @node_from(from_name='打开游戏')
     @node_notify(when=NotifyTiming.CURRENT_FAIL, detail=True)
-    @operation_node(name='进入游戏')
+    @operation_node(name='进入游戏', screenshot_before_round=False)
     def enter_game(self) -> OperationRoundResult:
         from zzz_od.operation.enter_game.enter_game import EnterGame
         op = EnterGame(self.ctx)

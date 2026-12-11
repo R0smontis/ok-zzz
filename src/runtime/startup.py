@@ -46,6 +46,16 @@ def prepare_runtime_directory():
     return work
 
 
+def prepare_source_directory():
+    """Make source execution resolve Config files from the repository root."""
+    if getattr(sys, 'frozen', False):
+        return None
+    root = Path(__file__).resolve().parents[2]
+    import os
+    os.chdir(root)
+    return root
+
+
 def ensure_output_streams(output_path=None):
     # Windowed PyInstaller bootloaders intentionally provide no stdio handles.
     # Dependencies still print and create StreamHandlers during initialization.

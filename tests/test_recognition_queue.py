@@ -61,6 +61,7 @@ def test_battle_dispatch_uses_single_flight_for_every_detection(monkeypatch):
     battle.check_quick_assist=Mock();battle.check_switch_backup=Mock()
     battle.state_record_service=Mock();battle.auto_op=None;battle.auto_ultimate_enabled=True
     battle.directional_ultimate=None
+    battle._blocked_buttons = set()
     battle.recognition_checks=SingleFlightChecks()
     cpu=Mock()
     cpu.submit.side_effect=lambda *a:Future()

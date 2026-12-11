@@ -83,6 +83,8 @@ def collect_round_garbage() -> None:
 class BagelApp(ZApplication):
     """支持出生点收集并按成功入仓局数循环。"""
 
+    MAX_UNSUPPORTED_SPAWN_ROUNDS: int = 4
+    """同一任务连续未命中已开启路线的局数上限；避免无限进退空跑。"""
     STATUS_ANCHOR_SKIP: str = '出生点没有可执行路线，退出重开'
     STATUS_A: str = '已进入局内，开始识别出生点'
     STATUS_RECORD = '开始录制路线'
@@ -105,6 +107,8 @@ class BagelApp(ZApplication):
         )
         self.config: BagelConfig = config
         self.attempts: int = 0
+        self._unsupported_spawn_rounds: int = 0
+        """连续没有命中已开启路线的局数；命中支持路线后清零。"""
         self.success_rounds: int = 0
         self.rounds_since_sell: int = 0
         self.empty_rounds: int = 0
@@ -308,6 +312,7 @@ class BagelApp(ZApplication):
         """新任务重置计数；子操作切换和暂停恢复不调用此初始化。"""
         super().handle_init()
         self.attempts = 0
+        self._unsupported_spawn_rounds = 0
         self.success_rounds = 0
         self.rounds_since_sell = 0
         self.empty_rounds = 0
@@ -513,7 +518,7 @@ class BagelApp(ZApplication):
     @node_from(from_name='自动购买房卡', status='购买房卡成功', ignore_status=False)
     @operation_node(name='零携带入场', screenshot_before_round=False)
     def enter(self) -> OperationRoundResult:
-        """非支持出生点可继续重开，不受尝试次数限制。"""
+        """入场次数按实际局内 HUD 计数；无路线出生点最多连续重开四次。"""
         self.screenshot()
         allow_clear_loadout = self.initial_clear_pending and not self.config.is_record
         # 资格在调用入场前消耗，不能等出生识别增加 attempts 才关闭。
@@ -744,11 +749,7 @@ class BagelApp(ZApplication):
     @node_from(from_name='执行局内流程', status=STATUS_ANCHOR_SKIP)
     @operation_node(name='退出非支持局', screenshot_before_round=False)
     def exit_unsupported(self) -> OperationRoundResult:
-        """出生点没有可执行路线：空跑退出，失败时留图。
-
-        路线执行器识别到的出生点不在已登记范围内，或该出生点没有开启路线时也走这里，
-        退出去重开，不计成功，也不计入连续失败。
-        """
+        """出生点没有可执行路线时安全退出；连续四次未命中后返回入口并停止。"""
         self._stats.set_outcome(stats.OUTCOME_UNSUPPORTED)
         self._stats.set_income(0)
         return self.round_by_op_result(BagelExit(self.ctx).execute())
@@ -760,6 +761,13 @@ class BagelApp(ZApplication):
         """返回主页面后开下一局；大世界落点由入场操作重建入口。"""
         result = BagelReturn(self.ctx).execute()
         self._record_route(self._stats.finish_round())
+        if result.success and self._unsupported_spawn_rounds >= self.MAX_UNSUPPORTED_SPAWN_ROUNDS:
+            reason = (
+                f'连续 {self._unsupported_spawn_rounds} 局未命中已开启路线，'
+                '已退出并返回贝果入口，停止重开'
+            )
+            log.error('贝果出生点重选上限：%s', reason)
+            return self.round_fail(reason)
         return (
             self._finish_failed_round(result, '返回入口') if self.failure_retry_pending
             else self.round_by_op_result(result)
@@ -829,13 +837,20 @@ class BagelApp(ZApplication):
         if walker.last_screenshot is not None:
             self.last_screenshot = walker.last_screenshot
             self.last_screenshot_time = walker.last_screenshot_time
+        if outcome.status == BagelRouteWalker.STATUS_ANCHOR_MISS:
+            self._unsupported_spawn_rounds += 1
+            log.warning(
+                '贝果出生点未命中已开启路线：连续 %s/%s 局',
+                self._unsupported_spawn_rounds, self.MAX_UNSUPPORTED_SPAWN_ROUNDS,
+            )
+        else:
+            self._unsupported_spawn_rounds = 0
         if outcome.success:
             if outcome.status == BagelRouteWalker.STATUS_DONE:
                 return self.round_success(BagelRouteWalker.STATUS_DONE)
             return self.round_fail('路线执行提前结束，未确认全部路线完成', data=outcome.status)
         if not outcome.success and outcome.status == BagelRouteWalker.STATUS_ANCHOR_MISS:
-            # 出生点不在已登记范围内或没有开启路线，属于换一局重开，
-            # 不是整体失败；走非支持出生点那条退出重开的路。
+            # 出生点未命中路线时退出重开；次数由连续未支持出生点保护器限制。
             return self.round_success(self.STATUS_ANCHOR_SKIP)
         if not outcome.success and outcome.status == BagelOperation.STATUS_EXTRACTED:
             # 撤离结算和失败结算版式相同、只差标题；撤离按正常局退出到仓库，不计失败。
@@ -929,6 +944,9 @@ class BagelApp(ZApplication):
             self.screenshot()
             if extracted.success:
                 log.info('贝果撤离：锚点撤离成功，结算页已出现')
+            elif extracted.status == BagelOperation.STATUS_DEFEATED:
+                log.warning('贝果撤离：已确认 DEFEAT 结算，转入失败局结算')
+                return self.round_fail(BagelOperation.STATUS_DEFEATED, data=extracted.data)
             else:
                 log.warning('贝果撤离：锚点撤离未完成（%s），回退暂停退出（仅保留安全箱）', extracted.status)
         self._record_round_income(read_hud=True)
@@ -1022,6 +1040,7 @@ class BagelApp(ZApplication):
     @node_from(from_name='执行局内流程', success=False, status=ZApplication.STATUS_TIMEOUT)
     @node_from(from_name='执行局内流程', success=False, status=BagelOperation.STATUS_CONTAINER_FAILED)
     @node_from(from_name='执行局内流程', success=False, status=BagelOperation.STATUS_DEFEATED)
+    @node_from(from_name='正常局退出', success=False, status=BagelOperation.STATUS_DEFEATED)
     @node_from(from_name='执行局内流程', success=False, status=BagelOperation.STATUS_INTERRUPTED)
     @operation_node(name='失败局退出', screenshot_before_round=False)
     def exit_after_defeat(self) -> OperationRoundResult:

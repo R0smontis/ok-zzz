@@ -142,12 +142,18 @@ def test_anchor_prompt_visible_with_exact_text():
     assert anchor_prompt_visible(ctx, None) is True
 
 
-def test_anchor_prompt_visible_with_ocr_misread():
-    """640 宽帧把「锚」读成「锁」：LCS 0.6 仍命中。"""
+@pytest.mark.parametrize('confusion', ['锁', '错'])
+def test_anchor_prompt_visible_with_ocr_misread(confusion):
+    """低分辨率 OCR 会把「锚」误读为「锁」或「错」，其他字仍须匹配。"""
     ctx = _ctx_with_rows([
-        ((1300, 500, 1600, 540), '长按 A 撤离锁点·高塔'),
+        ((1300, 500, 1600, 540), f'长按 A 撤离{confusion}点·高塔'),
     ])
     assert anchor_prompt_visible(ctx, None) is True
+
+@pytest.mark.parametrize('text', ['撤离点', '前往撤离点位'])
+def test_anchor_prompt_invisible_for_generic_extraction_text(text):
+    ctx = _ctx_with_rows([((1300, 500, 1600, 540), text)])
+    assert anchor_prompt_visible(ctx, None) is False
 
 
 def test_anchor_prompt_invisible_for_container_prompt():
@@ -383,6 +389,47 @@ def test_extract_constants():
     assert BagelExtract.STATUS_HOLD_TIMEOUT == '撤离长按超时'
     assert BagelExtract.STATUS_COUNTDOWN_TIMEOUT == '撤离倒计时超时'
 
+@pytest.mark.parametrize(('title', 'success'), [('VICTORY', True), ('DEFEAT', False)])
+def test_hold_anchor_routes_existing_result_by_title(title, success):
+    """结算按标题分流；长按仍在进行时，先释放交互键。"""
+    op = _extract_op()
+    op._hold_started = 1.0
+    op._release_interact = Mock()
+    op.bagel_result = Mock(return_value=title)
+    op.round_success = Mock(return_value='success-result')
+    op.round_fail = Mock(return_value='fail-result')
+
+    result = BagelExtract.hold_anchor(op)
+
+    op._release_interact.assert_called_once_with()
+    if success:
+        assert result == 'success-result'
+        op.round_success.assert_called_once_with('已到贝果结算')
+        op.round_fail.assert_not_called()
+    else:
+        assert result == 'fail-result'
+        op.round_fail.assert_called_once_with(
+            BagelExtract.STATUS_DEFEATED, data=f'撤离后出现 {title} 结算')
+        op.round_success.assert_not_called()
+
+@pytest.mark.parametrize(('title', 'success'), [('VICTORY', True), ('DEFEAT', False)])
+def test_wait_countdown_routes_existing_result_by_title(title, success):
+    op = _extract_op()
+    op.bagel_result = Mock(return_value=title)
+    op.round_success = Mock(return_value='success-result')
+    op.round_fail = Mock(return_value='fail-result')
+
+    result = BagelExtract.wait_countdown(op)
+
+    if success:
+        assert result == 'success-result'
+        op.round_success.assert_called_once_with('撤离成功')
+        op.round_fail.assert_not_called()
+    else:
+        assert result == 'fail-result'
+        op.round_fail.assert_called_once_with(
+            BagelExtract.STATUS_DEFEATED, data=f'撤离后出现 {title} 结算')
+        op.round_success.assert_not_called()
 
 # ── app 层预算构造 ────────────────────────────────────
 

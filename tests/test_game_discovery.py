@@ -104,6 +104,16 @@ def test_unique_discovery_saves_device_and_account_paths(tmp_path):
     assert account.game_path == str(exe)
 
 
+def test_valid_account_path_repairs_stale_device_path(tmp_path):
+    exe = game(tmp_path, 'account')
+    device_manager = manager(r'\miHoYo Launcher\games\ZenlessZoneZero Game\ZenlessZoneZero.exe')
+    account = SimpleNamespace(game_path=str(exe))
+
+    assert discovery.configure_game_path(device_manager, account) == str(exe)
+    assert device_manager.config['pc_full_path'] == str(exe)
+    assert device_manager.device_dict['pc']['full_path'] == str(exe)
+
+
 @pytest.mark.parametrize('existing', ['D:/custom/ZenlessZoneZero.exe', 'D:/missing/user-choice.exe'])
 def test_existing_user_settings_are_never_overwritten(tmp_path, existing):
     exe = game(tmp_path, 'game')

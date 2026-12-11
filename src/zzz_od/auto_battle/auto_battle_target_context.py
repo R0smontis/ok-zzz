@@ -42,6 +42,8 @@ class AutoBattleTargetContext:
 
         # 从数据定义加载所有启用的检测任务
         self.tasks: List[DetectionTask] = [task for task in DETECTION_TASKS if task.enabled]
+        self.boss_states = tuple(state.state_name for task in self.tasks if task.task_id == 'boss_avatar'
+                                 for state in task.state_definitions)
 
         # 动态初始化计时器和间隔
         self._last_check_times: Dict[str, float] = {task.task_id: 0 for task in self.tasks}

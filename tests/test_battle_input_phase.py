@@ -153,3 +153,25 @@ def test_frame_interval_is_left_to_the_framework_trigger(initialized_assistant, 
     assert presence.call_count == 1
     task.run()  # 时钟未前进：旧实现会在这里整拍跳过
     assert presence.call_count == 2
+
+
+def test_boss_interaction_keeps_existing_lease_and_only_its_keys(initialized_assistant):
+    task, ctx, _, presence = initialized_assistant()
+    presence.return_value = '锁定敌人'
+    task.run()
+    assert task._actions_running
+    deadline = task._input_until
+
+    battle = ctx.auto_battle_context
+    battle.is_normal_attack_btn_available.return_value = False
+    battle.match_boss_blocked_buttons.return_value = (True, True)
+    task.run()
+    assert task._action_allowed('switch_next')
+    assert task._action_allowed('normal_attack')
+    assert not task._action_allowed('ultimate')
+    assert not task._action_allowed('move_w')
+    assert task._input_until == deadline
+
+    battle.match_boss_blocked_buttons.return_value = (False, False)
+    task.run()
+    assert not task._input_allowed()

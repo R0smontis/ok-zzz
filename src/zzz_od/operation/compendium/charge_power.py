@@ -42,5 +42,6 @@ def remember_battle_charge(operation, screen_name, remaining_area, required_area
 def consume_battle_charge(operation):
     app = getattr(operation, 'charge_plan_app', None)
     cost = getattr(operation, '_battle_charge_cost', None)
-    if app is not None and cost is not None:
-        app.record_battle_charge(cost)
+    if app is not None:
+        # 即使费用未读出，调用者已核验的胜利仍须计入本次挑战。
+        app.record_battle_charge(cost or 0)

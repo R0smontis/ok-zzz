@@ -78,9 +78,82 @@ def _menu(op, rect):
     return Rect(floor(x1), floor(y1), ceil(x2), ceil(y2))
 
 
+_HUB_STATION = Rect(70, 395, 465, 825)
+_GUIDE_HINT = Rect(1220, 25, 1860, 175)
+
+
+def _guide_hint(op, screen):
+    return ''.join(_words(op, screen, _GUIDE_HINT))
+
+
 def hub_visible(op, screen):
-    return ('前往空洞' in _words(op, screen, _HUB_GO)
-            and any(word.startswith('迷宫诡域') for word in _words(op, screen, _HUB)))
+    if '前往空洞' not in _words(op, screen, _HUB_GO):
+        return False
+    # New seasons replace the old title with 新人指南. Require independent station
+    # controls, and reject the instructional overlay even when the hub shines through it.
+    hint = _guide_hint(op, screen)
+    if '下一步' in hint or '点击打开新人指南' in hint:
+        return False
+    if any(word.startswith('迷宫诡域') for word in _words(op, screen, _HUB)):
+        return True
+    station = set(_words(op, screen, _HUB_STATION))
+    return {'智造工坊', '研发中心', '仓储枢纽'}.issubset(station)
+
+
+def handle_entry_overlay(op, screen):
+    """Advance only observed Bagel onboarding pages; unknown dialogs stay untouched."""
+    from onedragon.utils.log_utils import log
+    hint = _guide_hint(op, screen)
+    header = ''.join(_words(op, screen, Rect(150, 15, 520, 100)))
+    button = None
+    hold = .12
+    if '新人指南' in header or '图文指南' in header:
+        if '点击打开新人指南' in hint:
+            button, hold = 'lb', 1.0
+        elif '点击查看详细教学' in hint and '下' in hint:
+            button = 'y'
+        elif '下' in hint and any(text in hint for text in (
+                '新人指南功能已开放', '为了调查员新人更快上手',
+                '指南分为多个阶段', '完成阶段所需委托数量',
+                '完成阶段后', '完成委托后')):
+            button = 'a'
+        elif (getattr(op, '_bagel_guide_started', False) is True
+              and '图文指南' in header and not ('下' in hint or '点击' in hint)):
+            content = ''.join(_words(op, screen, Rect(180, 185, 1760, 560)))
+            if ('出售物资' in content and '在研究站出售物资' in content
+                    or '第1阶段' in content and '委托进度' in content):
+                button = 'b'
+        if button:
+            op._bagel_guide_started = True
+    if button is None:
+        # End-of-season report: only the two observed report layouts with their
+        # exact action labels; never accept a generic confirmation dialog.
+        title = ''.join(_words(op, screen, Rect(640, 195, 1640, 265)))
+        if '迷宫诡域' in title:
+            body = ''.join(_words(op, screen, Rect(710, 275, 1700, 875)))
+            footer = ''.join(_words(op, screen, Rect(790, 885, 1140, 970)))
+            if ('赛季数据' in body and '赛季标签' in body and '下一页' in footer
+                    or 'Z级贵重物品' in body and '确认' in footer):
+                button = 'a'
+        if button is None:
+            title = ''.join(_words(op, screen, Rect(250, 230, 920, 350)))
+            tabs = set(_words(op, screen, Rect(940, 210, 1690, 300)))
+            footer = ''.join(_words(op, screen, Rect(650, 795, 1260, 875)))
+            if ('迷宫诡域' in title and {'活动', '地图', '基建', '模式'}.issubset(tabs)
+                    and '关闭' in footer and '前往' in footer):
+                button = 'b'
+    if button is None:
+        return None
+    now = time.monotonic()
+    if now - op.__dict__.get('_bagel_intro_pressed_at', -100) < 1.2:
+        return op.round_wait('等待贝果引导切换', wait=.3)
+    if bump(op, '_bagel_intro_presses', 20):
+        return op.round_fail('贝果引导未能结束，停止并保留现场')
+    op._bagel_intro_pressed_at = now
+    log.info('贝果入口引导：已核验页面，手柄 %s', button.upper())
+    if not press(op.ctx, button, hold):
+        return op.round_retry('贝果引导输入未送达', wait=.5)
+    return op.round_wait('处理贝果入口引导，等待新画面', wait=.6)
 
 
 def map_selection(op, screen):

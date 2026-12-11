@@ -91,16 +91,16 @@ def test_unselected_or_disabled_queue_is_not_success(daily_context):
 
 def test_completed_records_are_skipped_with_explicit_no_work_result(daily_context):
     ctx,factories=daily_context
-    ctx.run_context.get_group_config(1).set_app_enable('email',True)
+    ctx.run_context.get_group_config(1).set_app_enable('coffee',True)
     record=SimpleNamespace(check_and_update_status=Mock(),is_done=True)
-    factories['email'].get_run_record.return_value=record
+    factories['coffee'].get_run_record.return_value=record
     app=queue(ctx)
     app.switch_instance()
     drain_account(app)
     assert app.finish().is_success
     assert '本次无需执行' in app.finish().status
     record.check_and_update_status.assert_called_once()
-    factories['email'].create_application.return_value.execute.assert_not_called()
+    factories['coffee'].create_application.return_value.execute.assert_not_called()
 
 
 @pytest.mark.parametrize('failure',['result','exception','initialization'])
@@ -213,3 +213,25 @@ def test_stopped_daily_does_not_finalize_or_report_completion(daily_context,task
     task._run_application()
     assert task.info['执行结果']=='已停止，尚未完成一条龙'
     finalizer.assert_not_called()
+
+
+@pytest.mark.parametrize('app_id', ['city_fund', 'ridu_weekly', 'engagement_reward', 'email'])
+def test_reward_apps_recheck_live_rewards_even_after_prior_success(daily_context, app_id):
+    ctx, factories = daily_context
+    app = SimpleNamespace(op_name=app_id, execute=Mock(return_value=OperationResult(True, '已核验奖励')))
+    record = SimpleNamespace(check_and_update_status=Mock(), is_done=True)
+    if app_id in factories:
+        factory = factories[app_id]
+        factory.create_application.return_value = app
+        factory.get_run_record.return_value = record
+    else:
+        factory = SimpleNamespace(app_id=app_id, app_name=app_id, default_group=True, priority=20,
+            need_notify=False, create_application=Mock(return_value=app), get_run_record=Mock(return_value=record))
+        ctx.run_context.registry_application(factory)
+    ctx.run_context.get_group_config(1).set_app_enable(app_id, True)
+    run = queue(ctx)
+    run.switch_instance()
+    drain_account(run)
+    assert run.finish().is_success
+    app.execute.assert_called_once()
+    assert run._skipped_done_count == 0

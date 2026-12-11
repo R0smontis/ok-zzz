@@ -78,6 +78,7 @@ class AutoBattleContext:
         self._op_cache: dict[str, AutoBattleOperator] = {}  # 缓存自动战斗配置
         from src.runtime.recognition_queue import SingleFlightChecks
         self.recognition_checks = SingleFlightChecks()
+        self._blocked_buttons: set[str] = set()
 
         # 识别区域
         self._check_distance_area: ScreenArea | None = None
@@ -218,6 +219,7 @@ class AutoBattleContext:
         """
         清空所有之前检测到的状态
         """
+        self._blocked_buttons.clear()
         # 获取当前策略实际使用的状态ID，而不是所有可能的状态
         if self.auto_op is None:
             return
@@ -628,6 +630,7 @@ class AutoBattleContext:
         attack_hud_visible: bool | None = None,
         chain_ui_visible: bool | None = None,
         hud_screen: MatLike | None = None,
+        blocked_buttons: tuple[bool, bool] | None = None,
     ) -> bool:
         """
         识别战斗状态的总入口
@@ -635,22 +638,28 @@ class AutoBattleContext:
         """
         if hud_screen is None:
             hud_screen = screen
-        in_battle = (self.is_normal_attack_btn_available(hud_screen) if attack_hud_visible is None
-                     else attack_hud_visible)
+        normal_attack = (self.is_normal_attack_btn_available(hud_screen) if attack_hud_visible is None
+                         else attack_hud_visible)
+        if passive or self.auto_op is None:
+            blocked_buttons = (False, False)
+        elif blocked_buttons is None:
+            blocked_buttons = self.match_boss_blocked_buttons(hud_screen, screenshot_time)
+        self._update_blocked_button_states(blocked_buttons, screenshot_time)
+        in_battle = normal_attack or blocked_buttons[0]
         self.last_check_in_battle = in_battle
         pending = self.directional_ultimate
         if pending is not None:
             geometry = getattr(self.ctx.controller, 'frame_geometry', None)
-            pending.observe(screen, screenshot_time, in_battle,
+            pending.observe(screen, screenshot_time, normal_attack,
                             geometry['source'] if geometry else (1920, 1080))
         # Dedicated role handlers must skip the entire ultimate branch when
         # disabled, including its animation wait and attempt cooldown.
         self.state_record_service.update_state(StateRecord(
             '自定义-自动终结技启用', screenshot_time,
-            is_clear=not (in_battle and self.auto_ultimate_enabled)))
-        record_event('battle_state', captured_at=screenshot_time, attack_hud_visible=in_battle,
+            is_clear=not (normal_attack and self.auto_ultimate_enabled)))
+        record_event('battle_state', captured_at=screenshot_time, attack_hud_visible=normal_attack,
                      passive=passive, operator_running=bool(getattr(self.auto_op, 'is_running', False)))
-        if in_battle:
+        if normal_attack:
             self.state_record_service.update_state(
                 StateRecord(BattleStateEnum.STATUS_NORMAL_ATTACK_READY.value, screenshot_time))
         else:
@@ -683,7 +692,7 @@ class AutoBattleContext:
 
             if not passive:
                 # 目标状态
-                submit_check('target', _battle_state_check_executor, self.target_context.run_all_checks, screen, screenshot_time)
+                submit_check('target', _battle_state_check_executor, self.target_context.run_all_checks, hud_screen, screenshot_time)
 
                 # 快速支援
                 submit_check('quick_assist', _battle_state_check_executor, self.check_quick_assist, hud_screen, screenshot_time)
@@ -830,19 +839,8 @@ class AutoBattleContext:
         """
         prefix = 'avatar_chain_'
         for agent, specific_template_id in possible_agents:
-            # 上次识别过的模板 ID，接着用
-            if specific_template_id:
-                template_to_check = prefix + specific_template_id
-                mrl = self.ctx.tm.match_template(img, 'battle', template_to_check, threshold=0.8)
-                if mrl.max is not None:
-                    return agent
-            # 没有上次识别过的模板 ID，匹配所有可能的模板 ID
-            else:
-                for template_id in agent.template_id_list:
-                    template_to_check = prefix + template_id
-                    mrl = self.ctx.tm.match_template(img, 'battle', template_to_check, threshold=0.8)
-                    if mrl.max is not None:
-                        return agent
+            if self._match_assist_portrait(img, prefix, agent, specific_template_id):
+                return agent
 
         return None
 
@@ -987,21 +985,22 @@ class AutoBattleContext:
         """
         prefix = 'avatar_quick_'
         for agent, specific_template_id in possible_agents:
-            # 上次识别过的模板 ID，接着用
-            if specific_template_id:
-                template_to_check = prefix + specific_template_id
-                mrl = self.ctx.tm.match_template(img, 'battle', template_to_check, threshold=0.8)
-                if mrl.max is not None:
-                    return agent
-            # 没有上次识别过的模板 ID，匹配所有可能的模板 ID
-            else:
-                for template_id in agent.template_id_list:
-                    template_to_check = prefix + template_id
-                    mrl = self.ctx.tm.match_template(img, 'battle', template_to_check, threshold=0.8)
-                    if mrl.max is not None:
-                        return agent
+            if self._match_assist_portrait(img, prefix, agent, specific_template_id):
+                return agent
 
         return None
+
+    def _match_assist_portrait(self, img: MatLike, prefix: str, agent: Agent, known_skin: str | None) -> bool:
+        def matches(template_id: str) -> bool:
+            name = prefix + template_id
+            if self.ctx.template_loader.get_template('battle', name) is None:
+                return False
+            return self.ctx.tm.match_template(img, 'battle', name, threshold=0.8).max is not None
+
+        # A skin recognized in the battle HUD may not have a portrait for this prompt.
+        if known_skin and matches(known_skin):
+            return True
+        return any(matches(skin) for skin in agent.template_id_list if skin != known_skin)
 
     def _check_battle_end(self, screen: MatLike, screenshot_time: float,
                           check_battle_end_normal_result: bool,
@@ -1158,6 +1157,43 @@ class AutoBattleContext:
         mrl = self.ctx.tm.match_template(part, 'battle', 'btn_normal_attack',
                                          threshold=0.9)
         return mrl.max is not None
+
+    def match_boss_blocked_buttons(self, screen: MatLike, screenshot_time: float) -> tuple[bool, bool]:
+        """Match normal/ultimate locks only on a recently verified boss HUD."""
+        if self.auto_op is None:
+            return False, False
+        usage = self.auto_op.usage_states
+        normal = BattleStateEnum.STATUS_NORMAL_ATTACK_BAN.value in usage
+        ultimate = BattleStateEnum.STATUS_ULTIMATE_BAN.value in usage
+        if not (normal or ultimate):
+            return False, False
+        stamps = (self.state_record_service.get_state_recorder(state).last_record_time
+                  for state in self.target_context.boss_states)
+        if not any(stamp > 0 and 0 <= screenshot_time - stamp < 6 for stamp in stamps):
+            return False, False
+        return (normal and self._match_blocked_button(screen, self.area_btn_normal, 'btn_ban_normal_attack'),
+                ultimate and self._match_blocked_button(screen, self.area_btn_ultimate, 'btn_ban_ultimate'))
+
+    def _match_blocked_button(self, screen: MatLike, area: ScreenArea, template: str) -> bool:
+        part = cv2_utils.crop_image_only(screen, area.rect)
+        gray = cv2.cvtColor(part, cv2.COLOR_RGB2GRAY)
+        return self.ctx.tm.match_template(gray, 'battle', template, template_type='gray', threshold=.9).max is not None
+
+    def _update_blocked_button_states(self, buttons: tuple[bool, bool], screenshot_time: float) -> None:
+        if not any(buttons) and not self._blocked_buttons:
+            return
+        records = []
+        for state, blocked in zip((BattleStateEnum.STATUS_NORMAL_ATTACK_BAN, BattleStateEnum.STATUS_ULTIMATE_BAN),
+                                  buttons, strict=True):
+            name = state.value
+            if blocked and name not in self._blocked_buttons:
+                self._blocked_buttons.add(name)
+                records.append(StateRecord(name, screenshot_time))
+            elif not blocked and name in self._blocked_buttons:
+                self._blocked_buttons.remove(name)
+                records.append(StateRecord(name, is_clear=True))
+        if records:
+            self.state_record_service.batch_update_states(records)
 
     def start_context_async(self) -> None:
         """

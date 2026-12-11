@@ -10,6 +10,7 @@ import pytest
 from onedragon.base.matcher.ocr.ocr_match_result import OcrMatchResult
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
 from onedragon.base.screen.screen_loader import ScreenContext
+from src.navigation.popups import dismiss_info_popup
 from zzz_od.operation.enter_game.enter_game import EnterGame
 from test_charge_plan_empty_targets import operation
 
@@ -88,7 +89,10 @@ def test_update_popup_during_any_login_phase_returns_to_screen_detection(update_
     op._init_network()
     nodes = {'check_screen': '画面识别', 'check_enter_click_status': '点击进入游戏', 'wait_loading': '登录成功'}
     op._current_node = op._node_map[nodes[method]]
-    result = getattr(op, method)()
+    op._current_node_start_time = None
+    op.screenshot = Mock(return_value=op.last_screenshot)
+    op.ctx.dismiss_info_popup = dismiss_info_popup
+    result = op._execute_one_round()
     assert result.status == EnterGame.STATUS_GAME_DATA_UPDATED
     if method == 'check_screen':
         assert result.result == R.WAIT

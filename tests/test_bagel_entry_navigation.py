@@ -491,6 +491,104 @@ def test_extraction_routes_to_the_success_exit_and_keeps_the_failure_counters(mo
     assert next_node.cn == '失败局退出'
 
 
+def test_extraction_defeat_enters_failed_settlement_without_counting_success(monkeypatch):
+    from onedragon.base.operation.operation_base import OperationResult
+    from onedragon.base.operation.operation_round_result import OperationRoundResult
+    from zzz_od.application.bagel import bagel_app
+    from zzz_od.application.bagel.operation import extract as extract_operation
+    from zzz_od.application.bagel.operation.operation import BagelOperation
+    from zzz_od.application.bagel.route.route_walker import BagelRouteWalker
+
+    ctx = _operation('常规').ctx
+    config = SimpleNamespace(
+        is_record=False, blueprint_priority=True, is_extract=False,
+        uses_loadout=True, auto_clean_warehouse=False,
+        max_consecutive_failures=5, sell_interval=3, is_keycard=False,
+    )
+    app = bagel_app.BagelApp(ctx, config, None)
+    app._after_round_wait = Mock()
+    app._previous_round_result = OperationRoundResult(R.SUCCESS, status=BagelRouteWalker.STATUS_DONE)
+    app._round_needs_organize = False
+    app.success_rounds = 0
+    app.consecutive_failures = 0
+    app.screenshot = Mock()
+    monkeypatch.setattr(bagel_app, 'release_flow_inputs', Mock())
+
+    extractor = Mock()
+    extractor.execute.return_value = OperationResult(
+        False, BagelOperation.STATUS_DEFEATED, data='撤离后出现 DEFEAT 结算')
+    monkeypatch.setattr(extract_operation, 'BagelExtract', Mock(return_value=extractor))
+    result = app.exit_after_success()
+
+    assert result.is_fail and result.status == BagelOperation.STATUS_DEFEATED
+    assert app.consecutive_failures == 0
+    assert app.success_rounds == 0
+    app._init_network()
+    app._current_node = app._node_map['正常局退出']
+    assert app._get_next_node(result).cn == '失败局退出'
+
+    exit_game = Mock()
+    exit_game.return_value.execute.return_value = OperationResult(True, '已继续结算')
+    monkeypatch.setattr(bagel_app, 'BagelExit', exit_game)
+    monkeypatch.setattr(bagel_app.screenshot, 'save_screenshot', Mock(return_value=None))
+    monkeypatch.setattr(bagel_app.usage, 'log_screenshot', Mock())
+    app._previous_round_result = result
+    assert app.exit_after_defeat().is_success
+    assert app.consecutive_failures == 1
+
+    app._settle_warehouse = Mock(return_value=OperationResult(True, BagelDeposit.STATUS_DONE))
+    app._pick_card_in_warehouse = Mock()
+    assert app.settle_after_defeat().is_success
+    assert app.defeat_rounds == 1
+    assert app.success_rounds == 0
+
+
+def test_unsupported_spawn_retries_stop_after_four_safe_returns(monkeypatch):
+    from onedragon.base.operation.operation_base import OperationResult
+    from zzz_od.application.bagel import bagel_app
+    from zzz_od.application.bagel.route.route_walker import BagelRouteWalker
+
+    config = SimpleNamespace(
+        is_record=False, is_combat=False, is_keycard=False,
+        blueprint_priority=True, uses_loadout=False,
+    )
+    app = bagel_app.BagelApp(_operation('常规').ctx, config, None)
+    app._map_layers = []
+    misses = [OperationResult(False, BagelRouteWalker.STATUS_ANCHOR_MISS) for _ in range(7)]
+    misses.insert(3, OperationResult(True, BagelRouteWalker.STATUS_DONE))
+    walker = SimpleNamespace(
+        execute=Mock(side_effect=misses), remember_turn_ratio=Mock(),
+        ledger=None, survey_value=0, spawn=None, routes=[], last_map_id=None,
+        card_swiped=False, pickup_presses=0, needs_backpack_organize=False,
+        last_screenshot=None, last_screenshot_time=0,
+    )
+    walker_factory = Mock(return_value=walker)
+    walker_factory.STATUS_ANCHOR_MISS = BagelRouteWalker.STATUS_ANCHOR_MISS
+    walker_factory.STATUS_DONE = BagelRouteWalker.STATUS_DONE
+    monkeypatch.setattr(bagel_app, 'BagelRouteWalker', walker_factory)
+
+    for _ in range(3):
+        assert app.run_flow().status == app.STATUS_ANCHOR_SKIP
+    assert app._unsupported_spawn_rounds == 3
+    assert app.run_flow().status == BagelRouteWalker.STATUS_DONE
+    assert app._unsupported_spawn_rounds == 0
+
+    for _ in range(app.MAX_UNSUPPORTED_SPAWN_ROUNDS):
+        assert app.run_flow().status == app.STATUS_ANCHOR_SKIP
+    assert app._unsupported_spawn_rounds == app.MAX_UNSUPPORTED_SPAWN_ROUNDS
+
+    returned = Mock()
+    returned.execute.return_value = OperationResult(True, '已返回贝果入口')
+    monkeypatch.setattr(bagel_app, 'BagelReturn', Mock(return_value=returned))
+    app._stats.finish_round = Mock(return_value=None)
+    app._record_route = Mock()
+    result = app.return_entry()
+
+    assert result.is_fail
+    assert '已退出并返回贝果入口，停止重开' in result.status
+    returned.execute.assert_called_once()
+
+
 @pytest.fixture(scope='module')
 def real_ocr():
     """The OCR backend main.py builds, for tests that must not stub the crop path."""

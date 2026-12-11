@@ -3,8 +3,9 @@ import sys
 if __name__ == '__main__':
     from src.runtime.performance_policy import configure_native_threads
     configure_native_threads()
-    from src.runtime.startup import ensure_output_streams, prepare_runtime_directory
+    from src.runtime.startup import ensure_output_streams, prepare_runtime_directory, prepare_source_directory
     prepare_runtime_directory()
+    prepare_source_directory()
     check_output = None
     if '--check-package-output' in sys.argv:
         index = sys.argv.index('--check-package-output')

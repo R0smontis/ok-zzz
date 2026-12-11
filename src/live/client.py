@@ -61,22 +61,35 @@ class LiveClient:
         return job
 
     def save_frame(self, destination):
-        data, headers = self.request('/frame.png', binary=True)
+        status = self.request('/status')
+        frame = status['frame']
+        if frame is None:
+            raise ValueError('尚无游戏画面')
+        frame_id = frame['id']
+        data, headers = self.request(f'/frame.png?id={frame_id}', binary=True)
+        captured_id = int(headers['X-Frame-Id'])
+        if captured_id != frame_id:
+            raise ValueError('截图帧与状态帧不一致')
         path = Path(destination).resolve()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-        frame_id = int(headers['X-Frame-Id'])
-        status = self.request('/status')
         sidecar = path.with_suffix('.json')
-        sidecar.write_text(json.dumps({'image_frame_id': frame_id, 'status': status},
+        sidecar.write_text(json.dumps({'image_frame_id': captured_id, 'status': status},
                                      ensure_ascii=False, indent=2), encoding='utf-8')
-        return {'path': str(path), 'frame_id': frame_id, 'status_file': str(sidecar)}
+        return {'path': str(path), 'frame_id': captured_id, 'status_file': str(sidecar)}
 
 
 def find_session(root):
     root = Path(root).resolve()
     candidates = [root/'debug/live/session.json', *root.glob('dist/ok-zzz-fixed-*/debug/live/session.json')]
-    candidates = sorted((p for p in candidates if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
+
+    def modified_at(path):
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return 0
+
+    candidates = sorted((p for p in candidates if p.is_file()), key=modified_at, reverse=True)
     for path in candidates:
         try:
             client = LiveClient(path)

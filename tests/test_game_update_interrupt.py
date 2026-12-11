@@ -6,16 +6,22 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import cv2
+import numpy as np
 import pytest
 
+from onedragon.base.config.game_account_config import GameRegionEnum
+from onedragon.base.config.one_dragon_config import InstanceRun
 from onedragon.base.geometry.rectangle import Rect
+from onedragon.base.matcher.match_result import MatchResultList
 from onedragon.base.operation.operation import Operation
 from onedragon.base.operation.operation_base import OperationResult
+from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
 from onedragon.base.screen.screen_loader import ScreenContext
 from src.navigation.popups import GameDataUpdatedInterrupt, dismiss_info_popup
 from test_one_dragon_daily import daily_context  # noqa: F401
 from zzz_od.application.one_dragon_app.zzz_one_dragon_app import STATUS_NEXT, ZOneDragonApp
+from zzz_od.operation.enter_game.enter_game import EnterGame
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'daily_map'
 
@@ -165,3 +171,90 @@ def test_daily_reports_failed_relogin_and_moves_on(daily_context, monkeypatch):
     assert result.status == STATUS_NEXT and app.current_app_idx == 1
     assert child.execute.call_count == 1
     assert '重新登录失败' in app._fail_details[0]
+
+
+@pytest.mark.parametrize('window_ready', [False, True], ids=['login-handoff', 'daily-dispatch'])
+def test_daily_executes_selected_projects_after_update(update_op, daily_context, monkeypatch, window_ready):
+    popup, _ = update_op
+    ctx, factories = daily_context
+    ctx.one_dragon_config.instance_run = InstanceRun.CURRENT.value.value
+    ctx.one_dragon_config.current_instance_should_force_login = False
+    ctx.one_dragon_config.current_instance_force_login = False
+    ctx.game_account_config.game_region = GameRegionEnum.CN.value.value
+    ctx.game_config = SimpleNamespace(type_input_way='keyboard', background_gamepad_type='xbox')
+    ctx.screen_loader = popup.ctx.screen_loader
+    ctx.tm = Mock(crop_and_match_template=Mock(return_value=MatchResultList()))
+    ctx.dismiss_info_popup = dismiss_info_popup
+    ctx.dispatch_event = Mock()
+    ctx.unlisten_all_event = Mock()
+    ctx.is_game_window_ready = window_ready
+    ctx.controller.background_mode = True
+    ctx.controller.is_game_window_ready = True
+    ctx.controller.init_game_win.side_effect = lambda: setattr(ctx, 'is_game_window_ready', True)
+    group = ctx.run_context.get_group_config(1)
+    group.set_app_order(['email', 'coffee'])
+    for app_id in ('email', 'coffee'):
+        group.set_app_enable(app_id, True)
+
+    title, login_success, world = (np.zeros_like(popup.last_screenshot) for _ in range(3))
+    frame = popup.last_screenshot
+    title_row = SimpleNamespace(data='点击进入游戏', center=Rect(895, 900, 1025, 950).center)
+    matches_at_title = {'点击进入游戏': MatchResultList()}
+    matches_after_login = {'登录成功': MatchResultList()}
+    ctx.ocr = SimpleNamespace(run_ocr=lambda *_: {})
+
+    def read_rows(image, rect=None, **kwargs):
+        if image is popup.last_screenshot and rect is not None:
+            return popup.ctx.ocr_service.get_ocr_result_list(image, rect, **kwargs)
+        if image is title and (rect is None or (
+                rect.x1 <= title_row.center.x < rect.x2 and rect.y1 <= title_row.center.y < rect.y2)):
+            return [title_row]
+        return []
+
+    ctx.ocr_service = SimpleNamespace(
+        get_ocr_result_list=read_rows,
+        get_ocr_result_map=lambda image, **kw: (
+            matches_at_title if image is title else matches_after_login if image is login_success else {}),
+    )
+
+    def capture():
+        nonlocal frame
+        if ctx.controller.screenshot.call_count > 12:
+            pytest.fail('重新登录后未进入日常队列')
+        captured = frame
+        if frame is login_success:
+            frame = world
+        return time.time(), captured
+
+    def press(key, press_time):
+        nonlocal frame
+        assert key == 'xbox_a'
+        assert frame is popup.last_screenshot or frame is title
+        frame = title if frame is popup.last_screenshot else login_success
+        return True
+
+    ctx.controller.screenshot.side_effect = capture
+    ctx.controller.btn_press.side_effect = press
+    monkeypatch.setattr(Operation, '_after_round_wait', lambda *a, **kw: None)
+    monkeypatch.setattr(EnterGame, 'is_in_big_world',
+                        lambda self, image: self.round_success('大世界') if image is world else None)
+
+    completed = []
+
+    class DailyStep(Operation):
+        @operation_node(name='执行项目', is_start_node=True)
+        def perform(self):
+            assert self.last_screenshot is world
+            completed.append(self.op_name)
+            return self.round_success()
+
+    for app_id in ('email', 'coffee'):
+        factories[app_id].create_application.return_value = DailyStep(
+            ctx, op_name=app_id, need_check_game_win=False)
+    ctx.run_context.start_running()
+    result = ZOneDragonApp(ctx).execute()
+
+    assert result.success, result.status
+    assert completed == ['email', 'coffee']
+    assert ctx.controller.btn_press.call_count == 2
+    ctx.controller.click.assert_not_called()

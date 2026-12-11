@@ -177,7 +177,7 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
 
     def _input_allowed(self):
         pending = getattr(self.ctx.auto_battle_context, 'directional_ultimate', None)
-        phase_allowed = self._input_phase in ('normal', 'chain') or (
+        phase_allowed = self._input_phase in ('normal', 'chain', 'boss') or (
             self._input_phase == 'ultimate' and pending is not None and pending.active)
         return phase_allowed and self._session_input_allowed()
 
@@ -187,6 +187,8 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         if self._input_phase == 'ultimate':
             pending = self.ctx.auto_battle_context.directional_ultimate
             return pending is not None and pending.allows(action)
+        if self._input_phase == 'boss':
+            return action in ('normal_attack', 'switch_next', 'dodge')
         return self._input_phase == 'normal' or action in ('chain_left', 'chain_right', 'chain_cancel')
 
     def _session_input_allowed(self):
@@ -490,13 +492,17 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
             pending.observe(frame, screen_time, attack_hud, raw_frame.shape[1::-1])
         selecting_ultimate = (self.config_sub_dir != 'dodge' and self._actions_running
                               and pending is not None and pending.active)
+        blocked_buttons = (False, False)
+        if self._actions_running and self.config_sub_dir != 'dodge' and not selecting_ultimate:
+            blocked_buttons = battle_ctx.match_boss_blocked_buttons(hud_frame, screen_time)
+        boss_phase = blocked_buttons[0]
         with self._engine_lock:
             if not self.enabled or not self._engine_started:
                 return
-            if not attack_hud and not selecting_ultimate and self._input_phase == 'normal':
+            if not attack_hud and not selecting_ultimate and not boss_phase and self._input_phase == 'normal':
                 self._set_input_phase('idle', screen_time)
         chain_ui = False
-        if not attack_hud and not selecting_ultimate and self.config_sub_dir != 'dodge':
+        if not attack_hud and not selecting_ultimate and not boss_phase and self.config_sub_dir != 'dodge':
             from zzz_od.auto_battle.battle_presence import detect_chain_presence, has_chain_timer
             # A small UI probe is the only exception. No enemy/flash/role model
             # runs without the attack button; chain portraits confirm its UI.
@@ -505,7 +511,12 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         with self._engine_lock:
             if not self.enabled or not self._engine_started:
                 return
-            phase = 'ultimate' if selecting_ultimate else 'normal' if attack_hud else 'chain' if chain_ui else 'idle'
+            if selecting_ultimate:
+                phase = 'ultimate'
+            elif boss_phase:
+                phase = 'boss'
+            else:
+                phase = 'normal' if attack_hud else 'chain' if chain_ui else 'idle'
             self._set_input_phase(phase, screen_time)
             if (self.config_sub_dir != 'dodge' and self._actions_running
                     and now >= self._input_until):
@@ -579,6 +590,7 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
             passive=self.config_sub_dir == 'dodge' or not self._actions_running,
             attack_hud_visible=attack_hud, chain_ui_visible=chain_ui,
             hud_screen=hud_frame,
+            blocked_buttons=blocked_buttons,
         )
         if stop_on_end and not in_battle and battle_ctx.last_check_end_result is not None:
             self.log_info(f'战斗结束（{battle_ctx.last_check_end_result}），已停用自动战斗', notify=True)

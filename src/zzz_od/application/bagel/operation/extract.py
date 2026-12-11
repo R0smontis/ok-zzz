@@ -43,12 +43,10 @@ if TYPE_CHECKING:
     from zzz_od.context.zzz_context import ZContext
 
 
-#: 撤离提示行文字的 LCS 匹配阈值：640 宽帧会把「锚」读成「锁/错」，不用全字匹配。
-_ANCHOR_LCS: float = 0.6
+_ANCHOR_OCR_CONFUSIONS: tuple[str, ...] = ('锁', '错')
+"""已观察到的低分辨率 OCR 字形混淆；锚点短语的其他字符必须完整匹配。"""
 #: 倒计时出现后等结算的上限（秒）：录像提示→结算全程 4-7 秒，留足余量。
 _COUNTDOWN_TIMEOUT: float = 20.0
-#: 长按超时重试次数上限：再失败报错，由调用方回退暂停退出。
-_HOLD_RETRY_LIMIT: int = 1
 
 
 def _prompt_rows(ctx, screen):
@@ -66,10 +64,13 @@ def anchor_prompt_visible(ctx, screen) -> bool:
     只读 OCR 文字，不依赖图标模板——锚点图标没有模板（未采样），
     而文字 ``撤离锚点·<地点>`` 在两段录像里都稳定出现。
     """
-    target = gt('撤离锚点', 'game')
+    target = gt('撤离锚点', 'game').replace(' ', '')
+    variants = [target]
+    if '锚' in target:
+        variants.extend(target.replace('锚', confused) for confused in _ANCHOR_OCR_CONFUSIONS)
     for row in _prompt_rows(ctx, screen):
         text = str(row.data).replace(' ', '')
-        if str_utils.find_by_lcs(target, text, _ANCHOR_LCS):
+        if any(str_utils.find_by_lcs(variant, text, 1.0) for variant in variants):
             return True
     return False
 
@@ -142,8 +143,15 @@ class BagelExtract(BagelOperation):
 
         结算页随时可能直接出现（超时结束的 VICTORY 没有锚点过程）。
         """
-        if self.is_bagel_result():
-            return self.round_success('已到贝果结算')
+        title = self.bagel_result()
+        if title is not None:
+            if self._hold_started is not None:
+                self._release_interact()
+            if title == 'VICTORY':
+                return self.round_success('已到贝果结算')
+            if title == 'DEFEAT':
+                return self.round_fail(self.STATUS_DEFEATED, data=f'撤离后出现 {title} 结算')
+            return self.round_fail(f'撤离后出现 {title} 结算，按失败处理')
         if countdown_visible(self.ctx, self.last_screenshot):
             if self._hold_started is not None:
                 self._release_interact()
@@ -177,12 +185,13 @@ class BagelExtract(BagelOperation):
     @operation_node(name='等待撤离倒计时', timeout_seconds=25)
     def wait_countdown(self) -> OperationRoundResult:
         """倒计时期间不需再操作；VICTORY 结算出现即成功。"""
-        if self.is_bagel_result():
-            title = self.bagel_result()
+        title = self.bagel_result()
+        if title is not None:
             if title == 'VICTORY':
                 log.info('贝果撤离：VICTORY 结算页出现，撤离成功')
                 return self.round_success('撤离成功')
-            # DEFEAT 也算离开局内，但按失败处理，由调用方走失败结算。
+            if title == 'DEFEAT':
+                return self.round_fail(self.STATUS_DEFEATED, data=f'撤离后出现 {title} 结算')
             return self.round_fail(f'撤离后出现 {title} 结算，按失败处理')
         if self._countdown_since is None:
             self._countdown_since = time.monotonic()

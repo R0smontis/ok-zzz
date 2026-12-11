@@ -186,7 +186,7 @@ class CompendiumService:
         mission_type_list = self.get_mission_type_list_data(tab_name, category_name)
 
         for mission_type in mission_type_list:
-            if mission_type.mission_type_name == mission_type_name:
+            if mission_type.mission_type_name == mission_type_name or mission_type_name in mission_type.alias_list:
                 return mission_type
 
         return None
@@ -253,7 +253,7 @@ class CompendiumService:
         for tab in self.data.tab_list:
             for category in tab.category_list:
                 for mission_type in category.mission_type_list:
-                    if mission_type.mission_type_name == mission_type_name:
+                    if mission_type.mission_type_name == mission_type_name or mission_type_name in mission_type.alias_list:
                         return category.mission_type_list
 
         return None

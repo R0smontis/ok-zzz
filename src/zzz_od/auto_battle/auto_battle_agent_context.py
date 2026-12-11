@@ -523,6 +523,8 @@ class AutoBattleAgentContext:
         for agent_template_list in priority_list:
             for agent, template_id in agent_template_list:
                 template_name = prefix + template_id
+                if self.ctx.template_loader.get_template('battle', template_name) is None:
+                    continue
                 mrl = self.ctx.tm.match_template(img, "battle", template_name, threshold=0.8)
                 if mrl.max is None:
                     continue

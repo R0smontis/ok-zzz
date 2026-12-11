@@ -90,7 +90,7 @@ class BagelOpenCompendium(BagelOperation):
 
     def __init__(self, ctx: ZContext) -> None:
         """复用快捷手册列表区域，不执行副本传送确认。"""
-        super().__init__(ctx, op_name='贝果-快捷手册入口', timeout_seconds=90)
+        super().__init__(ctx, op_name='贝果-快捷手册入口', timeout_seconds=150)
         self.scroll_count: int = 0
         self.open_clicks: int = 0
         self.tab_clicks: int = 0
@@ -101,6 +101,9 @@ class BagelOpenCompendium(BagelOperation):
         self.scroll_count = 0
         self.open_clicks = 0
         self.tab_clicks = 0
+        self._bagel_guide_started = False
+        self._bagel_intro_presses = 0
+        self._bagel_intro_pressed_at = -100
 
     def _ocr_area(self, area_name: str) -> list[OcrMatchResult]:
         """对快捷手册指定区域做无颜色过滤 OCR；区域缺失时返回空列表。"""
@@ -169,9 +172,14 @@ class BagelOpenCompendium(BagelOperation):
         return self.round_by_op_result(execute_foreign_operation(operation))
 
     @node_from(from_name='选择周期征讨')
-    @operation_node(name='打开迷宫诡域', timeout_seconds=30)
+    @operation_node(name='打开迷宫诡域', timeout_seconds=90)
     def open_bagel(self) -> OperationRoundResult:
         """标题与前往按钮必须属于同一卡片；点击后只等完整贝果入口。"""
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import handle_entry_overlay
+            overlay = handle_entry_overlay(self, self.last_screenshot)
+            if overlay is not None:
+                return overlay
         if self._at_bagel_hub():
             return self.round_success('已到贝果入口')
         if self.node_clicked:

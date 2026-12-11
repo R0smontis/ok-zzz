@@ -15,8 +15,8 @@ from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.back_to_normal_world import BackToNormalWorld
 from zzz_od.operation.goto.goto_menu import GotoMenu
 from onedragon.base.geometry.rectangle import Rect
-from src.navigation.menus import menu_bar_labels, menu_words, main_menu_target, selected_tab, pad_press
-from src.navigation.city_fund import is_season_screen, season_screen
+from src.navigation.menus import menu_bar_labels, menu_words, main_menu_target, pad_press
+from src.navigation.city_fund import is_season_screen, season_screen, selected_fund_tab, claim_all_visible
 
 
 class CityFundApp(ZApplication):
@@ -104,7 +104,7 @@ class CityFundApp(ZApplication):
         if season is not None:
             return season
         if getattr(self.ctx.controller,'background_mode',False):
-            current=selected_tab(self,Rect(1100,15,1850,90),('等级回馈','成长任务','城募赠礼'))
+            current=selected_fund_tab(self)
             if current=='成长任务':
                 return self.round_success('已核验成长任务页签')
             if current in ('等级回馈','城募赠礼'):
@@ -123,23 +123,23 @@ class CityFundApp(ZApplication):
                                                  success_wait=1, retry_wait=1)
 
     @node_from(from_name='点击成长任务')
-    @operation_node(name='任务全部领取')
+    @operation_node(name='任务全部领取', timeout_seconds=45)
     def click_task_claim(self) -> OperationRoundResult:
         if getattr(self.ctx.controller,'background_mode',False):
             words=menu_words(self,Rect(500,200,1850,965))
             if '确认' in words and any('获得' in word for word in words):
                 pad_press(self,'a')
-                return self.round_retry('确认城募任务奖励，等待实际任务页',wait=1)
-            if selected_tab(self,Rect(1100,15,1850,90),('等级回馈','成长任务','城募赠礼'))!='成长任务':
+                return self.round_wait('确认城募任务奖励，等待实际任务页',wait=1)
+            if selected_fund_tab(self)!='成长任务':
                 return self.round_retry('未核验成长任务页，未操作',wait=1)
             if '领取' not in words:
                 return self.round_success('已核验当前任务无可领取奖励')
-            if '全部领取' not in menu_words(self,Rect(1550,980,1900,1060)):
+            if not claim_all_visible(self,Rect(1550,980,1900,1060)):
                 return self.round_retry('未核验全部领取提示，未操作',wait=1)
             if self._pad_task_claims>=3:
                 return self.round_fail('城募任务领取后状态未改变')
             pad_press(self,'x');self._pad_task_claims+=1
-            return self.round_retry('手柄领取城募任务，等待可领取状态消失',wait=1)
+            return self.round_wait('手柄领取城募任务，等待可领取状态消失',wait=1)
         return self.round_by_find_and_click_area(self.last_screenshot, '丽都城募', '任务-全部领取',
                                                  success_wait=1, retry_wait=1)
 
@@ -147,7 +147,7 @@ class CityFundApp(ZApplication):
     @operation_node(name='点击等级回馈')
     def click_level(self) -> OperationRoundResult:
         if getattr(self.ctx.controller,'background_mode',False):
-            current=selected_tab(self,Rect(1100,15,1850,90),('等级回馈','成长任务','城募赠礼'))
+            current=selected_fund_tab(self)
             if current=='等级回馈':
                 return self.round_success('已核验等级回馈页签')
             if current in ('成长任务','城募赠礼'):
@@ -159,21 +159,21 @@ class CityFundApp(ZApplication):
 
     @node_from(from_name='点击等级回馈')
     @node_notify(when=NotifyTiming.CURRENT_SUCCESS)
-    @operation_node(name='等级全部领取')
+    @operation_node(name='等级全部领取', timeout_seconds=45)
     def click_level_claim(self) -> OperationRoundResult:
         if getattr(self.ctx.controller,'background_mode',False):
             words=menu_words(self,Rect(500,200,1850,965))
             if '确认' in words and any('获得' in word for word in words):
                 pad_press(self,'a')
-                return self.round_retry('确认城募等级奖励，等待实际等级页',wait=1)
-            if selected_tab(self,Rect(1100,15,1850,90),('等级回馈','成长任务','城募赠礼'))!='等级回馈':
+                return self.round_wait('确认城募等级奖励，等待实际等级页',wait=1)
+            if selected_fund_tab(self)!='等级回馈':
                 return self.round_retry('未核验等级回馈页，未操作',wait=1)
-            if '全部领取' not in menu_words(self,Rect(1100,980,1900,1060)):
+            if not claim_all_visible(self,Rect(1100,980,1900,1060)):
                 return self.round_success('已核验等级回馈页无可领取奖励')
             if self._pad_level_claims>=3:
                 return self.round_fail('城募等级领取后状态未改变')
             pad_press(self,'x');self._pad_level_claims+=1
-            return self.round_retry('手柄领取城募等级奖励，等待实际结果',wait=1)
+            return self.round_wait('手柄领取城募等级奖励，等待实际结果',wait=1)
         # 2.6版本更新，等级回馈领取，已领取过全部领取按钮是会消失的
         for screen_name, area_name in [
             ('丽都城募', '等级-全部领取'),

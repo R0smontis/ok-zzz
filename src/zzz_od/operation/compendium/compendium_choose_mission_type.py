@@ -72,7 +72,6 @@ class CompendiumChooseMissionType(ZOperation):
         if mission_type_list is None:
             return self.round_fail(f'非法的副本分类 {self.mission_type.mission_type_name}')
 
-        before_target_cnt: int = 0  # 在目标副本前面的数量
         target_idx: int = -1
         target_list = []
         name_to_idx = {}  # 名称到索引的映射，包含别名
@@ -91,13 +90,19 @@ class CompendiumChooseMissionType(ZOperation):
         if target_idx == -1:
             return self.round_fail(f'非法的副本分类 {self.mission_type.mission_type_name}')
 
-        def is_target(text: str) -> bool:
+        def match_mission_type(text: str) -> int:
+            text = ''.join(text.split())
+            # 活动横幅和独立的双倍/三倍角标不是副本名，不能据此前往邻近卡片。
+            if any(badge in text for badge in ('双倍', '二倍', '三倍', '多倍')):
+                return -1
             results = difflib.get_close_matches(text, target_list, n=1)
-            return bool(results) and name_to_idx.get(results[0], -1) == target_idx
+            return name_to_idx.get(results[0], -1) if results else -1
 
         if getattr(self.ctx.controller, 'background_mode', False):
             from src.navigation.menus import compendium_card
-            return compendium_card(self, self.last_screenshot, is_target, self.mission_type.mission_type_name)
+            return compendium_card(self, self.last_screenshot,
+                                   lambda text: match_mission_type(text) == target_idx,
+                                   self.mission_type.mission_type_name)
 
         target_point: Point | None = None
         ocr_results = self.ctx.ocr.crop_and_run_ocr(self.last_screenshot, area.rect)
@@ -105,17 +110,10 @@ class CompendiumChooseMissionType(ZOperation):
             if mrl.max is None:
                 continue
 
-            results = difflib.get_close_matches(ocr_result, target_list, n=1)
-
-            if results is None or len(results) == 0:
-                continue
-
-            idx = name_to_idx.get(results[0], -1)
+            idx = match_mission_type(ocr_result)
             if idx == target_idx:
                 target_point = area.left_top + mrl.max
                 break
-            elif idx < target_idx:
-                before_target_cnt += 1
 
         if target_point is None:
             return self.handle_scroll(area.rect)

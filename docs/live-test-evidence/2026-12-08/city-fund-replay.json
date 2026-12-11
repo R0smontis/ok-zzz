@@ -1,0 +1,130 @@
+[
+  {
+    "image": "5115.jpg",
+    "selected_tab": null,
+    "rows": [
+      {
+        "text": "NEW!",
+        "center": [
+          1363,
+          46
+        ],
+        "yellow_fraction": 0.07630769230769231
+      }
+    ]
+  },
+  {
+    "image": "5124.jpg",
+    "selected_tab": "等级回馈",
+    "rows": [
+      {
+        "text": "等级回馈",
+        "center": [
+          1282,
+          49
+        ],
+        "yellow_fraction": 0.7244615384615385
+      },
+      {
+        "text": "成长任务",
+        "center": [
+          1505,
+          51
+        ],
+        "yellow_fraction": 0.0
+      },
+      {
+        "text": "城募赠礼",
+        "center": [
+          1727,
+          49
+        ],
+        "yellow_fraction": 0.0
+      },
+      {
+        "text": "LB",
+        "center": [
+          1123,
+          51
+        ],
+        "yellow_fraction": 0.2469230769230769
+      }
+    ]
+  },
+  {
+    "image": "5129.jpg",
+    "selected_tab": "成长任务",
+    "rows": [
+      {
+        "text": "等级回馈",
+        "center": [
+          1283,
+          51
+        ],
+        "yellow_fraction": 0.0
+      },
+      {
+        "text": "成长任务",
+        "center": [
+          1505,
+          50
+        ],
+        "yellow_fraction": 0.7649230769230769
+      },
+      {
+        "text": "LB",
+        "center": [
+          1123,
+          51
+        ],
+        "yellow_fraction": 0.0
+      },
+      {
+        "text": "城募赠礼",
+        "center": [
+          1728,
+          51
+        ],
+        "yellow_fraction": 0.0
+      }
+    ]
+  },
+  {
+    "image": "5144.jpg",
+    "selected_tab": "成长任务",
+    "rows": [
+      {
+        "text": "等级回馈",
+        "center": [
+          1283,
+          51
+        ],
+        "yellow_fraction": 0.0
+      },
+      {
+        "text": "成长任务",
+        "center": [
+          1504,
+          50
+        ],
+        "yellow_fraction": 0.7718461538461538
+      },
+      {
+        "text": "LB",
+        "center": [
+          1123,
+          51
+        ],
+        "yellow_fraction": 0.0
+      },
+      {
+        "text": "城募赠礼",
+        "center": [
+          1728,
+          51
+        ],
+        "yellow_fraction": 0.0
+      }
+    ]
+  }
+]

@@ -1,6 +1,7 @@
 import logging
 import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -65,6 +66,18 @@ def test_source_startup_keeps_project_directory(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     assert prepare_runtime_directory() is None
     assert os.getcwd() == str(tmp_path)
+
+
+def test_source_startup_prepares_repository_for_relative_configs(monkeypatch, tmp_path):
+    import os
+    from src.runtime.startup import prepare_source_directory
+
+    monkeypatch.setattr(sys, 'frozen', False, raising=False)
+    monkeypatch.chdir(tmp_path)
+    root = prepare_source_directory()
+
+    assert root == Path(__file__).resolve().parents[1]
+    assert Path.cwd() == root
 
 def test_windowed_startup_keeps_diagnostics_with_missing_stdio(tmp_path, monkeypatch):
     from src.runtime.startup import ensure_output_streams
