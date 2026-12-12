@@ -27,6 +27,7 @@ from onedragon.utils.i18_utils import gt
 from onedragon.utils.log_utils import log
 from typing import ClassVar
 from src.controls.gamepad import press as pad
+from src.navigation.popups import update_message_visible
 from src.diagnostics.incident import sensitive_capture
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.enter_game import game_startup
@@ -39,6 +40,8 @@ class EnterGame(ZOperation):
     STATUS_LOADING: ClassVar[str] = '加载中'
     MAX_LOADING_SECONDS: ClassVar[float] = 180
     MAX_RESOURCE_DOWNLOAD_SECONDS: ClassVar[float] = 1200
+    MAX_UPDATE_CHECKS: ClassVar[int] = 12
+    MAX_UPDATE_PRESSES: ClassVar[int] = 2
 
     def __init__(self, ctx: ZContext, switch: bool = False):
         ZOperation.__init__(self, ctx, op_name=gt('进入游戏'), op_callback=self.restore_screenshot_func)
@@ -76,6 +79,7 @@ class EnterGame(ZOperation):
         self.after_second_enter_click = False
         self.resource_download_start_time = None
         self.interact_ignore_word_list.clear()
+        self._update_checks = self._update_presses = self._update_clicks = 0
 
         # B服登录时采用BitBlt截图
         if self.ctx.game_account_config.game_region == GameRegionEnum.CNB.value.value:
@@ -390,24 +394,45 @@ class EnterGame(ZOperation):
         Returns:
             有处理结果时返回对应结果，否则返回 None。
         """
-        message_result = self.round_by_find_area(
-            screen,
-            '打开游戏',
-            '游戏数据更新提示',
-        )
-        if not message_result.is_success:
+        if not update_message_visible(self.ctx, screen):
             return None
 
-        if getattr(self.ctx.controller, 'background_mode', False):
-            confirm_result = self.round_by_find_area(screen, '打开游戏', '游戏数据更新-确定', retry_wait=1)
-            if confirm_result.is_success:
-                pad(self.ctx, 'a')
+        # 跨节点共用上限，单帧漏读正文也不能重置计数，WAIT 本身不消耗节点重试次数。
+        self._update_checks = getattr(self, '_update_checks', 0) + 1
+        presses = getattr(self, '_update_presses', 0)
+        clicks = getattr(self, '_update_clicks', 0)
+        if self._update_checks > self.MAX_UPDATE_CHECKS or clicks >= 2:
+            return self.round_fail('游戏数据更新确认未生效，请手动点击确定后重试')
+        controller = self.ctx.controller
+        if getattr(controller, 'background_mode', False):
+            confirm = self.round_by_find_area(screen, '打开游戏', '游戏数据更新-确定', retry_wait=1)
+            if not confirm.is_success:
+                return confirm
+            if presses < self.MAX_UPDATE_PRESSES:
+                # 首次按键可能只切换设备。每轮只发一次，下一帧重新核验弹窗。
+                self._update_presses = presses + 1
+                if not pad(self.ctx, 'a'):
+                    return self.round_retry('游戏数据更新手柄确认未送达', wait=1)
+            else:
+                # 下载完成页实测会忽略 A 和普通后台点击，只有光标在按钮上时响应窗口消息。
+                def still_visible():
+                    fresh = self.screenshot()
+                    return (update_message_visible(self.ctx, fresh)
+                            and self.round_by_find_area(fresh, '打开游戏', '游戏数据更新-确定').is_success)
+
+                area = self.ctx.screen_loader.get_area('打开游戏', '游戏数据更新-确定')
+                if not controller.window_input.click_update_confirm(area.center, still_visible):
+                    return self.round_wait('等待鼠标空闲并复核游戏数据更新提示', wait=1)
+                controller.forget_game_input_mode()
+                log.info('游戏数据更新：手柄确认未生效，已悬停并向游戏窗口发送确定')
+                self._update_clicks = clicks + 1
         else:
+            self._update_clicks = clicks + 1
             confirm_result = self.round_by_find_and_click_area(
                 screen, '打开游戏', '游戏数据更新-确定', retry_wait=1,
             )
-        if not confirm_result.is_success:
-            return confirm_result
+            if not confirm_result.is_success:
+                return confirm_result
 
         self.after_first_enter_click = False
         self.after_second_enter_click = False
@@ -513,8 +538,8 @@ class EnterGame(ZOperation):
         """
         ocr_result_map = self.ctx.ocr.run_ocr(screen)
 
+        # 更新由 check_game_data_updated 核验正文和按钮。单独读到「确定」时不能绕过重试上限。
         target_word_list: list[str] = [
-            '确定',  # 游戏更新时出现的确定按钮 issue #991
             '重试',  # 登陆时可能出现登陆超时问题 merge request #886
         ]
 

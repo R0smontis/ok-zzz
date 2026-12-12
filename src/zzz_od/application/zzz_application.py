@@ -11,6 +11,7 @@ from onedragon.base.operation.operation import Operation
 from onedragon.base.operation.operation_base import OperationResult
 from zzz_od.context.zzz_context import ZContext
 from onedragon.base.operation.operation_round_result import OperationRoundResult
+from src.navigation.popups import update_message_visible
 from zzz_od.operation.enter_game import game_startup
 from zzz_od.operation.enter_game.game_startup import at_title_screen
 from zzz_od.operation.enter_game.open_and_enter_game import OpenAndEnterGame
@@ -60,7 +61,7 @@ class ZApplication(Application):
             screen = self.screenshot()
         except Exception:
             return result  # The app's own first step reports capture problems.
-        if at_title_screen(self.ctx, screen):
+        if at_title_screen(self.ctx, screen) or update_message_visible(self.ctx, screen):
             return self.round_fail(ZApplication.STATUS_AT_TITLE)
         if game_startup.startup_seconds(self.ctx) is not None:
             if not game_startup.in_game_screen(self.ctx, screen):

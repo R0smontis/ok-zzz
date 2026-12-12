@@ -154,6 +154,7 @@ class BagelEnter(BagelOperation):
         self._bagel_difficulty_steps = 0
         self._bagel_prepare_steps = 0
         self._bagel_prepare_back = 0
+        self._bagel_prepare_guide_actions: set[str] = set()
         self._loadout = None
         self._loadout_done = False
 
@@ -283,8 +284,12 @@ class BagelEnter(BagelOperation):
     def open_hub(self) -> OperationRoundResult:
         """首次重建快捷手册入口；后续各局复用已打开的贝果页面。"""
         if pad_driven(self.ctx):
-            from src.navigation.bagel import handle_entry_overlay, map_selection, prepare_visible, warehouse_visible
-            overlay = handle_entry_overlay(self, self.last_screenshot)
+            from src.navigation.bagel import (
+                handle_entry_overlay, handle_prepare_guide, map_selection, prepare_visible, warehouse_visible,
+            )
+            overlay = handle_prepare_guide(self, self.last_screenshot)
+            if overlay is None:
+                overlay = handle_entry_overlay(self, self.last_screenshot)
             if overlay is not None:
                 return overlay
             at_prepare = prepare_visible(self, self.last_screenshot)
@@ -453,7 +458,10 @@ class BagelEnter(BagelOperation):
         if self.round_by_find_area(self.last_screenshot, '贝果-备战', '预设组合').is_success:
             return self.round_success()
         if pad_driven(self.ctx):
-            from src.navigation.bagel import open_prepare, prepare_visible
+            from src.navigation.bagel import handle_prepare_guide, open_prepare, prepare_visible
+            guide = handle_prepare_guide(self, self.last_screenshot)
+            if guide is not None:
+                return guide
             if prepare_visible(self, self.last_screenshot):
                 return self.round_success()
             return open_prepare(self, self.last_screenshot)
@@ -476,7 +484,10 @@ class BagelEnter(BagelOperation):
         if self._resume_check:
             return self.round_success('重新核对选图')
         if pad_driven(self.ctx):
-            from src.navigation.bagel import prepare_containers, prepare_visible
+            from src.navigation.bagel import handle_prepare_guide, prepare_containers, prepare_visible
+            guide = handle_prepare_guide(self, self.last_screenshot)
+            if guide is not None:
+                return guide
             if not prepare_visible(self, self.last_screenshot):
                 return self.round_retry('未识别备战页', wait=1)
             values = prepare_containers(self, self.last_screenshot)

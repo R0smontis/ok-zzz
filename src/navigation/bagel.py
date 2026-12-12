@@ -174,6 +174,53 @@ def prepare_visible(op, screen):
             and '前往空洞' in _words(op, screen, _PREPARE_GO))
 
 
+def handle_prepare_guide(op, screen):
+    """推进已核验的备战引导，并取消自动启用助战物资。"""
+    hint = ''.join(_words(op, screen, _menu(op, Rect(1400, 20, 1870, 167))))
+    if '下一步' in hint:
+        for phrase in ('新增了', '原本的物资移入仓库', '可随时关闭预装备功能'):
+            if phrase in hint and (phrase != '新增了' or '助战物资' in hint and '预使用功能' in hint):
+                return _prepare_guide_step(op, phrase, 'a', '手柄推进助战物资引导')
+
+    offer = ''.join(_words(op, screen, _menu(op, Rect(620, 284, 1310, 365))))
+    if all(text in offer for text in ('是否确认自动开启', '助战物资', '预使用功能')):
+        cancel = _menu(op, Rect(675, 793, 952, 870))
+        confirm = _menu(op, Rect(971, 793, 1265, 870))
+        if '取消' not in _words(op, screen, cancel) or '确认' not in _words(op, screen, confirm):
+            return op.round_wait('等待核验助战物资确认按钮', wait=.4)
+        cancel_focus = _menu(op, Rect(714, 810, 930, 851))
+        confirm_focus = _menu(op, Rect(1010, 810, 1235, 851))
+        left = focus_mask(screen[cancel_focus.y1:cancel_focus.y2, cancel_focus.x1:cancel_focus.x2]).mean()
+        right = focus_mask(screen[confirm_focus.y1:confirm_focus.y2, confirm_focus.x1:confirm_focus.x2]).mean()
+        if left > .5 and right < .2:
+            return _prepare_guide_step(op, '取消助战物资', 'a', '手柄取消自动启用助战物资')
+        if right > .5 and left < .2:
+            return _prepare_guide_step(op, '聚焦取消', 'dpad_left', '手柄移到取消助战物资')
+        return op.round_wait('等待核验助战物资取消焦点', wait=.4)
+
+    if '玩法引导' not in _words(op, screen, _menu(op, Rect(320, 218, 530, 303))):
+        return None
+    heading = set(_words(op, screen, _menu(op, Rect(350, 335, 790, 404))))
+    pages = set(_words(op, screen, _menu(op, Rect(900, 798, 1195, 874))))
+    if '战备审核' in heading and {'01/02', '下一页'}.issubset(pages):
+        return _prepare_guide_step(op, '战备引导第一页', 'dpad_right', '手柄翻到战备引导第二页')
+    if ('如何获得高价值物资' in heading and '02/02' in pages
+            and '返回' in _words(op, screen, _menu(op, Rect(905, 899, 1035, 963)))):
+        return _prepare_guide_step(op, '战备引导第二页', 'b', '手柄关闭已翻完的战备引导')
+    return None
+
+
+def _prepare_guide_step(op, page, key, status):
+    # 同一页只发一次输入。末页提示按 A 后会弹出默认聚焦「确认」的弹窗。
+    sent = op.__dict__.setdefault('_bagel_prepare_guide_actions', set())
+    if page in sent:
+        return op.round_wait('等待备战引导切换', wait=.4)
+    if not press(op.ctx, key):
+        return op.round_retry('备战引导输入未送达', wait=.5)
+    sent.add(page)
+    return op.round_wait(status, wait=.6)
+
+
 def prepare_containers(op, screen):
     values = {}
     for name, rect in (('背包数量', _PREPARE_BACKPACK), ('安全箱数量', _PREPARE_SAFE)):

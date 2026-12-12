@@ -55,6 +55,10 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         '_last_settings': None,
         '_actions_running': False,
         '_input_phase': 'idle',
+        '_clash_until': 0.0,
+        '_clash_last_seen': 0.0,
+        '_clash_next_tap': 0.0,
+        '_clash_sender': None,
         '_ui_paused': False,
         '_last_burst_end': None,
         '_input_until': 0.0,
@@ -191,6 +195,9 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         self._reset_session_state()
 
     def _input_allowed(self):
+        if self._input_phase == 'clash':
+            return (self._clash_sender == threading.get_ident()
+                    and self._session_input_allowed(self._clash_until))
         pending = getattr(self.ctx.auto_battle_context, 'directional_ultimate', None)
         phase_allowed = self._input_phase in ('normal', 'chain', 'boss') or (
             self._input_phase == 'ultimate' and pending is not None and pending.active)
@@ -199,6 +206,8 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
     def _action_allowed(self, action):
         if not self._input_allowed():
             return False
+        if self._input_phase == 'clash':
+            return action == 'normal_attack'
         if self._input_phase == 'ultimate':
             pending = self.ctx.auto_battle_context.directional_ultimate
             return pending is not None and pending.allows(action)
@@ -206,10 +215,10 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
             return action in ('normal_attack', 'switch_next', 'dodge')
         return self._input_phase == 'normal' or action in ('chain_left', 'chain_right', 'chain_cancel')
 
-    def _session_input_allowed(self):
+    def _session_input_allowed(self, deadline=None):
         return (self.enabled and self._engine_started
                 and self._engine_op is self.ctx.auto_battle_context.auto_op
-                and time.monotonic() < self._input_until
+                and time.monotonic() < (self._input_until if deadline is None else deadline)
                 and time.monotonic() - self._last_frame_seen < self._frame_lease()
                 and self._window_input_allowed())
 
@@ -278,8 +287,8 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
             self._engine_op.stop_running()
             self.ctx.controller.btn_controller.reset()
             self.ctx.controller.is_moving = False
-            self._ui_paused = phase == 'idle'
-            if phase != 'idle':
+            self._ui_paused = phase in ('idle', 'clash')
+            if not self._ui_paused:
                 self._engine_op.start_running_async()
         elif self.config_sub_dir == 'dodge' and previous == 'idle' and phase == 'normal':
             self._engine_op.start_running_async()
@@ -528,6 +537,27 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         self.trigger_interval = max(float(interval), frame_interval)
         return self.enabled and super().should_trigger()
 
+    def _handle_clash(self, battle_ctx, screen_time, now):
+        # A cinematic can outlast the ordinary ten-second burst. Never extend
+        # that burst or run the template while the central prompt owns input.
+        first = self._input_phase != 'clash'
+        if first:
+            self._set_input_phase('clash', screen_time)
+            self._clash_until = now + 3.0
+            self._clash_next_tap = now
+        gap = now - self._clash_last_seen
+        self._clash_last_seen = now
+        self.info['助手状态'] = '首领对拼'
+        if first or not 0 < gap <= .25 or now < self._clash_next_tap or now >= self._clash_until:
+            return
+        self._clash_sender = threading.get_ident()
+        try:
+            if self._action_allowed('normal_attack'):
+                self._clash_next_tap = now + .12
+                battle_ctx.normal_attack()
+        finally:
+            self._clash_sender = None
+
     def run(self):
         if not self.enabled:
             return
@@ -585,6 +615,13 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
             pending.observe(frame, screen_time, attack_hud, raw_frame.shape[1::-1])
         selecting_ultimate = (self.config_sub_dir != 'dodge' and self._actions_running
                               and pending is not None and pending.active)
+        if not attack_hud and not selecting_ultimate and self.config_sub_dir == 'auto_battle':
+            from zzz_od.auto_battle.battle_presence import has_boss_clash
+            if has_boss_clash(frame):
+                with self._engine_lock:
+                    if self.enabled and self._engine_started and self._engine_op is battle_ctx.auto_op:
+                        self._handle_clash(battle_ctx, screen_time, now)
+                return
         blocked_buttons = (False, False)
         if self._actions_running and self.config_sub_dir != 'dodge' and not selecting_ultimate:
             blocked_buttons = battle_ctx.match_boss_blocked_buttons(hud_frame, screen_time)

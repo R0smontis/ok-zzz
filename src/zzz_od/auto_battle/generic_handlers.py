@@ -1,6 +1,10 @@
 """Fallback handlers added after expanding user/merged battle templates."""
 from onedragon.base.conditional_operation.state_handler import StateHandler
 
+# Match the opening animation without stacking a delay on role templates
+# that already wait before selecting a portrait.
+_CHAIN_OPEN_DELAY = .45
+
 
 def normal_handler(unknown_only=False):
     return StateHandler({
@@ -31,7 +35,7 @@ def event_handlers(triggers):
         # No normal attack, skill, turn or movement is issued on this UI.
         result.append(StateHandler({
             'states': '[按键可用-连携技, 0, 0.25]', 'debug_name': '通用角色连携技',
-            'operations': [{'op_name': '按键-连携技-左'}],
+            'operations': [{'op_name': '按键-连携技-左', 'pre_delay': _CHAIN_OPEN_DELAY}],
         }))
     return result
 
@@ -42,5 +46,5 @@ def unknown_chain_handlers(triggers):
     return [StateHandler({
         'states': f'[按键可用-连携技, 0, 0.25] & [连携技-{slot}-未识别, 0, 0.25]',
         'debug_name': f'选择未识别连携角色-{side}',
-        'operations': [{'op_name': f'按键-连携技-{side}'}],
+        'operations': [{'op_name': f'按键-连携技-{side}', 'pre_delay': _CHAIN_OPEN_DELAY}],
     }) for slot, side in ((1, '左'), (2, '右'))]

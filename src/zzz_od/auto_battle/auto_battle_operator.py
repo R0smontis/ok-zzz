@@ -136,7 +136,8 @@ class AutoBattleOperator(ConditionalOperator):
                 scene.set_handlers([normal_handler(unknown_only=True)] + scene.handlers
                                    + [normal_handler()])
         self.scenes.append(Scene({
-            'triggers': ['自定义-实时闪避事件'], 'priority': 100, 'interval': .25,
+            # 场景仅在优先级严格更高时才能打断首领交互的连续攻击（100）。
+            'triggers': ['自定义-实时闪避事件'], 'priority': 101, 'interval': .25,
             'handlers': [{
                 'states': '[按键可用-普通攻击, 0, 0.25] & [自定义-实时闪避事件, 0, 0.25]',
                 'debug_name': '优先实时弹刀或闪避',

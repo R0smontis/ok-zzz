@@ -508,6 +508,34 @@ def test_cruise_stop_turn_hysteresis(scene: Scene, monkeypatch: pytest.MonkeyPat
     assert walker._cruise(pt, (0.0, 0.0)).status == '冲刺前进'
 
 
+def test_pad_cruise_resumes_within_outer_band_after_stalled_turn(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
+    walker = scene.walker
+    walker.ctx.controller.background_mode = True
+    pt = BagelRoutePoint(70.0, 0.0, '测试层', BEACON)
+    angle = [71.0]
+    monkeypatch.setattr(walker, 'player_angle', lambda: angle[0])
+    scene.worker.forward_held_seconds.return_value = None
+
+    assert walker._cruise(pt, (0.0, 0.0)).status.startswith('停车等转向')
+    scene.now = 101.5
+    angle[0] = 13.0
+    assert walker._cruise(pt, (0.0, 0.0)).status.startswith('停车等转向')
+    scene.now = 102.5
+    angle[0] = 18.1
+    assert walker._cruise(pt, (0.0, 0.0)).status.startswith('停车等转向')
+    scene.worker.hold_forward.assert_not_called()
+
+    angle[0] = 16.36
+    assert walker._cruise(pt, (0.0, 0.0)).status == '冲刺前进'
+    scene.worker.hold_forward.assert_called_once_with()
+    assert scene.worker.submit_turn.call_args.kwargs['cruise_only'] is True
+    assert walker.turning_since is None
+
+    scene.now = 102.6
+    assert walker._cruise(pt, (1.0, 0.0)).status == '冲刺前进'
+    assert scene.worker.hold_forward.call_count == 2
+
+
 def test_slow_step_turn_dispatch_during_step_wait(
     scene: Scene, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -824,6 +852,44 @@ def _box_scene(scene: Scene) -> BagelRouteWalker:
     return walker
 
 
+@pytest.mark.parametrize('prompt_returns', [False, True])
+def test_box_wait_starts_on_a_settled_frame(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, prompt_returns: bool,
+) -> None:
+    walker = _box_scene(scene)
+    monkeypatch.setattr(walker, 'locate', lambda: (1.0, 0.0))
+    monkeypatch.setattr(walker, '_check_hud', lambda **_: None)
+    scene.worker.forward_step_active.return_value = False
+    scene.worker.forward_released_at = None
+
+    scene.show(100.0, None)
+    assert walker.small_step().result == OperationRoundResultEnum.WAIT
+    assert walker.target_wait_since is None
+
+    scene.worker.forward_released_at = 101.0
+    scene.show(101.05, None)
+    assert walker.small_step().result == OperationRoundResultEnum.WAIT
+    assert walker.target_wait_since is None
+
+    scene.show(101.2, None)
+    assert walker.small_step().status == '原地等待交互提示'
+    assert walker.cursor == 0
+
+    box = PromptRow(555, 'box', '普通箱子')
+    scene.show(101.8, box if prompt_returns else None)
+    result = walker.small_step()
+    if prompt_returns:
+        assert result.is_success and result.status == '提示已出现'
+        assert walker.cursor == 0
+    else:
+        assert result.result == OperationRoundResultEnum.WAIT
+        scene.show(102.3, None)
+        assert walker.small_step().status == '跳过此点'
+        assert walker.cursor == 1
+    scene.worker.step_forward.assert_not_called()
+    scene.worker.tap_interact.assert_not_called()
+
+
 def test_box_prompt_vanish_returns_to_small_step(scene: Scene) -> None:
     """2026-11-27 二次实机：4.5px 处提示出现后点按 F 一次，提示随即消失。
 
@@ -1026,6 +1092,43 @@ def test_angle_miss_closes_occluding_search_panel_on_positive_evidence(
     assert scene.worker.submit_turn.call_args.args[0] is None
     # 朝向计时清零：下一轮读不到重新计满一个失败窗口，不会沿用关面板前的累计
     assert walker.angle_miss_since is None
+
+
+def test_navigation_closes_late_search_panel_when_minimap_is_obscured(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    walker = scene.walker
+    scene.target(BEACON)
+    walker.last_position = (12.0, 0.0)
+    walker.locate_miss_since = 90.0
+    walker.angle_miss_since = 91.0
+    locate = Mock(side_effect=[None, None, (0.0, 0.0)])
+    monkeypatch.setattr(walker, 'locate', locate)
+    monkeypatch.setattr(walker, '_check_hud', lambda **_: None)
+    monkeypatch.setattr(walker, 'result_fail_status', lambda: None)
+    closer = Mock(last_screenshot=None, last_screenshot_time=0.0)
+    closer.execute.return_value = OperationResult(True, '已关闭搜查面板')
+    monkeypatch.setattr(route_walker, 'BagelCloseSearch', Mock(return_value=closer))
+
+    scene.panels.add('搜查容器标题')
+    scene.show(99.9, None)
+    assert walker.navigate().result == OperationRoundResultEnum.WAIT
+    closer.execute.assert_not_called()
+
+    scene.panels.add('搜查安全箱')
+    scene.show(100.0, None)
+    assert walker.navigate().status == '已关闭遮挡导航的搜查面板'
+    closer.execute.assert_called_once_with()
+    assert walker.locate_miss_since is None and walker.angle_miss_since is None
+    assert walker.cursor == 0
+    scene.worker.submit_turn.assert_called_with(None)
+    scene.worker.step_forward.assert_not_called()
+    scene.worker.tap_interact.assert_not_called()
+
+    scene.panels.clear()
+    scene.show(100.5, None)
+    assert walker.navigate().status == '已到点'
+    assert walker.cursor == 1
 
 
 def test_angle_miss_never_closes_without_positive_evidence(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:

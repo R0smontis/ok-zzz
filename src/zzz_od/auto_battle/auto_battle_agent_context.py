@@ -61,6 +61,8 @@ class TeamInfo:
         self.check_agent_diff_times: int = 0  # 识别角色的不同次数
         self.update_agent_lock = threading.Lock()
         self.agent_update_time: float = 0  # 识别角色的更新时间
+        self._pending_partial = None
+        self._pending_partial_time = 0.0
 
         if agent_names is not None:
             for agent_name in agent_names:
@@ -88,6 +90,21 @@ class TeamInfo:
         :return: 本次是否更新了
         """
         with self.update_agent_lock:
+            if update_time < self.agent_update_time or update_time < self._pending_partial_time:
+                return False
+            # 切人动画中残缺的头像可能短暂匹配到队外角色。已有完整队伍时，
+            # 只有相邻两帧一致的残缺结果才能替换它，完整识别仍可立即纠正顺序。
+            if (self.agent_list and len(current_agent_list) == len(self.agent_list)
+                    and all(info.agent is not None for info in self.agent_list)
+                    and any(agent is None for agent, _ in current_agent_list)):
+                partial = tuple(agent.agent_id if agent else None for agent, _ in current_agent_list)
+                if (partial != self._pending_partial
+                        or not 0 < update_time - self._pending_partial_time <= .5):
+                    self._pending_partial = partial
+                    self._pending_partial_time = update_time
+                    return False
+            self._pending_partial = None
+            self._pending_partial_time = 0.0
 
             if self.should_check_all_agents:
                 if self.is_same_agent_list(current_agent_list):
@@ -131,8 +148,6 @@ class TeamInfo:
             if all_none and not unknown_layout:
                 return False
 
-            if update_time < self.agent_update_time:  # 可能是过时的截图 这时候不更新
-                return False
             self.agent_update_time = update_time
 
             # log.debug('当前角色列表 %s', [
@@ -380,6 +395,9 @@ class AutoBattleAgentContext:
                     [(i.value if i is not None else 0) for i in ultimate_state_list],
                     screenshot_time):
 
+                for agent, template_id in screen_agent_list:
+                    if agent is not None and template_id is not None:
+                        self._known_portrait_templates[agent.agent_id] = (agent, template_id)
                 for i in self._get_agent_state_records(screenshot_time):
                     update_state_record_list.append(i)
 
@@ -453,8 +471,6 @@ class AutoBattleAgentContext:
             try:
                 result_agent, result_template_id = future.result()
                 result_agent_list.append((result_agent, result_template_id))
-                if result_agent is not None and result_template_id is not None:
-                    self._known_portrait_templates[result_agent.agent_id] = (result_agent, result_template_id)
             except Exception:
                 log.error('识别角色头像失败', exc_info=True)
                 result_agent_list.append((None, None))

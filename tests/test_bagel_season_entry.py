@@ -84,3 +84,33 @@ def test_compendium_wait_handles_guide_after_card_was_opened(real_ocr):
     op.node_clicked = True
     assert op.open_bagel().result == R.WAIT
     op.ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=.12)
+
+
+@pytest.mark.parametrize(('name', 'button'), [
+    ('prepare-guide-review', 'dpad_right'),
+    ('prepare-guide-valuables', 'b'),
+    ('prepare-assist-intro', 'a'),
+    ('prepare-assist-storage', 'a'),
+    ('prepare-assist-toggle', 'a'),
+    ('prepare-assist-offer', 'dpad_left'),
+    ('prepare-assist-cancel', 'a'),
+])
+def test_prepare_overlays_use_the_verified_page_and_cancel_focus(real_ocr, name, button):
+    op = _operation('常规')
+    case = operation(real_ocr, name)
+    op.ctx.ocr_service = case.ctx.ocr_service
+    op.ctx.controller.frame_geometry = case.ctx.controller.frame_geometry
+    op.last_screenshot = case.last_screenshot
+
+    assert op.verify_zero_loadout().result == R.WAIT
+    assert op.verify_zero_loadout().result == R.WAIT
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_' + button, press_time=.12)
+
+
+def test_preparation_leaves_an_unverified_assist_focus_untouched(real_ocr):
+    case = operation(real_ocr, 'prepare-assist-offer')
+    # Preserve both button labels, but give both buttons the highlighted fill.
+    case.last_screenshot[810:851, 714:783] = (255, 220, 0)
+    case.last_screenshot[810:851, 869:930] = (255, 220, 0)
+    assert bagel.handle_prepare_guide(case, case.last_screenshot).result == R.WAIT
+    case.ctx.controller.btn_press.assert_not_called()

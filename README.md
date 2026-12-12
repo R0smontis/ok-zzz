@@ -2,7 +2,7 @@
 
 《绝区零》PC 版日常自动化助手。基于 [ok-script](https://github.com/ok-oldking/ok-script) 框架，游戏逻辑移植自 [ZenlessZoneZero-OneDragon（绝区零一条龙）](https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon)。
 
-主打 **后台模式**：用虚拟手柄操作游戏，不抢前台、不动鼠标，游戏窗口被遮挡时也能运行（不能最小化）。
+主打 **后台模式**，用虚拟手柄操作游戏，不抢前台。游戏窗口被遮挡时也能运行（不能最小化）。仅当资源更新弹窗连续忽略两次手柄确认时，助手会等鼠标空闲，短暂把光标移到「确定」再还原。
 
 > ⚠️ 本项目仅供学习交流。使用第三方工具可能违反游戏用户协议并导致封号，风险由使用者自行承担。
 

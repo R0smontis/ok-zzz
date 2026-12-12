@@ -226,6 +226,12 @@ WALK_STOP_TURN_ANGLE: float = 16.0
 行进中偏差在 16 度以内继续边走边修，超过 16 度才松键停车，停车后转回 10 度内再走，
 避免 10 度边缘因朝向读数 ±2 度抖动反复松键停顿和打断冲刺。"""
 
+PAD_TURN_RESUME_SECONDS: float = 2.0
+"""手柄停车转向超过此时长后，允许在巡航角度内前进微调。"""
+
+PAD_WALK_STOP_TURN_ANGLE: float = WALK_STOP_TURN_ANGLE + 2.0
+"""手柄巡航容纳约 2 度的实测识别抖动，第 10 点失败帧偏差 16.36 度。"""
+
 STEP_REST_POLL: float = 0.03
 """停顿期间主线的轮询上限（秒）：停顿结束后最多晚这么久拍到决策帧。"""
 
@@ -289,11 +295,7 @@ ACTION_LIMIT: int = 100
 """单个点允许的输入次数上限。"""
 
 BOX_PROMPT_SECONDS: float = 1.0
-"""箱子点贴到 0px 后原地等提示的上限（用户给定 1 秒）。
-
-箱子一定会刷出交互提示，所以到 0px 还读不到，只可能是这个点本身
-没东西，直接跳到下一个点，不判失败、也不原地死等。
-"""
+"""确认停步后，原地等待箱子提示的时长（用户给定 1 秒）。"""
 
 SURROUND_CHECK_SECONDS: float = 0.5
 """走完路线后原地观察交互物的时长。
@@ -722,7 +724,7 @@ class BagelRouteWalker(BagelOperation):
         """最近一轮的决策文字，供执行态悬浮窗显示。"""
         self.sprinting: bool = False
         """当前是否在冲刺。"""
-        self.turning_in_place: bool = False
+        self.turning_since: float | None = None
         """巡航中是否已进入停车等转向；用于 ``WALK_STOP_TURN_ANGLE`` 与 ``WALK_TURN_ANGLE`` 滞回判断。"""
         self.last_dodge_at: float | None = None
         """上次点闪避的时刻（monotonic），用于冲刺点闪避的间隔控制。"""
@@ -2280,6 +2282,9 @@ class BagelRouteWalker(BagelOperation):
             hud = self._check_hud(force=True)
             if hud is not None:
                 return hud
+            occluding = self._close_occluding_search_panel()
+            if occluding is not None:
+                return occluding
             stray = self._handle_stray_unlock(point)
             if stray is not None:
                 return stray
@@ -2462,17 +2467,14 @@ class BagelRouteWalker(BagelOperation):
         return self.round_wait('误开解锁界面，按 esc 退出', wait=0.5)
 
     def _wait_here(self, point: BagelRoutePoint) -> OperationRoundResult:
-        """已站在箱子上：原地不动，等提示出现或超时跳到下一个点（房卡门判失败）。
-
-        箱子一定会刷出交互提示，所以到时间还没提示，只可能是这个点
-        本身没有东西（或站位被挡住），直接跳过，不判失败、也不死等。
-
-        Args:
-            point: 当前游标点。
-        """
+        """用停稳后的画面起算提示等待。超时跳点，房卡门改为试探。"""
         self._release_forward()
         self.input_worker.submit_turn(None)
         if self.target_wait_since is None:
+            # 刚进等待半径时碎步可能仍在松键，当前帧也可能拍于松键前。
+            ready = self._prepare_forward_step()
+            if ready is not None:
+                return ready
             self.target_wait_since = time.monotonic()
             return self.round_wait('原地等待交互提示', wait=0.2)
         elapsed = time.monotonic() - self.target_wait_since
@@ -2551,7 +2553,7 @@ class BagelRouteWalker(BagelOperation):
         return self.round_wait(f'未识别到朝向，停下等待（{missed:.1f}s）', wait=0.1)
 
     def _close_occluding_search_panel(self) -> OperationRoundResult | None:
-        """朝向丢失期间发现搜查面板意外打开就原地关闭，游标不动、关完接着导航。
+        """定位或朝向丢失时识别意外打开的搜查面板，关闭后从当前点继续导航。
 
         移动节点里搜查面板永远不该开着（收集/关面板在独立节点），所以证据确凿
         时它一定是「跳点后交互迟到触发」之类的意外（probe 9）。证据必须齐全——
@@ -2562,7 +2564,7 @@ class BagelRouteWalker(BagelOperation):
         has_title = self._has('搜查容器标题') or self._has('电子保险箱标题')
         if not has_title or not self._has('搜查安全箱'):
             return None
-        log.info('贝果导航：朝向丢失期间发现意外打开的搜查面板，原地关闭')
+        log.info('贝果导航：发现搜查面板遮挡导航，原地关闭')
         self._release_forward()
         self.input_worker.submit_turn(None)
         op = BagelCloseSearch(self.ctx)
@@ -2570,7 +2572,7 @@ class BagelRouteWalker(BagelOperation):
         self._adopt_screenshot(op)
         if not result.success:
             return self.round_recoverable_fail(f'关闭遮挡导航的搜查面板失败：{result.status}')
-        # 朝向计时清零：面板关闭后罗盘条恢复可见，给它重新读满一个失败窗口。
+        self.locate_miss_since = None
         self.angle_miss_since = None
         return self.round_wait('已关闭遮挡导航的搜查面板', wait=0.1)
 
@@ -2581,7 +2583,7 @@ class BagelRouteWalker(BagelOperation):
 
         转向全由转向线程负责（稳 3 帧、2 度以上才转）。这里按滞回束角管前进：
         行进中偏差超过 16 度松键停车等转，停车后转回 10 度以内恢复前进；
-        同时走和大角度转会互相干扰，表现为原地乱转。
+        手柄巡航上限为 18 度。长时间停车后，允许在此范围内前进并限幅微调。
 
         近距离不再按角度停车转：这个距离上的目标方位由定位抖动决定，
         停下车来按它转只会原地打摆，改成边走边转（线程内限幅 CRUISE_TURN_CAP）。
@@ -2596,15 +2598,24 @@ class BagelRouteWalker(BagelOperation):
         distance = hypot(point.x - position[0], point.y - position[1])
         near = distance <= NEAR_STEP_TURN_RADIUS
         self._diag_cruise(point, position, angle_diff, distance)
-        stop_limit = WALK_TURN_ANGLE if self.turning_in_place else WALK_STOP_TURN_ANGLE
+        now = time.monotonic()
+        elapsed = now - self.turning_since if self.turning_since is not None else 0.0
+        pad = pad_driven(self.ctx)
+        pad_waited = pad and elapsed >= PAD_TURN_RESUME_SECONDS
+        waiting = self.turning_since is not None
+        cruise_limit = PAD_WALK_STOP_TURN_ANGLE if pad else WALK_STOP_TURN_ANGLE
+        stop_limit = WALK_TURN_ANGLE if waiting and not pad_waited else cruise_limit
         stop_turn = abs(angle_diff) > stop_limit and not near
         self._submit_turn(target_angle, cruise_only=not stop_turn, deadband=self.tuning.turn_deadband_fast)
         if stop_turn:
             # 大偏差：松键停车等转向线程转到位再走。
-            self.turning_in_place = True
+            if not waiting:
+                self.turning_since = now
             self._release_forward()
             return self.round_wait(f'停车等转向 {angle_diff:.0f}度')
-        self.turning_in_place = False
+        if pad_waited and not near and abs(angle_diff) > WALK_TURN_ANGLE:
+            log.info('贝果手柄导航：停车后偏差 %.0f 度，恢复前进并微调', angle_diff)
+        self.turning_since = None
         stuck = self._check_stuck(position, point, controller_angle)
         if stuck is not None:
             return stuck
@@ -2826,7 +2837,7 @@ class BagelRouteWalker(BagelOperation):
             # 大偏差：松键停车等转向线程转到位，不短按前进。
             self._release_forward()
             return self.round_wait(f'{action}停车等转向 {angle_diff:.0f}度')
-        self.turning_in_place = False
+        self.turning_since = None
         blocked = self._check_slow_stuck(position)
         if blocked is not None:
             return blocked
@@ -3166,7 +3177,7 @@ class BagelRouteWalker(BagelOperation):
         self.electronic_small_steps = False
         self.small_step_since = None
         self.steps = 0
-        self.turning_in_place = False
+        self.turning_since = None
         self.stuck_since = None
         self.stuck_steps = 0
         self.slow_stuck_since = None
@@ -3244,7 +3255,7 @@ class BagelRouteWalker(BagelOperation):
         排队中的侧移、长按 F 等即时动作随 ``release_all`` 作废，暂停期间不会再按下。
         """
         self._release_forward()
-        self.turning_in_place = False
+        self.turning_since = None
         self.selection.reset(self.last_screenshot_time)
         self.select_since = None
         self.card_stable_since = None

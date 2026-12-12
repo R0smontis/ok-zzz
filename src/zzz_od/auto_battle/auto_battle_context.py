@@ -86,6 +86,10 @@ class AutoBattleContext:
 
         # 识别锁 保证每种类型只有1实例在进行识别
         self._check_chain_lock = threading.Lock()
+        self._chain_since: float | None = None
+        self._chain_last_seen = 0.0
+        self._chain_choice: tuple[int, float] | None = None
+        self._chain_retried = False
         self._check_quick_lock = threading.Lock()
         self._check_switch_backup_lock = threading.Lock()
         self._check_end_lock = threading.Lock()
@@ -253,6 +257,8 @@ class AutoBattleContext:
         """
         self.agent_context.init_battle_agent_context()
         self.dodge_context.init_battle_dodge_context()
+        self._chain_since = None
+        self._chain_choice = None
 
         # 上一次识别的时间
         self._last_check_chain_time: float = 0
@@ -433,7 +439,8 @@ class AutoBattleContext:
         self._emit_debug_action(e)
 
     @guarded_battle_action
-    def chain_left(self, press: bool = False, press_time: float | None = None, release: bool = False):
+    def chain_left(self, press: bool = False, press_time: float | None = None, release: bool = False,
+                   *, retry: bool = False):
         update_agent = False
         if press:
             e = BattleStateEnum.BTN_CHAIN_LEFT.value + '-按下'
@@ -449,7 +456,8 @@ class AutoBattleContext:
 
         finish_time = time.time()
         state_records = [StateRecord(e, finish_time)]
-        if update_agent:
+        if update_agent and not retry:
+            self._chain_choice = (0, finish_time)
             # 切换角色的状态时间应该是按键开始时间
             # 使用正确的连携技逻辑，而不是简单的切换到上一个角色
             agent_records = self.agent_context.chain_left(start_time, False)
@@ -459,7 +467,8 @@ class AutoBattleContext:
         self._emit_debug_action(e)
 
     @guarded_battle_action
-    def chain_right(self, press: bool = False, press_time: float | None = None, release: bool = False):
+    def chain_right(self, press: bool = False, press_time: float | None = None, release: bool = False,
+                    *, retry: bool = False):
         update_agent = False
         if press:
             e = BattleStateEnum.BTN_CHAIN_RIGHT.value + '-按下'
@@ -475,7 +484,8 @@ class AutoBattleContext:
 
         finish_time = time.time()
         state_records = [StateRecord(e, finish_time)]
-        if update_agent:
+        if update_agent and not retry:
+            self._chain_choice = (1, finish_time)
             # 切换角色的状态时间应该是按键开始时间
             # 使用正确的连携技逻辑，而不是简单的切换到下一个角色
             agent_records = self.agent_context.chain_right(start_time, False)
@@ -651,6 +661,8 @@ class AutoBattleContext:
         self._update_blocked_button_states(blocked_buttons, screenshot_time)
         in_battle = normal_attack or blocked_buttons[0]
         self.last_check_in_battle = in_battle
+        if in_battle or passive:
+            self._chain_since = None
         pending = self.directional_ultimate
         if pending is not None:
             geometry = getattr(self.ctx.controller, 'frame_geometry', None)
@@ -711,10 +723,15 @@ class AutoBattleContext:
                 submit_check('distance', _battle_state_check_executor, self._check_distance_with_lock, screen, screenshot_time)
         else:
             # 连携
+            # Only the resident assistant confirms both timer and portrait
+            # every frame. Keep the slower dungeon polling path independent.
+            confirmed_slots = chain_ui_visible is not None
             if chain_ui_visible is None:
                 from zzz_od.auto_battle.battle_presence import has_chain_timer
                 chain_ui_visible = has_chain_timer(screen)
-            if not passive and chain_ui_visible:
+            if not chain_ui_visible:
+                self._chain_since = None
+            elif not passive and (not confirmed_slots or self._chain_ready(screen, screenshot_time)):
                 submit_check('chain', _battle_state_check_executor, self.check_chain_attack, screen, screenshot_time)
 
             # 战斗结束
@@ -735,6 +752,30 @@ class AutoBattleContext:
                 future.result()
 
         return in_battle
+
+    def _chain_ready(self, screen: MatLike, screenshot_time: float) -> bool:
+        """Let the template choose, then watch for an ignored selection."""
+        if self._chain_since is None or screenshot_time - self._chain_last_seen > .35:
+            self._chain_since = screenshot_time
+            self._chain_choice = None
+            self._chain_retried = False
+        self._chain_last_seen = screenshot_time
+        if self._chain_choice is None:
+            return True
+
+        # An ignored tap leaves the same selectable slot and timer on screen.
+        # Repeat the mapped button once without predicting a second switch.
+        side, pressed_at = self._chain_choice
+        if (not self._chain_retried and .4 <= screenshot_time - pressed_at <= .85
+                and screenshot_time - self._chain_since < 1.85):
+            from zzz_od.auto_battle.battle_presence import has_chain_portrait_slot, has_chain_timer
+            area = self.area_chain_1 if side == 0 else self.area_chain_2
+            if has_chain_timer(screen) and has_chain_portrait_slot(cv2_utils.crop_image_only(screen, area.rect)):
+                self._chain_retried = True
+                select = self.chain_left if side == 0 else self.chain_right
+                select(retry=True)
+                record_event('chain_retry', side=side, captured_at=screenshot_time)
+        return False
 
     def check_chain_attack(self, screen: MatLike, screenshot_time: float) -> None:
         """

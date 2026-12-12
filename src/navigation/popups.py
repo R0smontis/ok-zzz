@@ -154,29 +154,33 @@ def info_popup(op, screen):
     return close, title
 
 
-def confirm_game_data_updated(op):
-    """Confirm the update prompt outside EnterGame and request a fresh login.
+def update_message_visible(ctx, screen):
+    """只忽略标点和空白，不能把数据损坏、异地登录等弹窗当作资源更新。"""
+    if screen is None or getattr(ctx, 'screen_loader', None) is None or getattr(ctx, 'ocr_service', None) is None:
+        return False
+    area = ctx.screen_loader.get_area('打开游戏', '游戏数据更新提示')
+    if area is None:
+        return False
+    rows = ctx.ocr_service.get_ocr_result_list(image=screen, rect=area.rect)
+    if not isinstance(rows, (list, tuple)):
+        return False
+    text = ''.join(str(row.data) for row in rows)
+    return ''.join(c for c in text if c.isalnum()) == '游戏数据已更新请重新登录'
 
-    Other operations must leave their current node because the game returns to its title.
-    """
-    # EnterGame handles this prompt in its own nodes instead of unwinding the login flow.
+
+def confirm_game_data_updated(op):
+    """登录流程自行复核是否已关闭，其他操作中止并交给一条龙重新进入。"""
     if callable(getattr(op, 'check_game_data_updated', None)):
         return None
     screen = op.last_screenshot
-    if screen is None or getattr(op.ctx, 'screen_loader', None) is None \
-            or getattr(op.ctx, 'ocr_service', None) is None:
+    if not update_message_visible(op.ctx, screen):
         return None
     from onedragon.base.screen import screen_utils
-    if screen_utils.find_area(op.ctx, screen, '打开游戏', '游戏数据更新提示') \
-            != screen_utils.FindAreaResultEnum.TRUE:
-        return None
     if screen_utils.find_area(op.ctx, screen, '打开游戏', '游戏数据更新-确定') \
             != screen_utils.FindAreaResultEnum.TRUE:
         return None
     if getattr(op.ctx.controller, 'background_mode', False):
-        key = 'ds4_cross' if getattr(
-            op.ctx.game_config, 'background_gamepad_type', 'xbox') == 'ds4' else 'xbox_a'
-        op.ctx.controller.btn_press(key, press_time=.12)
+        pad(op.ctx, 'a')
     else:
         area = op.ctx.screen_loader.get_area('打开游戏', '游戏数据更新-确定')
         op.ctx.controller.click(area.center)

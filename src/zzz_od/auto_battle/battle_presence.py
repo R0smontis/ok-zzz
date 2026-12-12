@@ -401,6 +401,23 @@ def detect_battle_presence(screen, battle_ctx, attack_hud_visible: bool | None =
     return detect_chain_presence(screen, battle_ctx)
 
 
+def has_boss_clash(screen):
+    """1920×1080 RGB. Require both the tug-of-war gauge and the central fist."""
+    if screen.shape[:2] != (1080, 1920):
+        return False
+    # The moving spark obscures the middle of the gauge.
+    r, g, b = cv2.mean(screen[110:119, 620:690])[:3]
+    if not (b > 145 and r > g + 55 and b > g + 80):
+        return False
+    r, g, b = cv2.mean(screen[110:119, 1230:1300])[:3]
+    if not (r > 145 and r > max(g, b) + 80):
+        return False
+    # Three light vertical strokes with dark gaps inside the fist. Ignore
+    # the pulsing outer ring and the keyboard/gamepad glyph below it.
+    strokes = [cv2.mean(screen[796:812, x-1:x+2])[1] for x in range(936, 985, 12)]
+    return min(strokes[::2]) > max(strokes[1::2]) + 60
+
+
 def has_chain_portrait_slot(avatar):
     """The selectable circular frame is independent of the agent drawn inside it."""
     grey = cv2.cvtColor(avatar, cv2.COLOR_RGB2GRAY)
