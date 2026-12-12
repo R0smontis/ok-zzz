@@ -202,7 +202,18 @@ def test_invalid_matrix_options_do_not_save_or_activate_game(ui_task, monkeypatc
     ctx.init_for_application.assert_not_called()
 
 
-def test_bagel_panel_selects_recording_and_saved_route(ui_task, monkeypatch, tmp_path):
+def test_bagel_panel_selects_recording_and_saved_route(request, monkeypatch, tmp_path):
+    # Qt 的延迟删除队列属于整个进程。独立运行菜单交互，避免清理其他用例遗留的控件。
+    if os.environ.get('OK_ZZZ_ROUTE_MENU_TEST') != '1':
+        import subprocess
+        import sys
+        subprocess.run(
+            [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+             '--basetemp', str(tmp_path / 'menu'), request.node.nodeid],
+            env={**os.environ, 'OK_ZZZ_ROUTE_MENU_TEST': '1'}, check=True, timeout=120,
+        )
+        return
+    ui_task = request.getfixturevalue('ui_task')
     from PySide6.QtCore import QCoreApplication, QEvent, Qt
     from PySide6.QtTest import QTest
     from src.tasks.app_tasks import App_Bagel

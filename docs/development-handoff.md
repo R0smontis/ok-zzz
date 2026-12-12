@@ -8,8 +8,8 @@
 
 ## 工作区与运行实例
 
-- 源码位于 `D:/ok-zzz-dev`。接手时先运行 `git status --short --branch` 核对当前改动。
-- 安装目录为 `D:/ok-zzz/data/apps/ok-zzz/working`。运行版本、实际加载的代码和调试会话以现场检查为准。
+- 在源码根目录运行 `git status --short --branch` 核对当前分支和改动。
+- 安装版工作目录位于安装根目录下的 `data/apps/ok-zzz/working`。运行版本、实际加载的代码和调试会话以现场检查为准。
 
 ## 实时调试：已修与验证
 

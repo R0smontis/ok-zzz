@@ -718,9 +718,12 @@ class AutoCombatTask(BattleTriggerTask):
         """Keep story detection suspended until the confirmed burst is rechecked."""
         # The dodge listener starts bursts on another thread under _engine_lock.
         with self._engine_lock:
+            now = time.monotonic()
+            clash = (self._input_phase == 'clash' and now < self._clash_until
+                     and now - self._clash_last_seen < self._frame_lease())
             return (self.enabled and self._engine_started
-                    and (self._actions_running or (self._last_burst_end is not None
-                         and time.monotonic() - self._last_burst_end <= .5)))
+                    and (self._actions_running or clash or (self._last_burst_end is not None
+                         and now - self._last_burst_end <= .5)))
 
 
 class DodgeAssistantTriggerTask(BattleTriggerTask):

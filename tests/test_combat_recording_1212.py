@@ -70,10 +70,12 @@ def test_clash_owns_only_tap_even_across_burst_expiry(initialized_assistant, cla
     now[0] += .14
     task.run()
     assert len(taps) == 3 and not task._actions_running
+    assert task.combat_active  # Keep story clicks out even after the normal burst expires.
     for _ in range(26):
         now[0] += .15
         task.run()
     assert len(taps) <= 21
+    assert not task.combat_active
     frames[0] = np.zeros_like(clash)
     task.run()
     assert task._input_phase == 'idle' and not task._input_allowed()
@@ -147,18 +149,17 @@ def test_animation_does_not_replace_complete_team_with_stray_portrait():
 
 
 def test_red_warning_preempts_priority_100_boss_sequence(skills):
-    from onedragon.base.conditional_operation.scene import Scene
     battle, ctx, recorder = skills
     battle.init_auto_op('全配队通用')
     op = battle.auto_op
     op.auto_lock_interval = op.auto_turn_interval = -1
-    # Reproduce the installed template's boss loop on older template sets too.
-    boss = Scene({'priority': 100, 'handlers': [{'states': '', 'operations': [
-        {'op_name': '按键-普通攻击', 'post_delay': .1, 'press': .1, 'repeat': 30, 'way': '按下'}]}]})
-    boss.build(battle.state_record_service.get_state_recorder, op.get_atomic_op)
-    op.trigger_2_scene['test_boss'] = boss
     op.start_running_async()
-    op._trigger_scene('test_boss')
+    now = time.time()
+    battle.state_record_service.batch_update_states([
+        StateRecord('首领-新生之结', now), StateRecord('按键禁用-终结技', now)])
+    deadline = time.monotonic() + 1
+    while op.running_executor is None and time.monotonic() < deadline:
+        time.sleep(.005)
     assert op.running_executor is not None and op.current_execution_info.priority == 100
     now = time.time()
     battle.state_record_service.batch_update_states([
