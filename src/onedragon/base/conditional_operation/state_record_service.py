@@ -7,10 +7,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor, Future
+from contextvars import ContextVar
 import threading
 from typing import TYPE_CHECKING
 
 from onedragon.base.conditional_operation.state_recorder import StateRecorder, StateRecord
+from onedragon.base.controller.input_guard import execution_input_guard
 from onedragon.utils import thread_utils
 
 if TYPE_CHECKING:
@@ -18,6 +20,18 @@ if TYPE_CHECKING:
 
 
 _state_record_service_executor = ThreadPoolExecutor(thread_name_prefix='od_state_record_service', max_workers=4)
+# 子类会先过滤事件再调用父类，整个回调都应使用入队时的轮次。
+state_update_generation = ContextVar('state_update_generation')
+
+
+def _dispatch_states(op: ConditionalOperator, records: list[StateRecord], generation: int | None) -> None:
+    if generation is not None and generation != op._run_generation:
+        return
+    token = state_update_generation.set(generation)
+    try:
+        op.batch_update_states(records)
+    finally:
+        state_update_generation.reset(token)
 
 
 class StateRecordService(ABC):
@@ -71,15 +85,22 @@ class StateRecordService(ABC):
         批量更新多个状态
         更新后触发 操作器相应的动作
         """
+        with self._op_lock:
+            operators = []
+            for op in self.op_list:
+                generation = getattr(op, '_run_generation', None)
+                if getattr(op, 'is_running', True):
+                    operators.append((op, generation))
+
+        # 等锁时执行器也可能已停止。写入前再确认权限，回调沿用快照中的轮次。
+        guard = execution_input_guard.get()
+        if guard is not None and not guard():
+            return
         for state_record in state_records:
             self._update_state_recorder(state_record)
 
-        with self._op_lock:
-            operators = tuple(self.op_list)
-        for op in operators:
-            if not getattr(op, 'is_running', True):
-                continue
-            f: Future = _state_record_service_executor.submit(op.batch_update_states, state_records)
+        for op, generation in operators:
+            f: Future = _state_record_service_executor.submit(_dispatch_states, op, state_records, generation)
             f.add_done_callback(thread_utils.handle_future_result)
 
     def _update_state_recorder(self, new_record: StateRecord) -> StateRecorder | None:

@@ -34,81 +34,120 @@ class OperationExecutor:
         self.input_guard = input_guard
 
         self.running: bool = False
-        self._current_op: AtomicOp | None = None  # 当前执行的指令
-        self._async_ops: list[AtomicOp] = []  # 执行过异步操作
-        self._op_lock: Lock = Lock()  # 操作锁 用于保证stop里的一定是最后执行的op
+        self._generation = 0
+        self._current_op: AtomicOp | None = None  # 已经开始执行的指令
+        self._async_ops: list[AtomicOp] = []  # 已执行完但仍需在停止时释放的操作
+        self._op_lock: Lock = Lock()
 
     def run_async(self) -> Future:
         """
         异步执行
         :return:
         """
-        self.running = True
-        future: Future = _od_op_runner_executor.submit(self._run)
-        future.add_done_callback(thread_utils.handle_future_result)
+        with self._op_lock:
+            if self.running:
+                raise RuntimeError('指令执行器已在运行')
+            self._generation += 1
+            generation = self._generation
+            self.running = True
+
+        def not_started():
+            # 提交失败或排队时取消，不会进入 _run 的 finally。
+            with self._op_lock:
+                if generation == self._generation:
+                    self.running = False
+
+        try:
+            future = _od_op_runner_executor.submit(self._run, generation)
+        except RuntimeError:
+            not_started()
+            raise
+
+        def on_done(done):
+            if done.cancelled():
+                not_started()
+            else:
+                thread_utils.handle_future_result(done)
+
+        future.add_done_callback(on_done)
         return future
 
-    def _run(self) -> bool:
-        """
-        执行
-        :return: 是否完成所有指令了
-        """
-        try:
-            if not self.op_list:
-                with self._op_lock:
-                    if self.running:
-                        self.running = False
-                        return True
+    def _run(self, generation=None) -> bool:
+        """只有本轮指令全部正常执行才返回 True。"""
+        if generation is None:
+            generation = self._generation
+
+        def active():
+            return self.running and generation == self._generation
+
+        def allowed():
+            if not active():
                 return False
+            return self.input_guard is None or (self.input_guard() and active())
 
-            for idx in range(len(self.op_list)):
-                with self._op_lock:
-                    if not self.running:
-                        # 被stop中断了 不继续后续的操作
-                        break
-                    if self.input_guard is not None and not self.input_guard():
-                        self.running = False
-                        return True
-                    self._current_op = self.op_list[idx]
-                    if self._current_op.async_op:
-                        self._async_ops.append(self._current_op)
-                    future: Future = _od_op_task_executor.submit(self._execute_op, self._current_op)
-                    future.add_done_callback(thread_utils.handle_future_result)
-
-                # 使用短超时循环等待，以便能响应 stop()
+        completed = False
+        try:
+            for op in self.op_list:
+                if not allowed():
+                    return False
+                future = _od_op_task_executor.submit(self._execute_op, op, active, allowed)
+                # 不能因指令阻塞而占住调度线程。即使提交时已完成，也必须读取结果。
                 while not future.done():
-                    if not self.running:
-                        break
+                    if not active():
+                        return False
                     try:
-                        future.result(timeout=0.05)
+                        future.exception(timeout=0.05)
                     except TimeoutError:
                         continue
-                    except Exception:
-                        log.error('指令执行出错', exc_info=True)
-                        break
+                if not future.result():
+                    return False
 
                 with self._op_lock:
-                    if not self.running:
-                        # 被stop中断了 那么应该认为这个op没有执行完 不进行后续判断
-                        break
+                    if not active():
+                        return False
                     self._current_op = None
-                    if self.running and idx == len(self.op_list) - 1:
-                        self.running = False
-                        return True
-
-            return False
+                    if op.async_op:
+                        self._async_ops.append(op)
+            completed = True
         finally:
             with self._op_lock:
-                self.running = False
-                self._current_op = None
+                if not active():
+                    completed = False
+                else:
+                    self.running = False
+                    if not completed:
+                        self._stop_ops()
+        return completed
 
-    def _execute_op(self, op):
-        token = execution_input_guard.set(self.input_guard)
+    def _execute_op(self, op, active, allowed) -> bool:
+        if not allowed():
+            return False
+        token = execution_input_guard.set(allowed)
         try:
-            if self.running and (self.input_guard is None or self.input_guard()):
-                op.execute()
+            with self._op_lock:
+                if not active():
+                    return False
+                self._current_op = op
+            op.execute()
+            return True
         finally:
             execution_input_guard.reset(token)
+
+    def _stop_ops(self) -> None:
+        """调用方持有 _op_lock。单个指令清理失败不能阻止其它长按释放。"""
+        if self._current_op is not None:
+            self._stop_op(self._current_op)
+            self._current_op = None
+        for op in self._async_ops:
+            self._stop_op(op)
+        self._async_ops.clear()
+
+    @staticmethod
+    def _stop_op(op: AtomicOp) -> None:
+        try:
+            op.stop()
+        except Exception:
+            log.error('停止指令 %s 失败', op.op_name, exc_info=True)
 
     def stop(self) -> bool:
         """
@@ -116,22 +155,10 @@ class OperationExecutor:
         :return: 停止前是否已经完成所有指令了
         """
         with self._op_lock:
-            if not self.running:
-                # Completed indefinite presses still own a held key.
-                for op in self._async_ops:
-                    op.stop()
-                self._current_op = None
-                self._async_ops.clear()
-                return True
-
+            finished = not self.running
             self.running = False
-            if self._current_op is not None:
-                self._current_op.stop()
-                self._current_op = None
-            for op in self._async_ops:
-                op.stop()
-            self._async_ops.clear()
-            return False
+            self._stop_ops()
+            return finished
 
     @staticmethod
     def after_app_shutdown() -> None:

@@ -7,7 +7,7 @@ import time
 from abc import abstractmethod
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import cached_property
-from threading import Lock
+from threading import Condition, Lock
 
 from onedragon.base.conditional_operation.atomic_op import AtomicOp
 from onedragon.base.conditional_operation.execution_info import ExecutionInfo
@@ -19,6 +19,7 @@ from onedragon.base.conditional_operation.operation_executor import (
 from onedragon.base.conditional_operation.scene import Scene
 from onedragon.base.conditional_operation.state_record_service import (
     StateRecordService,
+    state_update_generation,
 )
 from onedragon.base.conditional_operation.state_recorder import StateRecord
 from onedragon.base.debug.debug_trace_bus import (
@@ -62,7 +63,7 @@ class ConditionalOperator(ConditionalOperatorLoader):
         self.is_running: bool = False  # 整体是否正在运行
         self.current_execution_info: ExecutionInfo | None = None  # 当前的执行信息
         self.running_executor: OperationExecutor | None = None  # 正在运行的任务
-        self.running_executor_cnt: AtomicInt = AtomicInt()  # 统计有
+        self.running_executor_cnt: AtomicInt = AtomicInt()  # 当前任务占用主循环时为 1
 
         self._inited: bool = False
         self._task_lock: Lock = Lock()
@@ -72,9 +73,8 @@ class ConditionalOperator(ConditionalOperatorLoader):
         """
         完整的初始化流程 可重复调用
         """
-        self._inited = False
-
         self.dispose()
+        self.scenes.clear()
         self.load()
         self.build()
         self.state_record_service.register_operator(self)
@@ -87,6 +87,7 @@ class ConditionalOperator(ConditionalOperatorLoader):
         需要先调用  self.load() 加载配置文件
         """
         self.dispose()  # 先把旧的清除掉
+        self.__dict__.pop('usage_states', None)
         self.trigger_2_scene = {}
         self.normal_scene = None
         self.last_trigger_time = {}
@@ -106,6 +107,7 @@ class ConditionalOperator(ConditionalOperatorLoader):
         """
         销毁操作器
         """
+        self._inited = False
         self.stop_running()
         self.state_record_service.unregister_operator(self)
 
@@ -128,16 +130,35 @@ class ConditionalOperator(ConditionalOperatorLoader):
             if self.is_running:
                 return False
 
-            self.is_running = True
             self._run_generation += 1
             generation = self._run_generation
-            self.running_executor_cnt.set(0)  # 每次重置计数器 防止有bug导致无法正常运行
+            self.last_trigger_time.clear()
+            self.is_running = True
 
-            if self.normal_scene is not None:
-                future: Future = _od_conditional_op_executor.submit(self._normal_scene_loop, generation)
-                future.add_done_callback(thread_utils.handle_future_result)
+            if self.normal_scene is None:
+                return True
+            try:
+                future = _od_conditional_op_executor.submit(self._normal_scene_loop, generation)
+            except RuntimeError:
+                self.is_running = False
+                raise
 
-            return True
+        # 已完成的 Future 会同步执行回调，必须在锁外注册。
+        future.add_done_callback(lambda done: self._on_normal_scene_done(done, generation))
+        return True
+
+    def _on_normal_scene_done(self, future: Future, generation: int) -> None:
+        with self._task_lock:
+            # 正常停止已切换轮次。异常退出或取消时也必须允许再次启动。
+            if generation == self._run_generation:
+                self.is_running = False
+                self._stop_running_task()
+        if not future.cancelled():
+            thread_utils.handle_future_result(future)
+
+    @cached_property
+    def _cooldown(self) -> Condition:
+        return Condition(self._task_lock)
 
     def _normal_scene_loop(self, generation) -> None:
         """
@@ -155,8 +176,6 @@ class ConditionalOperator(ConditionalOperatorLoader):
                 time.sleep(0.02)
                 continue
 
-            # log.debug('开始等待新的主循环')
-            to_sleep: float | None = None
             future: Future | None = None
 
             # 上锁后确保运行状态不会被篡改
@@ -171,38 +190,28 @@ class ConditionalOperator(ConditionalOperatorLoader):
                 last_trigger_time = self.last_trigger_time.get(normal_scene_id, 0)
                 past_time = trigger_time - last_trigger_time
                 if past_time < self.normal_scene.interval_seconds:
-                    to_sleep = self.normal_scene.interval_seconds - past_time
-                else:
-                    new_execution_info = self.normal_scene.match_execution(trigger_time)
-                    if new_execution_info is not None:
-                        log.debug(f'当前场景 主循环 当前条件 {new_execution_info.expr_display}')
-                        new_execution_info.priority = self.normal_scene.priority
-                        self._emit_debug_decision(
-                            trigger="主循环",
-                            expression=new_execution_info.expr_display,
-                            status="MATCHED",
-                            execution_info=new_execution_info,
-                        )
+                    # wait 释放 _task_lock，停止时唤醒，避免旧循环占住实时事件线程池。
+                    self._cooldown.wait(self.normal_scene.interval_seconds - past_time)
+                    continue
 
-                        self.current_execution_info = new_execution_info
-                        self.running_executor = OperationExecutor(
-                            op_list=new_execution_info.op_list,
-                            trigger_time=trigger_time,
-                            input_guard=self._make_input_guard(),
-                        )
-                        self.last_trigger_time[normal_scene_id] = trigger_time
-                        self.running_executor_cnt.inc()
-                        future = self.running_executor.run_async()
+                new_execution_info = self.normal_scene.match_execution(trigger_time)
+                if new_execution_info is not None:
+                    log.debug(f'当前场景 主循环 当前条件 {new_execution_info.expr_display}')
+                    new_execution_info.priority = self.normal_scene.priority
+                    self._emit_debug_decision(
+                        trigger="主循环",
+                        expression=new_execution_info.expr_display,
+                        status="MATCHED",
+                        execution_info=new_execution_info,
+                    )
+
+                    executor, future = self._start_task(new_execution_info, trigger_time, normal_scene_id)
 
             if future is not None:
                 # 已经完成的 Future 会同步调用回调，回调需要获取 _task_lock。
-                future.add_done_callback(lambda done, gen=generation: self._on_task_done(done, gen))
+                future.add_done_callback(lambda done, task=executor: self._on_task_done(done, generation, task))
 
-            if to_sleep is not None:
-                # 等待时间不能写在锁里 要尽快释放锁
-                time.sleep(to_sleep)
-            else:  # 没有命中的状态 或者 提交执行了 那就自旋等待
-                time.sleep(0.02)
+            time.sleep(0.02)
 
     def _trigger_scene(self, state_name: str, generation=None) -> None:
         """
@@ -210,16 +219,15 @@ class ConditionalOperator(ConditionalOperatorLoader):
         :param state_name: 触发的状态
         :return:
         """
-        if state_name not in self.trigger_2_scene:
-            return
-        scene = self.trigger_2_scene[state_name]
-        trigger_scene_id = id(scene)
-
         # 上锁后确保运行状态不会被篡改
         with self._task_lock:
             if not self.is_running or (generation is not None and generation != self._run_generation):
                 # 已经被stop_running中断了 不继续
                 return
+            scene = self.trigger_2_scene.get(state_name)
+            if scene is None:
+                return
+            trigger_scene_id = id(scene)
 
             permission = getattr(self, 'execution_allowed', None)
             if permission is not None and not permission():
@@ -236,22 +244,11 @@ class ConditionalOperator(ConditionalOperatorLoader):
                 return
             new_execution_info.priority = scene.priority
 
-            can_interrupt: bool = False
-            if self.running_executor is not None:
+            if self.running_executor is not None and self.running_executor.running:
                 old_priority = self.current_execution_info.priority
                 new_priority = new_execution_info.priority
-                if old_priority is None or new_priority is not None and new_priority > old_priority:  # 当前运行场景可随意打断
-                    can_interrupt = True
-            else:
-                can_interrupt = True
-
-            if not can_interrupt:  # 当前运行场景无法被打断
-                return
-
-            # 必须要先增加计算器 避免无触发场景的循环进行
-            self.running_executor_cnt.inc()
-            # 停止已有的操作
-            self._stop_running_task()
+                if old_priority is not None and (new_priority is None or new_priority <= old_priority):
+                    return
 
             log.debug(f'当前场景 {state_name} 当前条件 {new_execution_info.expr_display}')
             self._emit_debug_decision(
@@ -262,14 +259,21 @@ class ConditionalOperator(ConditionalOperatorLoader):
             )
 
             new_execution_info.trigger = state_name
-            self.current_execution_info = new_execution_info
-            self.running_executor = OperationExecutor(new_execution_info.op_list, trigger_time,
-                                                      input_guard=self._make_input_guard())
-            self.last_trigger_time[trigger_scene_id] = trigger_time
             generation = self._run_generation
-            future = self.running_executor.run_async()
+            executor, future = self._start_task(new_execution_info, trigger_time, trigger_scene_id)
 
-        future.add_done_callback(lambda done: self._on_task_done(done, generation))
+        future.add_done_callback(lambda done: self._on_task_done(done, generation, executor))
+
+    def _start_task(self, info: ExecutionInfo, trigger_time: float, scene_id: int) -> tuple[OperationExecutor, Future]:
+        """持有 _task_lock 替换任务。上一个任务即使已完成，也可能仍有长按。"""
+        self._stop_running_task()
+        executor = OperationExecutor(info.op_list, trigger_time, input_guard=self._make_input_guard())
+        future = executor.run_async()
+        self.current_execution_info = info
+        self.running_executor = executor
+        self.running_executor_cnt.set(1)
+        self.last_trigger_time[scene_id] = trigger_time
+        return executor, future
 
     def stop_running(self) -> None:
         """
@@ -280,11 +284,14 @@ class ConditionalOperator(ConditionalOperatorLoader):
         with self._task_lock:
             self.is_running = False
             self._run_generation += 1
+            self._cooldown.notify_all()
             self._stop_running_task()
 
     def _make_input_guard(self):
+        generation = self._run_generation
         factory = getattr(self, 'execution_guard_factory', None)
-        return factory() if factory is not None else None
+        guard = factory() if factory is not None else None
+        return lambda: self.is_running and generation == self._run_generation and (guard is None or guard())
 
     def _stop_running_task(self) -> None:
         """
@@ -293,26 +300,20 @@ class ConditionalOperator(ConditionalOperatorLoader):
         :return:
         """
         if self.running_executor is not None:
-            finish = self.running_executor.stop()  # stop之前是否已经完成所有op
-            if not finish:
-                # 如果 finish=True 则计数器已经在 _on_task_done 减少了 这里就不减了
-                # 如果 finish=False 则代表还有操作在继续。在这里要减少计数器而不是等_on_task_done 让无触发器场景尽早运行
-                self.running_executor_cnt.dec()
+            executor = self.running_executor
             self.running_executor = None
+            self.current_execution_info = None
+            self.running_executor_cnt.set(0)
+            executor.stop()
 
-    def _on_task_done(self, future: Future, generation=None) -> None:
-        """
-        一系列指令任务完成后
-        """
-        with self._task_lock:  # 上锁 保证_running_trigger_cnt安全
+    def _on_task_done(self, future: Future, generation=None, executor: OperationExecutor | None = None) -> None:
+        """成功、失败或取消都释放调度位，已被替换的任务不能释放新任务的调度位。"""
+        with self._task_lock:
             if generation is not None and generation != self._run_generation:
                 return
-            try:
-                result = future.result()
-                if result:  # 顺利执行完毕
-                    self.running_executor_cnt.dec()
-            except Exception:  # run_async里有callback打印日志
-                pass
+            if executor is not None and executor is not self.running_executor:
+                return
+            self.running_executor_cnt.set(0)
 
     @cached_property
     def usage_states(self) -> set[str]:
@@ -340,7 +341,8 @@ class ConditionalOperator(ConditionalOperatorLoader):
         :param state_records: 状态记录列表
         :return:
         """
-        if not self.is_running:
+        generation = state_update_generation.get(self._run_generation)
+        if not self.is_running or generation != self._run_generation:
             return
 
         top_priority_scene: Scene | None = None
@@ -373,12 +375,13 @@ class ConditionalOperator(ConditionalOperatorLoader):
 
         # 触发具体的场景 由自己的线程处理
         if top_priority_state is not None:
-            future: Future = _od_conditional_op_executor.submit(self._trigger_scene, top_priority_state,
-                                                               self._run_generation)
+            future: Future = _od_conditional_op_executor.submit(self._trigger_scene, top_priority_state, generation)
             future.add_done_callback(thread_utils.handle_future_result)
         else:
             # 没有场景需要触发 看是否需要打断当前操作
             with self._task_lock:
+                if not self.is_running or generation != self._run_generation:
+                    return
                 interrupt: bool = False
                 if (self.running_executor is not None and self.running_executor.running
                         and self.current_execution_info.interrupt_cal_tree is not None):
