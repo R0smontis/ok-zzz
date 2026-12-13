@@ -280,6 +280,71 @@ def test_reused_capture_is_not_processed_twice_or_used_to_extend_input(initializ
     assert not task._input_allowed()
 
 
+def test_expired_capture_releases_input_before_or_during_resize(initialized_assistant, monkeypatch):
+    task, ctx, frames, presence = initialized_assistant()
+    task._watchdog_stop.set()
+    wall = [2000.]
+    monkeypatch.setattr(time, 'time', lambda: wall[0])
+    presence.return_value = '敌人血条'
+    battle = ctx.auto_battle_context
+    normalize = Mock(return_value=frames[0])
+    ctx.controller.normalize_frame = normalize
+    for delay in (0., .2):
+        wall[0] += 1
+        task.executor._last_frame_time = wall[0]
+        task.run()
+        assert task._input_allowed()
+        normalize.reset_mock()
+        battle.check_battle_state.reset_mock()
+        ctx.controller.btn_controller.reset.reset_mock()
+
+        def resize(frame):
+            wall[0] += delay
+            return frame
+
+        task.executor._last_frame_time = wall[0] + .01
+        wall[0] += .28 - delay
+        normalize.side_effect = resize
+        task.run()
+        assert normalize.call_count == int(delay > 0)
+        assert not task._input_allowed() and not task._actions_running
+        battle.check_battle_state.assert_not_called()
+        ctx.controller.btn_controller.reset.assert_called_once()
+        normalize.side_effect = None
+
+
+def test_idle_watchdog_exits_on_restart_and_new_session_releases_keys(initialized_assistant, monkeypatch):
+    import threading
+    from src.tasks.auto_combat_task import BattleTriggerTask
+
+    threads = []
+    started = threading.Event()
+    watch = BattleTriggerTask._watch_input
+
+    def track(self, *args):
+        threads.append(threading.current_thread())
+        started.set()
+        watch(self, *args)
+
+    monkeypatch.setattr(BattleTriggerTask, '_watch_input', track)
+    task, ctx, _, presence = initialized_assistant()
+    assert started.wait(1)
+    task._stop_engine()
+    presence.return_value = '敌人血条'
+    released = threading.Event()
+    ctx.controller.btn_controller.reset.side_effect = released.set
+    task.run()
+    assert task._actions_running
+    task._input_until = time.monotonic() - 1
+    assert released.wait(1)
+    assert not task._input_allowed()
+    task._stop_engine()
+    assert len(threads) == 2
+    for thread in threads:
+        thread.join(timeout=1)
+        assert not thread.is_alive()
+
+
 def test_only_idle_enemy_detection_is_throttled(initialized_assistant, monkeypatch):
     task, ctx, _, presence = initialized_assistant()
     task._watchdog_stop.set()

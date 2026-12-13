@@ -91,14 +91,36 @@ def _health_shapes():
             fill = partial[5:20, 4:fill_width]
             fill[fill == .6] = 0
             patterns.append(partial)
-    return [(scale, cv2.resize(pattern, None, fx=scale, fy=scale,
-                              # Tiny distant panels have anti-aliased edges.
-                              # Match their greyscale geometry without lowering
-                              # the confidence threshold or reading the badge.
-                              interpolation=cv2.INTER_LINEAR if scale < 1 else cv2.INTER_NEAREST))
-            for pattern in patterns
-            for scale in (.45, .5, .55, .6, .65, .7, .75, .8, .85,
-                          .9, .95, 1, 1.05, 1.1, 1.2)]
+    return _prepare_health_shapes(
+        (scale, cv2.resize(pattern, None, fx=scale, fy=scale,
+                           interpolation=cv2.INTER_LINEAR if scale < 1 else cv2.INTER_NEAREST))
+        for pattern in patterns
+        for scale in (.45, .5, .55, .6, .65, .7, .75, .8, .85, .9, .95, 1, 1.05, 1.1, 1.2)
+    )
+
+
+def _prepare_health_shapes(shapes):
+    # TM_CCOEFF_NORMED is a dot product of centered unit vectors. For any window X,
+    # score(X, B) <= score(X, A) + ||B - A||. Only equal geometry shares a search window.
+    anchors = {}
+    prepared = []
+    for scale, template in shapes:
+        key = (scale, template.shape)
+        centered = template.astype(np.float64) - template.mean(dtype=np.float64)
+        norm = np.linalg.norm(centered)
+        if not norm:
+            prepared.append((scale, template, None, None))
+            continue
+        centered /= norm
+        anchor = anchors.get(key)
+        if anchor is None:
+            anchors[key] = centered
+            bound = None
+        else:
+            # Leave slack for OpenCV's float32 correlation on low-contrast patches.
+            bound = float(np.linalg.norm(centered - anchor)) + .05
+        prepared.append((scale, template, key, bound))
+    return prepared
 
 
 @lru_cache(maxsize=1)
@@ -165,23 +187,23 @@ def find_enemy_health_bar(screen):
     # distance; filled width is not a minimum-health requirement.
     roi = screen[180:852, 90:1850]
     hsv = cv2.cvtColor(roi, cv2.COLOR_RGB2HSV)
-    red = cv2.inRange(hsv, (0, 90, 90), (10, 255, 255))
-    red |= cv2.inRange(hsv, (170, 90, 90), (179, 255, 255))
+    health = cv2.inRange(hsv, (0, 90, 90), (10, 255, 255))
+    health |= cv2.inRange(hsv, (170, 90, 90), (179, 255, 255))
     green = cv2.inRange(hsv, (35, 60, 80), (90, 255, 255))
-    health = red | green
+    health |= green
+    health_contours = _world_panel_contours(health, 7)
+    panel = _find_world_panel(hsv, health_contours, 'health')
+    if panel is not None:
+        return panel
     daze = cv2.inRange(hsv, (10, 100, 100), (35, 255, 255))
-    candidates = []
-    for mask, seed_kind in ((health, 'health'), (daze, 'daze')):
-        contours = _world_panel_contours(mask, 7)
-        candidates.append((contours, seed_kind))
-        if contours:
-            panel = _find_world_panel(hsv, contours, seed_kind)
-            if panel is not None:
-                return panel
+    daze_contours = _world_panel_contours(daze, 7)
+    panel = _find_world_panel(hsv, daze_contours, 'daze')
+    if panel is not None:
+        return panel
     # Green scenery can enclose the health fill in the broad mask. Isolate
     # the luminous fill and verify the same two-row outline around it.
-    if cv2.countNonZero(green):
-        bright_green = cv2.inRange(hsv, (35, 90, 140), (90, 255, 255))
+    if cv2.hasNonZero(green):
+        bright_green = cv2.inRange(hsv, (35, 90, 140), (90, 255, 255), dst=green)
         contours = _world_panel_contours(bright_green, 7)
         if contours:
             panel = _find_world_panel(hsv, contours, 'health')
@@ -195,7 +217,9 @@ def find_enemy_health_bar(screen):
     # template. This variant still requires the complete two-row cap geometry,
     # uses a stricter confidence, and never includes the attribute badge.
     # Reuse this frame's contours; preserve template and candidate priority.
-    for contours, seed_kind in candidates:
+    for contours, seed_kind in ((health_contours, 'health'), (daze_contours, 'daze')):
+        if not contours:
+            continue
         panel = _find_world_panel(hsv, contours, seed_kind, shapes=_filled_health_shapes(), threshold=.84)
         if panel is not None:
             return panel
@@ -203,7 +227,7 @@ def find_enemy_health_bar(screen):
 
 
 def _world_panel_contours(mask, kernel_size):
-    if not cv2.countNonZero(mask):
+    if not cv2.hasNonZero(mask):
         return ()
     kernel = _PANEL_KERNELS.get(kernel_size)
     if kernel is None:
@@ -230,9 +254,11 @@ def _find_world_panel(hsv, contours, seed_kind, small_only=False, shapes=None, t
             continue
         templates = templates_by_height.get(h)
         if templates is None:
+            variants = (_health_shapes() if shapes is None else
+                        ((scale, template, None, None) for scale, template in shapes))
             templates = templates_by_height[h] = [
-                (template, template.shape[0], template.shape[1], seed_x*scale, seed_y*scale)
-                for scale, template in (_health_shapes() if shapes is None else shapes)
+                (template, *template.shape, seed_x*scale, seed_y*scale, key, bound)
+                for scale, template, key, bound in variants
                 if .7 <= h / (row_height*scale) <= 1.35
             ]
         if not templates:
@@ -240,7 +266,10 @@ def _find_world_panel(hsv, contours, seed_kind, small_only=False, shapes=None, t
         x0, y0 = max(0, x-pad_x), max(0, y-pad_y)
         patch = (255-hsv[y0:y+h+16, x0:min(x+90, width), 2]).astype(np.float32)
         patch_height, patch_width = patch.shape
-        for template, th, tw, offset_x, offset_y in templates:
+        peaks = {}
+        for template, th, tw, offset_x, offset_y, key, bound in templates:
+            if bound is not None and peaks.get(key, 1.) + bound < threshold:
+                continue
             if patch_height < th or patch_width < tw:
                 continue
             # The color seed must start in the cap, rather than elsewhere in
@@ -253,6 +282,8 @@ def _find_world_panel(hsv, contours, seed_kind, small_only=False, shapes=None, t
             scores = cv2.matchTemplate(patch[ty:by+th-1, lx:rx+tw-1], template,
                                        cv2.TM_CCOEFF_NORMED)
             _, confidence, _, point = cv2.minMaxLoc(scores)
+            if key is not None and bound is None:
+                peaks[key] = confidence
             if confidence >= threshold:
                 return {'panel_kind': 'world', 'seed_kind': seed_kind, 'confidence': round(confidence, 3),
                         'rect': [90+x0+lx+point[0], 180+y0+ty+point[1], tw, th]}
@@ -274,7 +305,7 @@ def find_enemy_direction_arrow(screen):
         hsv = cv2.cvtColor(band, cv2.COLOR_RGB2HSV)
         red = cv2.inRange(hsv, (0, 135, 150), (9, 255, 255))
         red |= cv2.inRange(hsv, (172, 135, 150), (179, 255, 255))
-        if not cv2.countNonZero(red):
+        if not cv2.hasNonZero(red):
             continue
         band_h, band_w = red.shape
         contours, _ = cv2.findContours(red, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)

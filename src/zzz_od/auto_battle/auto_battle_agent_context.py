@@ -429,14 +429,6 @@ class AutoBattleAgentContext:
         并发识别角色
         :return:
         """
-        area_rect = [
-            self.area_agent_3_1.rect,
-            self.area_agent_3_2.rect,
-            self.area_agent_3_3.rect,
-            self.area_agent_2_2.rect
-        ]
-        area_img = [cv2_utils.crop_image_only(screen, rect) for rect in area_rect]
-
         third_slot_visible = self._third_party_slot_visible(screen)
         if third_slot_visible and len(self.team_info.agent_list) != 3:
             # Recover an old one/two-person cache before choosing the ROIs and
@@ -444,36 +436,31 @@ class AutoBattleAgentContext:
             self.team_info.request_check_all_agents()
         possible_agents = self.get_possible_agent_list()
 
-        result_agent_list: List[Tuple[Optional[Agent], Optional[str]]] = []
-        future_list: List[Optional[Future]] = []
-        should_check: List[bool] = [True, False, False, False]
-
-        if not self.team_info.should_check_all_agents:
-            if len(self.team_info.agent_list) == 3:
-                should_check[1] = True
-                should_check[2] = True
-            elif len(self.team_info.agent_list) == 2:
-                should_check[3] = True
+        if self.team_info.should_check_all_agents:
+            slots = (0, 1, 2) if third_slot_visible or self._party_layout_size == 3 else (0, 1, 2, 3)
+        elif len(self.team_info.agent_list) == 3:
+            slots = (0, 1, 2)
+        elif len(self.team_info.agent_list) == 2:
+            slots = (0, 3)
         else:
-            three_slot_layout = third_slot_visible or self._party_layout_size == 3
-            for i in range(3 if three_slot_layout else 4):
-                should_check[i] = True
-        for i in range(4):
-            if should_check[i]:
-                future_list.append(_battle_agent_context_executor.submit(self._match_agent_in, area_img[i], i == 0, possible_agents))
-            else:
-                future_list.append(None)
+            slots = (0,)
 
-        for future in future_list:
-            if future is None:
-                result_agent_list.append((None, None))
-                continue
+        areas = (self.area_agent_3_1, self.area_agent_3_2, self.area_agent_3_3, self.area_agent_2_2)
+        result_agent_list = [(None, None)] * 4
+        # 当前线程已是识别工作线程，提交后排后直接匹配前台，保留各槽位的异常隔离。
+        backups: dict[int, Future] = {}
+        for i in slots[1:]:
+            crop = cv2_utils.crop_image_only(screen, areas[i].rect)
+            backups[i] = _battle_agent_context_executor.submit(self._match_agent_in, crop, False, possible_agents)
+        for i in slots:
             try:
-                result_agent, result_template_id = future.result()
-                result_agent_list.append((result_agent, result_template_id))
+                if i == 0:
+                    crop = cv2_utils.crop_image_only(screen, areas[0].rect)
+                    result_agent_list[0] = self._match_agent_in(crop, True, possible_agents)
+                else:
+                    result_agent_list[i] = backups[i].result()
             except Exception:
                 log.error('识别角色头像失败', exc_info=True)
-                result_agent_list.append((None, None))
 
         if (result_agent_list[2][0] is not None or third_slot_visible
                 or self._party_layout_size == 3

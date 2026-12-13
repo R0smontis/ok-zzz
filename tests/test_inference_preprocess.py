@@ -11,6 +11,11 @@ from onedragon.yolo.onnx_utils import scale_input_image_u
     ((192, 108), (64, 64)),
     ((32, 32), (32, 32)),
     ((17, 29), (63, 47)),
+    ((84, 147), (49, 31)),   # 3x downscale with bottom padding
+    ((195, 105), (65, 69)),  # rounded target width
+    ((85, 145), (29, 17)),   # 5x downscale without padding
+    ((109, 192), (64, 64)),  # only the width divides exactly
+    ((128, 192), (96, 96)),  # even steps need interpolation
 ])
 @pytest.mark.parametrize('dtype', [np.uint8, np.float32, np.uint16])
 @pytest.mark.parametrize('layout', ['packed', 'bgra_view', 'reversed_rows', 'reversed_channels'])

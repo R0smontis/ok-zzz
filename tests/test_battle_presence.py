@@ -158,6 +158,25 @@ def test_same_height_candidates_preserve_first_matching_template_and_geometry(se
                      'rect': [90+x-seed_x, 180+y-seed_y, 22, 12]}
 
 
+@pytest.mark.parametrize('contrast', [1, 24, 255])
+def test_variant_search_matches_exhaustive_search_across_candidates(monkeypatch, contrast):
+    from zzz_od.auto_battle import battle_presence as bp
+
+    rng = np.random.default_rng(172)
+    first = rng.integers(0, 2, (20, 32), dtype=np.uint8)
+    second = first.copy()
+    second[:, 30:] = 1 - second[:, 30:]
+    shapes = [(1., first.astype(np.float32)), (1., second.astype(np.float32))]
+    prepared = bp._prepare_health_shapes(shapes)
+    monkeypatch.setattr(bp, '_health_shapes', lambda: prepared)
+    hsv = np.full((80, 350, 3), 255, np.uint8)
+    hsv[25:45, 196:228, 2] = 255 - second * contrast
+    contours = [np.array([[[x, 30]], [[x+29, 46]]], np.int32) for x in (48, 200)]
+    expected = bp._find_world_panel(hsv, contours, 'health', shapes=shapes, threshold=.95)
+    assert expected['rect'] == [286, 205, 32, 20]
+    assert bp._find_world_panel(hsv, contours, 'health', threshold=.95) == expected
+
+
 def test_height_without_eligible_templates_is_not_enemy_evidence():
     from zzz_od.auto_battle.battle_presence import _find_world_panel
 

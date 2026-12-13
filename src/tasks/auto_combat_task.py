@@ -88,7 +88,6 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         self._detail_interval = 1 / 30
         self._engine_lock = threading.RLock()
         self._enemy_scans = SingleFlightChecks()
-        self._actions_wake = threading.Event()
         self._input_generation = 0
         self._session_started = 0.0
         self._input_guard = self._input_allowed
@@ -147,7 +146,8 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
                 from src.controls.interaction import background_mode_selected
                 self._last_settings = (config_name, background_mode_selected())
                 self._watchdog_stop = threading.Event()
-                threading.Thread(target=self._watch_input, args=(self._watchdog_stop,),
+                self._actions_wake = threading.Event()
+                threading.Thread(target=self._watch_input, args=(self._watchdog_stop, self._actions_wake),
                                  name='battle-input-watchdog', daemon=True).start()
                 if self.config_sub_dir == 'dodge':
                     # Passive event subscription; both normal and periodic input are gated.
@@ -170,8 +170,8 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         self._input_generation += 1
         if self._watchdog_stop is not None:
             self._watchdog_stop.set()
+            self._actions_wake.set()
             self._watchdog_stop = None
-        self._actions_wake.set()
         if self._engine_op is not None:
             try:
                 battle_ctx = self.ctx.auto_battle_context
@@ -293,13 +293,13 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         elif self.config_sub_dir == 'dodge' and previous == 'idle' and phase == 'normal':
             self._engine_op.start_running_async()
 
-    def _watch_input(self, stop_event):
+    def _watch_input(self, stop_event, wake_event):
         while not stop_event.is_set():
             if not self._actions_running:
-                self._actions_wake.clear()
+                # 每轮会话独立唤醒，重启时新线程不能清掉旧线程的停机通知。
+                wake_event.clear()
                 if not self._actions_running and not stop_event.is_set():
-                    # 空闲期停止 50Hz 忙等与锁争用；激活战斗或停机时会通过 _actions_wake 立即唤醒。
-                    self._actions_wake.wait(0.2)
+                    wake_event.wait()
                 continue
             if stop_event.wait(0.02):
                 return
@@ -586,6 +586,14 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         if raw_frame is not None and captured_at is not None and captured_at == self._last_capture_time:
             return
         self._last_capture_time = captured_at
+        # 先跳过采集时已过期的共享帧，转换后仍需复查耗时导致的过期。
+        if raw_frame is not None and captured_at is not None:
+            wall_now = time.time()
+            if wall_now - captured_at >= self._frame_lease():
+                with self._engine_lock:
+                    self._last_screen_time = wall_now
+                    self._suspend_actions()
+                return
         frame = self.ctx.controller.normalize_frame(raw_frame)
         geometry = getattr(self.ctx.controller, 'frame_geometry', None)
         if geometry:

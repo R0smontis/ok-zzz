@@ -28,25 +28,28 @@ def scale_input_image_u(image: MatLike, onnx_input_width: int, onnx_input_height
     scale_height = int(round(img_height * min_scale))
     scale_width = int(round(img_width * min_scale))
 
-    # 缩放到目标尺寸
-    if onnx_input_height != img_height or onnx_input_width != img_width:  # 需要缩放
-        input_img = np.empty(shape=(onnx_input_height, onnx_input_width, 3), dtype=np.uint8)
-        # OpenCV only reuses dst when its dtype matches the source.
-        target = input_img[:scale_height, :scale_width]
-        scaled = cv2.resize(image, (scale_width, scale_height), dst=target,
-                            interpolation=cv2.INTER_LINEAR)
-        if scaled is not target:
-            target[:] = scaled
-        # 只填充底部/右侧 letterbox 边框，避免先写满整张图再覆盖内容区
-        if scale_height < onnx_input_height:
-            input_img[scale_height:, :] = 114
-        if scale_width < onnx_input_width:
-            input_img[:scale_height, scale_width:] = 114
+    if (img_height, img_width) == (onnx_input_height, onnx_input_width):
+        scaled = image
     else:
-        input_img = image
-    # 直接在 float32 上完成 HWC->CHW 与归一化，避免 float64 中间数组；结果与 /255.0 后转 float32 逐位一致
-    input_tensor = np.empty((1, 3, input_img.shape[0], input_img.shape[1]), dtype=np.float32)
-    input_tensor[0] = input_img.transpose(2, 0, 1)
-    input_tensor /= np.float32(255)
+        # 整奇数倍降采样时，双线性插值的中心 (i + .5) * step - .5 恰好是源像素。
+        # 两个轴都必须整除，避免宽高比取整后偏移一个像素。
+        step = img_width // scale_width if scale_width else 0
+        if (image.dtype == np.uint8 and step % 2 == 1
+                and (img_height, img_width) == (scale_height * step, scale_width * step)):
+            scaled = image[step // 2::step, step // 2::step]
+        else:
+            scaled = cv2.resize(image, (scale_width, scale_height), interpolation=cv2.INTER_LINEAR)
+            scaled = scaled.astype(np.uint8, copy=False)
+
+    input_tensor = np.empty((1, 3, onnx_input_height, onnx_input_width), dtype=np.float32)
+    content = input_tensor[0, :, :scale_height, :scale_width]
+    content[:] = scaled.transpose(2, 0, 1)
+    content /= np.float32(255)
+    # 边框无需经过 HWC 转置与逐像素除法。
+    padding = np.float32(114) / np.float32(255)
+    if scale_height < onnx_input_height:
+        input_tensor[0, :, scale_height:, :] = padding
+    if scale_width < onnx_input_width:
+        input_tensor[0, :, :scale_height, scale_width:] = padding
 
     return input_tensor, scale_height, scale_width
