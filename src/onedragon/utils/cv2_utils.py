@@ -35,6 +35,8 @@ def read_image(file_path: str) -> Optional[MatLike]:
         buf = np.fromfile(file_path, dtype=np.uint8)  # 兼容非 ASCII 路径
     except OSError:
         return None
+    if buf.size == 0:
+        return None
     image = cv2.imdecode(buf, flag)
     if image is None:
         return None
@@ -190,6 +192,12 @@ def mark_area_as_color(image: MatLike, pos: List, color, new_image: bool = False
     return to_paint
 
 
+def template_fits(source: MatLike | None, template: MatLike | None) -> bool:
+    """裁剪区域可能为空，只有配置或掩码的模板也可能没有原图。"""
+    return (source is not None and template is not None and template.size > 0
+            and source.shape[0] >= template.shape[0] and source.shape[1] >= template.shape[1])
+
+
 def match_template(source: MatLike, template: MatLike, threshold,
                    mask: np.ndarray | None = None, only_best: bool = True,
                    ignore_inf: bool = False) -> MatchResultList:
@@ -203,35 +211,39 @@ def match_template(source: MatLike, template: MatLike, threshold,
     :param ignore_inf: 是否忽略无限大的结果
     :return: 所有匹配结果
     """
-    tx, ty = template.shape[1], template.shape[0]
-    # 防御:source 比 template 还小(如 area 的 pc_rect 占位 [0,0,0,0] 裁出空图)时,
-    # cv2.matchTemplate 会触发断言(_img >= _templ)失败,让整个 analyze 中断。
-    # 此时直接返回空结果(视为不匹配),由调用方按"未命中"处理。
-    if source.shape[0] < ty or source.shape[1] < tx:
-        return MatchResultList(only_best=only_best)
-    # 进行模板匹配
-    # show_image(source, win_name='source')
-    # show_image(template, win_name='template')
-    # show_image(mask, win_name='mask', wait=1)
-    result = cv2.matchTemplate(source, template, cv2.TM_CCOEFF_NORMED, mask=mask)
-
     match_result_list = MatchResultList(only_best=only_best)
-    valid = result >= threshold
-    if ignore_inf:
-        valid &= np.isfinite(result)
-    if only_best:
-        # The mask excludes NaNs/infinities before selecting the maximum.
-        # minMaxLoc retains the first row-major location when scores tie.
-        _, confidence, _, point = cv2.minMaxLoc(result, mask=valid.astype(np.uint8))
-        if point[0] >= 0:
-            match_result_list.append(MatchResult(confidence, point[0], point[1], tx, ty))
+    if not template_fits(source, template):
         return match_result_list
-    filtered_locations = np.where(valid)
+    ty, tx = template.shape[:2]
+    if mask is not None and mask.shape[:2] != (ty, tx):
+        return match_result_list
+    # 无掩码时 TM_CCOEFF_NORMED 会把纯色模板在所有位置都判为满分。
+    # 先比较首行的相邻像素，首行相同时才逐行比较，保留各颜色通道的差异。
+    if (mask is None
+            and (tx == 1 or cv2.norm(template[0, 1:], template[0, :-1], cv2.NORM_INF) == 0)
+            and (ty == 1 or cv2.norm(template[1:], template[:-1], cv2.NORM_INF) == 0)):
+        return match_result_list
 
-    # 遍历所有匹配结果，并输出位置和置信度
-    for pt in zip(*filtered_locations[::-1]):
-        confidence = result[pt[1], pt[0]]  # 获取置信度
-        match_result_list.append(MatchResult(confidence, pt[0], pt[1], tx, ty))
+    result = cv2.matchTemplate(source, template, cv2.TM_CCOEFF_NORMED, mask=mask)
+    if only_best:
+        # 掩码匹配可能产生 NaN。OpenCV 直接求峰值时可能漏掉其他位置的有效峰值，
+        # 即使返回的分数本身有限。argmax 会选中 NaN，此时再分配有效位置掩码。
+        y, x = divmod(int(result.argmax()), result.shape[1])
+        confidence = result[y, x]
+        if not math.isfinite(confidence):
+            valid = np.isfinite(result) if ignore_inf else result >= threshold
+            _, confidence, _, (x, y) = cv2.minMaxLoc(result, mask=valid.view(np.uint8))
+        # 沿用 result >= threshold 的类型提升规则，避免 float32 的临界值被舍弃。
+        if x >= 0 and confidence >= np.result_type(result, threshold).type(threshold):
+            match_result_list.append(MatchResult(confidence, x, y, tx, ty))
+        return match_result_list
+
+    for offset in np.flatnonzero(result >= threshold):
+        y, x = divmod(int(offset), result.shape[1])
+        confidence = result[y, x]
+        if ignore_inf and not math.isfinite(confidence):
+            continue
+        match_result_list.append(MatchResult(confidence, x, y, tx, ty))
 
     return match_result_list
 
@@ -530,23 +542,13 @@ def crop_image(img, rect: Rect = None, copy: bool = False) -> Tuple[MatLike, Opt
     :param copy: 是否复制新图
     :return: 裁剪后图片 和 实际的裁剪区域
     """
+    crop = crop_image_only(img, rect, copy)
     if rect is None:
-        return (img.copy() if copy else img), None
+        return crop, None
 
-    x1, y1, x2, y2 = rect.x1, rect.y1, rect.x2, rect.y2
-    if x1 < 0:
-        x1 = 0
-    if x2 > img.shape[1]:
-        x2 = img.shape[1]
-    if y1 < 0:
-        y1 = 0
-    if y2 > img.shape[0]:
-        y2 = img.shape[0]
-
-    x1, y1 = int(x1), int(y1)
-    x2, y2 = int(x2), int(y2)
-    crop = img[y1: y2, x1: x2]
-    return (crop.copy() if copy else crop), Rect(x1, y1, x2, y2)
+    x1 = min(max(0, rect.x1), img.shape[1])
+    y1 = min(max(0, rect.y1), img.shape[0])
+    return crop, Rect(x1, y1, x1 + crop.shape[1], y1 + crop.shape[0])
 
 
 def crop_image_only(img, rect: Rect = None, copy: bool = False) -> MatLike:
@@ -557,7 +559,10 @@ def crop_image_only(img, rect: Rect = None, copy: bool = False) -> MatLike:
     :param copy: 是否复制新图
     :return: 只返回裁剪后图片
     """
-    return crop_image(img, rect=rect, copy=copy)[0]
+    if rect is not None:
+        # NumPy 会自动截断超出宽高的坐标，但负数会从末尾倒数。
+        img = img[max(0, rect.y1):max(0, rect.y2), max(0, rect.x1):max(0, rect.x2)]
+    return img.copy() if copy else img
 
 
 def dilate(img, k):

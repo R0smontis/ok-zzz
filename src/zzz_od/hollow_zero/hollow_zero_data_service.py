@@ -33,11 +33,11 @@ class HallowZeroDataService:
         self._load_resonium()
 
     def _load_normal_events(self):
-        dir_path = os_utils.get_path_under_work_dir('assets', 'game_data', 'hollow_zero', 'normal_event')
-        file_name_list = os.listdir(dir_path)
-
-        self.normal_events: List[HallowZeroEvent] = []
-        for file_name in file_name_list:
+        dir_path = os_utils.get_resource_path('assets', 'game_data', 'hollow_zero', 'normal_event')
+        self.normal_events = []
+        if not os.path.isdir(dir_path):
+            return
+        for file_name in os.listdir(dir_path):
             if not file_name.endswith('.yml'):
                 continue
             file_path = os.path.join(dir_path, file_name)
@@ -47,7 +47,7 @@ class HallowZeroDataService:
                     events = [HallowZeroEvent(**i) for i in event_list]
                     for e in events:
                         e.on_the_right = True
-                    self.normal_events = self.normal_events + events
+                    self.normal_events.extend(events)
             except Exception:
                 log.error(f'文件读取失败 {file_path}', exc_info=True)
 
@@ -63,8 +63,8 @@ class HallowZeroDataService:
         self.entry_list = []
         self.name_2_entry = {}
 
-        file_path = os_utils.get_path_under_work_dir('assets', 'game_data', 'hollow_zero', 'entry_list.yml')
-        if not os.path.exists(file_path):
+        file_path = os_utils.get_resource_path('assets', 'game_data', 'hollow_zero', 'entry_list.yml')
+        if not os.path.isfile(file_path):
             return
 
         try:
@@ -85,8 +85,8 @@ class HallowZeroDataService:
         self.resonium_cate_list = []
         self.cate_2_resonium = {}
 
-        file_path = os_utils.get_path_under_work_dir('assets', 'game_data', 'hollow_zero', 'resonium.yml')
-        if not os.path.exists(file_path):
+        file_path = os_utils.get_resource_path('assets', 'game_data', 'hollow_zero', 'resonium.yml')
+        if not os.path.isfile(file_path):
             return
 
         try:
@@ -149,13 +149,9 @@ class HallowZeroDataService:
         :param name_full_str: 识别的文本 [类型]名称
         :return 鸣徽
         """
-        name_full_str = name_full_str.strip()
-        name_full_str = name_full_str.replace('[', '')
-        name_full_str = name_full_str.replace(']', '')
-
-        idx = name_full_str.find('】')
-        if idx == -1:
-            idx = name_full_str.find(']')
+        # 保留右括号作为类别边界，否则会把类别的第二个字当成鸣徽名称。
+        name_full_str = name_full_str.strip().lstrip('[【').replace('】', ']')
+        idx = name_full_str.find(']')
         if idx == -1:
             idx = name_full_str.find(' ')
 
@@ -192,6 +188,8 @@ class HallowZeroDataService:
 
         cate_str = cate_str.strip()
         name_str = name_str.strip()
+        if not cate_str or not name_str:
+            return None
 
         if len(cate_str) > 1:
             return self.match_resonium_by_ocr(cate_str, name_str)

@@ -15,6 +15,7 @@ from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.matcher.match_result import MatchResultList
 from onedragon.base.matcher.ocr.ocr_matcher import OcrMatcher
 from onedragon.base.matcher.ocr.ocr_match_result import OcrMatchResult
+from onedragon.base.matcher.ocr.ocr_utils import merge_ocr_lines
 from onedragon.utils import cv2_utils
 
 
@@ -71,10 +72,10 @@ class OkOcrMatcher(OcrMatcher):
         if threshold is None:
             threshold = 0
         ans: dict[str, MatchResultList] = {}
-        for result in self.ocr(image, threshold=threshold):
+        for result in self.ocr(image, threshold, merge_line_distance):
             if result.data not in ans:
-                ans[result.data] = MatchResultList()
-            ans[result.data].append(result, auto_merge=merge_line_distance != -1)
+                ans[result.data] = MatchResultList(only_best=False)
+            ans[result.data].append(result, auto_merge=False)
         return ans
 
     def ocr(self, image: MatLike, threshold: float = 0,
@@ -91,7 +92,7 @@ class OkOcrMatcher(OcrMatcher):
             if w <= 0 or h <= 0:
                 continue
             results.append(OcrMatchResult(c=conf, x=x, y=y, w=w, h=h, data=text))
-        return results
+        return merge_ocr_lines(results, merge_line_distance)
 
     # ------------------------------------------------------------------ #
     # 内部

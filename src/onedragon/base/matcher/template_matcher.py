@@ -50,11 +50,9 @@ class TemplateMatcher:
         template: TemplateInfo = self.template_loader.get_template(template_sub_dir, template_id)
         if template is None:
             log.error(f'未加载模板 {template_id}')
-            return MatchResultList()
+            return MatchResultList(only_best=only_best)
 
-        mask_usage: MatLike | None = None
-        if not ignore_template_mask:
-            mask_usage = cv2.bitwise_or(mask_usage, template.mask) if mask_usage is not None else template.mask
+        mask_usage = None if ignore_template_mask else template.mask
         if mask is not None:
             mask_usage = cv2.bitwise_or(mask_usage, mask) if mask_usage is not None else mask
         result = cv2_utils.match_template(source, template.get_image(template_type), threshold, mask=mask_usage,
@@ -116,7 +114,10 @@ class TemplateMatcher:
         template: TemplateInfo = self.template_loader.get_template(template_sub_dir, template_id)
         if template is None:
             log.error(f'未加载模板 {template_id}')
-            return MatchResultList()
+            return MatchResultList(only_best=only_best)
+
+        if not cv2_utils.template_fits(source, template.raw):
+            return MatchResultList(only_best=only_best)
 
         # 对原图二值化，并按阈值缓存模板二值图避免重复转换
         source_binary = cv2_utils.to_binary(source, threshold=binary_threshold)
@@ -129,9 +130,7 @@ class TemplateMatcher:
             template_binary = cv2_utils.to_binary(template.raw, threshold=binary_threshold)
             binary_cache[binary_threshold] = template_binary
         # 处理掩码
-        mask_usage: MatLike | None = None
-        if not ignore_template_mask and template.mask is not None:
-            mask_usage = template.mask
+        mask_usage = None if ignore_template_mask else template.mask
         if mask is not None:
             mask_usage = cv2.bitwise_or(mask_usage, mask) if mask_usage is not None else mask
 
@@ -163,17 +162,18 @@ class TemplateMatcher:
         :param template_id: 模板id
         :param kwargs: 传递给 match_template 的额外参数
         """
-        part = cv2_utils.crop_image_only(source, rect)
         bus = self.debug_trace_bus
-        if bus is not None:
-            parent_x, parent_y = bus.crop_offset
-            bus.set_crop_offset(parent_x + rect.x1, parent_y + rect.y1)
+        if bus is None or not bus.enabled:
+            part = cv2_utils.crop_image_only(source, rect)
+            return self.match_template(part, template_sub_dir, template_id, **kwargs)
+
+        part, actual = cv2_utils.crop_image(source, rect)
+        parent_x, parent_y = bus.crop_offset
+        bus.set_crop_offset(parent_x + actual.x1, parent_y + actual.y1)
         try:
-            result = self.match_template(part, template_sub_dir, template_id, **kwargs)
+            return self.match_template(part, template_sub_dir, template_id, **kwargs)
         finally:
-            if bus is not None:
-                bus.reset_crop_offset()
-        return result
+            bus.reset_crop_offset()
 
     def crop_and_match_template_binary(
             self,
@@ -191,17 +191,18 @@ class TemplateMatcher:
         :param template_id: 模板id
         :param kwargs: 传递给 match_template_binary 的额外参数
         """
-        part = cv2_utils.crop_image_only(source, rect)
         bus = self.debug_trace_bus
-        if bus is not None:
-            parent_x, parent_y = bus.crop_offset
-            bus.set_crop_offset(parent_x + rect.x1, parent_y + rect.y1)
+        if bus is None or not bus.enabled:
+            part = cv2_utils.crop_image_only(source, rect)
+            return self.match_template_binary(part, template_sub_dir, template_id, **kwargs)
+
+        part, actual = cv2_utils.crop_image(source, rect)
+        parent_x, parent_y = bus.crop_offset
+        bus.set_crop_offset(parent_x + actual.x1, parent_y + actual.y1)
         try:
-            result = self.match_template_binary(part, template_sub_dir, template_id, **kwargs)
+            return self.match_template_binary(part, template_sub_dir, template_id, **kwargs)
         finally:
-            if bus is not None:
-                bus.reset_crop_offset()
-        return result
+            bus.reset_crop_offset()
 
     def _emit_debug_vision(
         self,

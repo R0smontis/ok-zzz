@@ -37,6 +37,28 @@ def pressed(op):
     return [call.args[0] for call in op.ctx.controller.btn_press.call_args_list]
 
 
+def test_missing_hollow_data_never_creates_directories_named_like_files(monkeypatch, tmp_path):
+    from onedragon.utils import os_utils
+    monkeypatch.setattr(os_utils, '_work_dir', tmp_path)
+    service = HallowZeroDataService()
+    service.reload()
+    assert not (tmp_path / 'assets/game_data/hollow_zero').exists()
+    folder = tmp_path / 'assets/game_data/hollow_zero'
+    folder.mkdir(parents=True)
+    (folder / 'resonium.yml').write_text('- category: 契合\n  name: 充盈电鸣\n  level: N\n', encoding='utf-8')
+    service.reload()
+    assert service.match_resonium_by_ocr_full('[契合]充盈电鸣').category == '契合'
+
+
+@pytest.mark.parametrize('title', ['[契合]充盈电鸣', '【契合】充盈电鸣', '契合 充盈电鸣'])
+def test_resonium_delimiter_prevents_category_text_from_changing_the_match(title):
+    service = HallowZeroDataService()
+    service.resonium_cate_list = ['契合']
+    exact = Resonium('契合', '充盈电鸣', 'N')
+    service.cate_2_resonium = {'契合': [Resonium('契合', '合充盈电鸣', 'N'), exact]}
+    assert service.match_resonium_by_ocr_full(title) is exact
+
+
 def test_dialogue_advances_only_with_verified_right_paragraph_a():
     op, image, _ = frame('hollow-board-map-ready')
     assert advance_dialogue(op, image).result == R.RETRY and pressed(op) == []

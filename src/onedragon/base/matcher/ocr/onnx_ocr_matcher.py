@@ -18,68 +18,18 @@ from onedragon.base.debug.debug_trace_bus import (
     TimelineTraceItem,
     VisionTraceItem,
 )
-from onedragon.base.matcher.match_result import MatchResult, MatchResultList
+from onedragon.base.matcher.match_result import MatchResultList
 from onedragon.base.matcher.ocr import ocr_utils
 from onedragon.base.matcher.ocr.ocr_match_result import OcrMatchResult
 from onedragon.base.matcher.ocr.ocr_matcher import OcrMatcher
 from onedragon.base.web.common_downloader import CommonDownloaderParam
 from onedragon.base.web.zip_downloader import ZipDownloader
-from onedragon.utils import os_utils, str_utils
+from onedragon.base.matcher.ocr.ocr_model_info import (
+    DEFAULT_OCR_MODEL_NAME, PPOCRV6_MODEL_NAME, get_ocr_download_urls, get_ocr_model_dict_name, get_ocr_model_dir,
+)
+from onedragon.utils import str_utils
 from onedragon.utils.i18_utils import gt
 from onedragon.utils.log_utils import log
-
-DEFAULT_OCR_MODEL_NAME: str = 'ppocrv5'
-PPOCRV6_MODEL_NAME: str = 'ppocrv6'
-
-# OneDragon-Env 仓库各源的 release 下载地址
-OCR_DOWNLOAD_URLS: dict[str, str] = {
-    'github': 'https://github.com/OneDragon-Anything/OneDragon-Env/releases/download',
-    'cnb': 'https://cnb.cool/OneDragon-Anything/OneDragon-Env/-/releases/download',
-    'gitee': 'https://gitee.com/OneDragon-Anything/OneDragon-Env/releases/download',
-}
-
-
-def get_ocr_model_dir(ocr_model_name: str) -> str:
-    return os_utils.get_path_under_work_dir('assets', 'models', 'onnx_ocr', ocr_model_name)
-
-
-def get_ocr_download_urls(ocr_model_name: str) -> dict[str, str]:
-    """获取OCR模型各源的下载地址。"""
-    return {
-        source_id: f'{website}/{ocr_model_name}/{ocr_model_name}.zip'
-        for source_id, website in OCR_DOWNLOAD_URLS.items()
-    }
-
-
-def get_ocr_model_dict_name(ocr_model_name: str) -> str | None:
-    """
-    获取模型对应的字典文件名。直接扫描本地文件夹中的字典文件。
-    """
-    base_dir = get_ocr_model_dir(ocr_model_name)
-    if os.path.exists(base_dir):
-        for f in os.listdir(base_dir):
-            if f.endswith('_dict.txt'):
-                return f
-    return None
-
-
-def get_final_file_list(ocr_model_name: str) -> list[str]:
-    """
-    下载成功后 整个模型的所有文件
-    :param ocr_model_name: 模型名称
-    :return:
-    """
-    base_dir = get_ocr_model_dir(ocr_model_name)
-    files = [
-        os.path.join(base_dir, 'det.onnx'),
-        os.path.join(base_dir, 'rec.onnx'),
-        os.path.join(base_dir, 'cls.onnx'),
-        os.path.join(base_dir, 'simfang.ttf'),
-    ]
-    dict_name = get_ocr_model_dict_name(ocr_model_name)
-    if dict_name is not None:
-        files.append(os.path.join(base_dir, dict_name))
-    return files
 
 
 class OnnxOcrParam:
@@ -169,7 +119,8 @@ class OnnxOcrMatcher(OcrMatcher, ZipDownloader):
             save_file_path=ocr_param.models_dir,
             save_file_name=f'{ocr_param.ocr_model_name}.zip',
             download_urls=get_ocr_download_urls(ocr_param.ocr_model_name),
-            check_existed_list=get_final_file_list(ocr_param.ocr_model_name)
+            check_existed_list=[ocr_param.det_model_dir, ocr_param.rec_model_dir, ocr_param.cls_model_dir,
+                                ocr_param.vis_font_path, ocr_param.rec_char_dict_path],
         )
         ZipDownloader.__init__(
             self,
@@ -313,44 +264,12 @@ class OnnxOcrMatcher(OcrMatcher, ZipDownloader):
         if self._model is None and not self.init_model():
             return {}
         start_time = time.time()
-        result_map: dict = {}
-        scan_result_list: list = self._model.ocr(
-            image,
-            det=True,
-            rec=True,
-            cls=self._ocr_param.use_angle_cls
-        )
-        if len(scan_result_list) == 0:
-            if log.isEnabledFor(DEBUG):
-                log.debug('OCR结果 %s 耗时 %.2f', result_map.keys(), time.time() - start_time)
-            return result_map
-
-        scan_result = scan_result_list[0]
-        for anchor in scan_result:
-            anchor_position = anchor[0]
-            anchor_text = anchor[1][0]
-            anchor_score = anchor[1][1]
-            if anchor_score < threshold:
-                continue
-            rect = self._rect_from_anchor(anchor_position)
-            if rect is None:
-                continue
-            if anchor_text not in result_map:
-                result_map[anchor_text] = MatchResultList(only_best=False)
-            result_map[anchor_text].append(
-                MatchResult(
-                    anchor_score,
-                    rect[0],
-                    rect[1],
-                    rect[2],
-                    rect[3],
-                    data=anchor_text,
-                )
-            )
-
-        if merge_line_distance != -1:
-            result_map = ocr_utils.merge_ocr_result_to_multiple_line(result_map, join_space=True,
-                                                                     merge_line_distance=merge_line_distance)
+        result_map: dict[str, MatchResultList] = {}
+        results = self._recognize(image, threshold or 0, merge_line_distance, self._ocr_param.use_angle_cls)
+        for item in results:
+            if item.data not in result_map:
+                result_map[item.data] = MatchResultList(only_best=False)
+            result_map[item.data].append(item, auto_merge=False)
 
         elapsed_ms = (time.time() - start_time) * 1000.0
         self._emit_debug_vision(result_map)
@@ -448,17 +367,23 @@ class OnnxOcrMatcher(OcrMatcher, ZipDownloader):
         Returns:
             ocr_result_list: 识别结果列表
         """
+        if image is None or (self._model is None and not self.init_model()):
+            return []
         start_time = time.time()
+        results = self._recognize(image, threshold, merge_line_distance, False)
+        elapsed_ms = (time.time() - start_time) * 1000.0
+        self._emit_debug_vision_from_ocr_results(results)
+        self._emit_debug_perf_and_timeline(elapsed_ms, len(results))
+        if log.isEnabledFor(DEBUG):
+            log.debug('OCR结果 %s 耗时 %.2f', [i.data for i in results], elapsed_ms / 1000)
+        return results
+
+    def _recognize(self, image, threshold, merge_line_distance, use_angle_cls):
+        scan = self._model.ocr(image, cls=use_angle_cls)
+        if not scan or not scan[0]:
+            return []
         ocr_result_list: list[OcrMatchResult] = []
-
-        scan_result_list: list = self._model.ocr(image, cls=False)
-        if len(scan_result_list) == 0:
-            if log.isEnabledFor(DEBUG):
-                log.debug('OCR结果 [] 耗时 %.2f', time.time() - start_time)
-            return ocr_result_list
-
-        scan_result = scan_result_list[0]  # 只取第一张图片
-        for anchor in scan_result:
+        for anchor in scan[0]:
             anchor_position = anchor[0]
             anchor_text = anchor[1][0]
             anchor_score = anchor[1][1]
@@ -477,17 +402,7 @@ class OnnxOcrMatcher(OcrMatcher, ZipDownloader):
                 data=anchor_text)
             ocr_result_list.append(result)
 
-        if merge_line_distance != -1:
-            pass  # TODO
-
-        elapsed_ms = (time.time() - start_time) * 1000.0
-        self._emit_debug_vision_from_ocr_results(ocr_result_list)
-        self._emit_debug_perf_and_timeline(elapsed_ms, len(ocr_result_list))
-
-        if log.isEnabledFor(DEBUG):
-            log.debug('OCR结果 %s 耗时 %.2f', [i.data for i in ocr_result_list], time.time() - start_time)
-
-        return ocr_result_list
+        return ocr_utils.merge_ocr_lines(ocr_result_list, merge_line_distance)
 
     def _emit_debug_vision(
         self,

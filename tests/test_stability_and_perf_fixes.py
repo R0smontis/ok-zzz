@@ -19,6 +19,9 @@ from onedragon.base.conditional_operation.state_recorder import StateRecord
 from onedragon.base.controller.pc_button.virtual_gamepad_controller import VirtualGamepadController
 from onedragon.base.cv_process.cv_pipeline import CvPipelineContext
 from onedragon.base.geometry.point import Point
+from onedragon.base.geometry.rectangle import Rect
+from onedragon.base.matcher.ocr.ocr_match_result import OcrMatchResult
+from onedragon.base.matcher.ocr.ok_ocr_matcher import OkOcrMatcher
 from onedragon.base.matcher.ocr.ocr_service import OcrService
 from onedragon.base.screen.template_loader import TemplateLoader
 from onedragon.utils import cv2_utils, gpu_executor
@@ -555,6 +558,46 @@ def test_ocr_cache_snapshots_mutable_color_range():
     color_range[1][0] = 5
     assert service.get_ocr_result_list(image, color_range=color_range) == []
     assert matcher.ocr.call_count == 2
+
+
+@pytest.mark.parametrize('thresholds', [(.5, .9), (.9, .5)])
+def test_ocr_threshold_does_not_depend_on_earlier_call_on_same_frame(thresholds):
+    library = Mock()
+    library.ocr.return_value = [[[[[1, 1], [6, 1], [6, 5], [1, 5]], ('确认', .75)]]]
+    service = OcrService(OkOcrMatcher(lambda: library))
+    frame = np.zeros((10, 10, 3), np.uint8)
+    for threshold in thresholds:
+        words = service.get_ocr_result_map(frame, threshold=threshold)
+        assert set(words) == ({'确认'} if threshold == .5 else set())
+
+
+def test_ocr_full_frame_is_reused_for_different_post_filters():
+    matcher = Mock(debug_trace_bus=None)
+    matcher.ocr.return_value = [OcrMatchResult(.9, i * 4, 0, 3, 4, data=text)
+                                for i, text in enumerate(('每日', '免费'))]
+    service = OcrService(matcher)
+    frame = np.zeros((10, 12, 3), np.uint8)
+    assert set(service.get_ocr_result_map(frame)) == {'每日', '免费'}
+    assert set(service.get_ocr_result_map(frame, rect=Rect(4, 0, 10, 6), crop_first=False)) == {'免费'}
+    assert set(service.get_ocr_result_map(frame, rect=Rect(0, 0, 4, 6), crop_first=False)) == {'每日'}
+    assert matcher.ocr.call_count == 1
+
+
+def test_moving_crop_on_same_frame_does_not_reuse_old_ocr_coordinates():
+    matcher = Mock(debug_trace_bus=None)
+    matcher.ocr.side_effect = lambda image, *_: [OcrMatchResult(.9, 0, 0, 2, 2, data=str(image[0, 0, 0]))]
+    service = OcrService(matcher)
+    frame = np.zeros((4, 8, 3), np.uint8)
+    frame[:, 4:] = 5
+    rect = Rect(0, 0, 4, 4)
+    for x, text in ((0, '0'), (4, '5'), (0, '0')):
+        rect.add_offset(Point(x - rect.x1, 0))
+        row, = service.get_ocr_result_list(frame, rect=rect)
+        assert (row.x, row.data) == (x, text)
+    assert service.get_ocr_result_list(frame, rect=Rect(8, 0, 9, 4),
+                                       color_range=[[0, 0, 0], [255, 255, 255]]) == []
+    assert matcher.ocr.call_count == 2
+
 
 def test_template_loader_negative_cache_is_published_after_metadata(monkeypatch, tmp_path):
     import onedragon.base.screen.template_loader as source

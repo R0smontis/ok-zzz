@@ -91,12 +91,16 @@ class MatchResultList:
                 self.arr[0] = a
         else:
             if auto_merge:
-                for i in self.arr:
-                    if (i.x - a.x) ** 2 + (i.y - a.y) ** 2 <= merge_distance ** 2:
-                        if a.confidence > i.confidence:
-                            i.x = a.x
-                            i.y = a.y
-                            i.confidence = a.confidence
+                radius_sq = merge_distance * merge_distance
+                for index, previous in enumerate(self.arr):
+                    dx = previous.x - a.x
+                    dy = previous.y - a.y
+                    if dx * dx + dy * dy <= radius_sq:
+                        if a.confidence > previous.confidence:
+                            # 保留候选顺序和完整的获胜结果，不改写 extend 来源的对象。
+                            self.arr[index] = a
+                            if a.confidence > self.max.confidence:
+                                self.max = a
                         return
 
             self.arr.append(a)

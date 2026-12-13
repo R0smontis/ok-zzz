@@ -6,7 +6,6 @@
 from collections import deque
 from copy import deepcopy
 import threading
-import time
 from dataclasses import dataclass
 import cv2
 import numpy as np
@@ -21,13 +20,14 @@ from onedragon.utils.i18_utils import gt
 from onedragon.utils.log_utils import log
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class OcrCacheEntry:
     """OCR缓存条目"""
     image_id: int  # 图片在内存中的ID
     image: MatLike  # 将图片也缓存起来 防止旧图片没引用被回收 导致出现新图片ID与旧图片重复
     ocr_result_list: list[OcrMatchResult]  # OCR识别结果
-    create_time: float  # 创建时间
+    threshold: float
+    merge_line_distance: float
     color_range: list[list[int]] | None  # 颜色范围
     rect: Rect | None = None  # 识别区域
     crop_first: bool = True  # 先裁剪再识别 用于从连续文本中只提取特定区域的文本
@@ -106,9 +106,11 @@ class OcrService:
     def _get_ocr_result_list_from_cache(
         self,
         image: MatLike,
-        color_range: list[list[int]] | None = None,
-        rect: Rect | None = None,
-        crop_first: bool = True,
+        color_range: list[list[int]] | None,
+        rect: Rect | None,
+        crop_first: bool,
+        threshold: float,
+        merge_line_distance: float,
     ) -> OcrCacheEntry | None:
         """
         从缓存中获取OCR结果
@@ -132,6 +134,8 @@ class OcrService:
                 if cache_entry.color_range != color_range:
                     continue
                 if cache_entry.crop_first != crop_first:
+                    continue
+                if cache_entry.threshold != threshold or cache_entry.merge_line_distance != merge_line_distance:
                     continue
                 if crop_first and cache_entry.rect != rect:
                     continue
@@ -162,14 +166,10 @@ class OcrService:
         Returns:
             ocr_result_list: OCR识别结果列表
         """
-        # 生成缓存键
-        image_id = id(image)
-
+        # 全图识别后再筛选区域时，不同筛选框共用同一份原始结果。
+        crop_first = crop_first and rect is not None
         cache_entity = self._get_ocr_result_list_from_cache(
-            image=image,
-            color_range=color_range,
-            rect=rect,
-            crop_first=crop_first,
+            image, color_range, rect, crop_first, threshold, merge_line_distance,
         )
 
         # 检查缓存
@@ -177,11 +177,15 @@ class OcrService:
             ocr_result_list = cache_entity.ocr_result_list
         else:
             # 缓存与过滤使用同一份范围快照，避免调用方原地修改已缓存的配置。
-            color_range = deepcopy(color_range)
-            if crop_first and rect is not None:
+            if color_range is not None:
+                color_range = deepcopy(color_range)
+            if crop_first:
+                rect = Rect(rect.x1, rect.y1, rect.x2, rect.y2)
                 # 先裁剪再过滤：颜色过滤是逐像素操作，与"整帧过滤后裁剪"逐像素等价，
                 # 但只处理目标区域（1920x1080 帧上实测约 40 倍差距）。
                 ocr_image, crop_rect = cv2_utils.crop_image(image, rect)
+                if not ocr_image.size:
+                    return []
                 ocr_image = self._apply_color_filter(ocr_image, color_range)
                 bus = getattr(self.ocr_matcher, 'debug_trace_bus', None)
                 if bus is not None:
@@ -196,8 +200,10 @@ class OcrService:
                 finally:
                     if bus is not None:
                         bus.reset_crop_offset()
-                for ocr_result in ocr_result_list:
-                    ocr_result.add_offset(crop_rect.left_top)
+                if ocr_result_list and (crop_rect.x1 or crop_rect.y1):
+                    offset = crop_rect.left_top
+                    for ocr_result in ocr_result_list:
+                        ocr_result.add_offset(offset)
             else:
                 # 应用颜色过滤
                 processed_image = self._apply_color_filter(image, color_range)
@@ -205,13 +211,15 @@ class OcrService:
                 ocr_result_list = self.ocr_matcher.ocr(processed_image, threshold, merge_line_distance)
 
             # 存储到缓存
+            image_id = id(image)
             cache_entry = OcrCacheEntry(
                 ocr_result_list=ocr_result_list,
-                create_time=time.time(),
+                threshold=threshold,
+                merge_line_distance=merge_line_distance,
                 color_range=color_range,
                 image_id=image_id,
                 image=image,
-                rect=rect,
+                rect=rect if crop_first else None,
                 crop_first=crop_first,
             )
             with self._cache_lock:
@@ -224,7 +232,8 @@ class OcrService:
 
             for ocr_result in ocr_result_list:
                 # 检查匹配结果是否和指定区域重叠
-                if cal_utils.cal_overlap_percent(ocr_result.rect, rect, base=ocr_result.rect) > 0.7:
+                bounds = ocr_result.rect
+                if cal_utils.cal_overlap_percent(bounds, rect, base=bounds) > 0.7:
                     area_result_list.append(ocr_result)
 
             return area_result_list

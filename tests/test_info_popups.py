@@ -33,6 +33,7 @@ def frame_op(name, background=True):
                                                        r['rect'][1] + r['rect'][3]).center)
             for r in data['result']['ocr']]
     op = Operation.__new__(Operation)
+    op._after_round_wait = lambda **_: None  # 回放用例直接提供下一帧，无需等待游戏动画。
     op.last_screenshot = screen
     op.ctx = SimpleNamespace(
         tm=TM, controller=Mock(background_mode=background),
