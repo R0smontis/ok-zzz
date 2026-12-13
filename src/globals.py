@@ -78,12 +78,14 @@ class Globals:
             if self._stopped:
                 return
             self._stopped = True
-        monitor = getattr(self, '_stage_watchdog', None)
-        if monitor is not None:
-            monitor.stop()
-        live_debug = getattr(self, 'live_debug', None)
-        if live_debug is not None:
-            live_debug.stop()
+            context = self._context
+        for name in ('_stage_watchdog', 'live_debug'):
+            service = getattr(self, name, None)
+            if service is not None:
+                try:
+                    service.stop()
+                except (OSError, RuntimeError) as error:
+                    logger.warning(f'退出时停止 {name} 失败: {error}')
         executor = getattr(og, 'executor', None)
         for task in getattr(executor, 'trigger_tasks', ()):
             stop_engine = getattr(task, '_stop_engine', None)
@@ -92,23 +94,8 @@ class Globals:
                     stop_engine()
                 except Exception as error:
                     logger.warning(f'退出时停止助手失败: {error}')
-        context = self._context
         if context is not None:
-            try:
-                context.run_context.stop_running()
-            except Exception as error:
-                logger.warning(f'退出时停止任务失败: {error}')
-            try:
-                context.after_app_shutdown()
-            except Exception as error:
-                # Keep going: removing the virtual pad must not be skipped.
-                logger.warning(f'退出时清理上下文失败: {error}')
-            controller = getattr(context, 'controller', None)
-            if controller is not None:
-                try:
-                    controller.disconnect_virtual_gamepad_bus()
-                except Exception as error:
-                    logger.warning(f'退出时移除虚拟手柄失败: {error}')
+            self._close_context(context)
         from src.diagnostics.recorder import recorder
         from src.diagnostics.incident import collector
         from src.diagnostics.error_report import registry
@@ -125,6 +112,23 @@ class Globals:
     # ------------------------------------------------------------------ #
     # ok-script 桥接
     # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _close_context(context):
+        try:
+            context.run_context.stop_running()
+        except Exception as error:
+            logger.warning(f'退出时停止任务失败: {error}')
+        try:
+            context.after_app_shutdown()
+        except Exception as error:
+            logger.warning(f'退出时清理上下文失败: {error}')
+        controller = getattr(context, 'controller', None)
+        if controller is not None:
+            try:
+                controller.disconnect_virtual_gamepad_bus()
+            except Exception as error:
+                logger.warning(f'退出时移除虚拟手柄失败: {error}')
 
     def _get_ocr_lib(self):
         """返回 ok-script 的 onnxocr 实例（供 OkOcrMatcher 惰性调用）。"""
@@ -182,6 +186,8 @@ class Globals:
         Startup registration must not build ZzzContext (and its battle engine) on the UI thread.
         """
         with self._context_lock:
+            if self._stopped:
+                return
             if self._context is None:
                 self._context_callbacks.append(callback)
                 return
@@ -209,13 +215,23 @@ class Globals:
                     window_provider=self._window_provider,
                     game_config_sync=self._sync_game_hotkeys,
                 )
-                discover_factories(context)
-                context.init()
-                self._adopt_game_path(context)
-                for callback in self._context_callbacks:
-                    callback(context)
-                self._context_callbacks.clear()
-                self._context = context
+                try:
+                    discover_factories(context)
+                    context.init()
+                    if self._stopped:
+                        raise RuntimeError('程序正在退出，无法创建游戏上下文')
+                    self._adopt_game_path(context)
+                    for callback in self._context_callbacks:
+                        callback(context)
+                    # 只在交接所有权时持有退出锁，退出线程无需等待耗时的资源初始化。
+                    with self._shutdown_lock:
+                        if self._stopped:
+                            raise RuntimeError('程序正在退出，无法创建游戏上下文')
+                        self._context = context
+                    self._context_callbacks.clear()
+                finally:
+                    if self._context is not context:
+                        self._close_context(context)
                 logger.info('ZzzContext 已创建并完成应用注册')
             return self._context
 

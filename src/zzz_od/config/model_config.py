@@ -20,7 +20,7 @@ class ModelConfig(BasicModelConfig):
         super().__init__(repo_config)
         if not self.get('_gpu_runtime_version', 0):
             for key in ('flash_classifier_gpu', 'hollow_zero_event_gpu', 'lost_void_det_gpu', 'ocr_use_gpu'):
-                self.update(key, True)
+                self.update(key, True, save=False)
             self.update('_gpu_runtime_version', 1)
 
     def _gpu_enabled(self, key):

@@ -197,6 +197,71 @@ def test_exit_callback_stops_existing_resources_once(monkeypatch):
     stop_recording.assert_called_once_with('程序退出', wait=True)
 
 
+def test_exit_during_context_initialization_never_publishes_or_leaks_the_new_context(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from ok import og
+    from src.globals import Globals
+    from zzz_od.application import app_registry
+    from zzz_od.context import zzz_context
+
+    app = Globals.__new__(Globals)
+    app._context, app._context_callbacks, app._stopped = None, [], False
+    app._context_lock, app._shutdown_lock = threading.Lock(), threading.Lock()
+    started, resume = threading.Event(), threading.Event()
+
+    def initialize():
+        started.set()
+        assert resume.wait(3)
+
+    context = SimpleNamespace(init=initialize, run_context=Mock(), after_app_shutdown=Mock(), controller=Mock())
+    monkeypatch.setattr(og, 'executor', None)
+    monkeypatch.setattr(zzz_context, 'ZContext', lambda **_: context)
+    monkeypatch.setattr(app_registry, 'discover_factories', lambda _: None)
+    monkeypatch.setattr(app, '_adopt_game_path', Mock())
+    for name in ('src.diagnostics.recorder.recorder.stop', 'src.diagnostics.incident.collector.close',
+                 'src.diagnostics.error_report.registry.close', 'src.runtime.window_resolution.restore_game_window'):
+        monkeypatch.setattr(name, Mock())
+    callback = Mock()
+    app.when_context_ready(callback)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(lambda: app.context)
+        try:
+            assert started.wait(2)
+            app.stop()
+        finally:
+            resume.set()
+        with pytest.raises(RuntimeError, match='正在退出'):
+            pending.result(timeout=2)
+    app.stop()
+    assert app.context_if_ready() is None
+    callback.assert_not_called()
+    context.after_app_shutdown.assert_called_once()
+    context.controller.disconnect_virtual_gamepad_bus.assert_called_once()
+
+
+def test_monitor_shutdown_failure_still_releases_controller_and_restores_window(monkeypatch):
+    from src.globals import Globals
+    from ok import og
+    app = Globals.__new__(Globals)
+    app._shutdown_lock, app._stopped = threading.Lock(), False
+    app._stage_watchdog = Mock()
+    app._stage_watchdog.stop.side_effect = RuntimeError('无法等待监控线程')
+    app.live_debug = Mock()
+    app.live_debug.stop.side_effect = OSError('停止失败')
+    app._context = SimpleNamespace(run_context=Mock(), after_app_shutdown=Mock(), controller=Mock())
+    monkeypatch.setattr(og, 'executor', None)
+    for name in ('src.diagnostics.recorder.recorder.stop', 'src.diagnostics.incident.collector.close',
+                 'src.diagnostics.error_report.registry.close'):
+        monkeypatch.setattr(name, Mock())
+    restore = Mock()
+    monkeypatch.setattr('src.runtime.window_resolution.restore_game_window', restore)
+    app.stop()
+    app.stop()
+    app.live_debug.stop.assert_called_once()
+    app._context.controller.disconnect_virtual_gamepad_bus.assert_called_once()
+    restore.assert_called_once()
+
+
 def test_uninitialized_context_is_not_created_during_exit(monkeypatch):
     from zzz_od.context.zzz_context import ZContext
     context = ZContext.__new__(ZContext)
@@ -214,6 +279,7 @@ def test_realtime_dodge_switch_waits_for_context_instead_of_building_it(monkeypa
     import zzz_od.context.zzz_context as zzz_context
     app = Globals.__new__(Globals)
     app._context, app._context_lock, app._context_callbacks, app._stopped = None, threading.Lock(), [], False
+    app._shutdown_lock = threading.Lock()
     monkeypatch.setattr(og, 'my_app', app)
     monkeypatch.setattr(og, 'executor', None)
     task = AutoCombatTask(executor=SimpleNamespace(scene=None, get_all_tasks=lambda: []), app=og.app)

@@ -1033,7 +1033,48 @@ def test_config_atomic_write_falls_back_when_replace_is_blocked(tmp_path, monkey
     cfg.update('key', 'value')
     assert cfg.get('key') == 'value'
     assert 'key: value' in path.read_text(encoding='utf-8')
-    assert not (tmp_path / 'cfg.yml.tmp').exists()
+    assert not list(tmp_path.glob('*.tmp'))
+
+
+@pytest.mark.parametrize('failure', ['fsync', 'replace'])
+def test_failed_config_save_preserves_existing_data_and_allows_retry(tmp_path, monkeypatch, failure):
+    import onedragon.base.config.yaml_operator as module
+    path = tmp_path / 'plan.yml'
+    path.write_bytes(b'count: 2\n')
+    config = module.YamlOperator(str(path))
+    with monkeypatch.context() as patch:
+        patch.setattr(module.os, failure, Mock(side_effect=OSError('写入失败')))
+        with pytest.raises(OSError, match='写入失败'):
+            config.update('count', 3)
+    assert path.read_bytes() == b'count: 2\n'
+    assert not list(tmp_path.glob('*.tmp'))
+    config.update('count', 3)
+    assert module.YamlOperator(str(path)).get('count') == 3
+
+
+def test_config_cache_detects_replaced_file_with_identical_timestamp_and_size(tmp_path):
+    import os
+    from onedragon.base.config.yaml_operator import YamlOperator
+    path = tmp_path / 'cfg.yml'
+    path.write_bytes(b'count: 2\n')
+    assert YamlOperator(str(path)).get('count') == 2
+    previous = path.stat()
+    replacement = tmp_path / 'new.yml'
+    replacement.write_bytes(b'count: 3\n')
+    os.utime(replacement, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    replacement.replace(path)
+    assert YamlOperator(str(path)).get('count') == 3
+
+
+def test_in_place_dict_update_survives_reloading_configuration(tmp_path):
+    from onedragon.base.config.yaml_operator import YamlOperator
+    path = str(tmp_path / 'cfg.yml')
+    config = YamlOperator(path)
+    config.update('settings', {'enabled': False})
+    settings = config.get('settings')
+    settings['enabled'] = True
+    config.update('settings', settings)
+    assert YamlOperator(path).get('settings') == {'enabled': True}
 
 
 def test_app_options_commit_once(task_factory):

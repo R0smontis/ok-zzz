@@ -14,17 +14,18 @@ import yaml
 from onedragon.utils import yaml_utils
 from onedragon.utils.log_utils import log
 
-cached_yaml_data: dict[str, tuple[tuple[int, int], dict | list]] = {}
+cached_yaml_data: dict[str, tuple[tuple[int, int, int], dict | list]] = {}
 _yaml_cache_lock = threading.Lock()
 
 
 def read_cache_or_load(file_path: str) -> dict | list:
     stat = os.stat(file_path)
-    signature = (stat.st_mtime_ns, stat.st_size)
+    # 文件替换可能保留原时间戳和长度，文件标识仍会变化。
+    signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
     with _yaml_cache_lock:
         cached = cached_yaml_data.get(file_path)
-        if cached is not None and cached[0] == signature:
-            return copy.deepcopy(cached[1])
+    if cached is not None and cached[0] == signature:
+        return copy.deepcopy(cached[1])
 
     with open(file_path, encoding="utf-8") as file:
         log.debug(f"加载yaml: {file_path}")
@@ -133,17 +134,12 @@ class YamlOperator:
 
         # 把要写入的内容转成字符串
         new_content = yaml.dump(self.data, allow_unicode=True, sort_keys=False)
-        # 尝试读取旧文件内容
-        old_content = None
         try:
             with open(write_path, 'r', encoding='utf-8') as file:
-                old_content = file.read()
-        except Exception:
+                if file.read() == new_content:
+                    return
+        except FileNotFoundError:
             pass
-
-        # 读取报错/内容不一致时写入
-        if old_content == new_content:
-            return
         self._write_atomically(write_path, new_content)
         invalidate_cache(write_path)
 
@@ -189,18 +185,17 @@ class YamlOperator:
                 file.write(content)
                 file.flush()
                 os.fsync(file.fileno())
-            os.replace(tmp_path, write_path)
-        except OSError:
-            # 目标被占用等情况下退回直接写入，配置仍然要能保存
-            log.warning(f'配置原子写入失败 改为直接写入 {write_path}', exc_info=True)
+            try:
+                os.replace(tmp_path, write_path)
+                tmp_path = None
+            except OSError:
+                # 只允许首次创建时回退。已有文件被占用或磁盘写满时，绝不能截断原配置。
+                if os.path.exists(write_path):
+                    raise
+                os.link(tmp_path, write_path)
+        finally:
             if tmp_path is not None:
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
-            with open(write_path, 'w', encoding='utf-8') as file:
-                file.write(content)
-
+                os.remove(tmp_path)
 
     def get(self, prop: str, value=None):
         if not isinstance(self.data, dict):
@@ -211,8 +206,18 @@ class YamlOperator:
         if not isinstance(self.data, dict):
             # 根节点为 list 是合法 YAML；keyed update 只适用于 dict。
             return
-        if key in self.data and not isinstance(value, list) and self.data[key] == value:
+        if key in self.data and not isinstance(value, (dict, list)) and self.data[key] == value:
             return
+        existed = key in self.data
+        previous = self.data.get(key)
         self.data[key] = value
         if save:
-            self.save()
+            try:
+                self.save()
+            except (OSError, UnicodeError):
+                # 保持本次修改可重试，避免相同值被上面的去重逻辑跳过。
+                if existed:
+                    self.data[key] = previous
+                else:
+                    del self.data[key]
+                raise
