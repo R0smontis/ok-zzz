@@ -208,7 +208,9 @@ class ChargePlanApp(ZApplication):
                 self.last_tried_plan = None
                 self.config.reset_plans()
             else:
-                self.idle_reason = '计划已全部完成（未开启每次执行重置、每日重置和循环）'
+                if self.last_tried_plan is None:
+                    self.idle_reason = ('今日计划已全部完成，等待每日重置' if self.config.daily_reset_plan_times
+                                        else '计划已全部完成（未开启每次执行重置、每日重置和循环）')
                 return self.round_success(ChargePlanApp.STATUS_ROUND_FINISHED)
 
         candidate_plan = self.config.get_next_plan(self.last_tried_plan)
@@ -305,7 +307,10 @@ class ChargePlanApp(ZApplication):
     @operation_node(name='合成电池')
     def exchange_ether_battery(self) -> OperationRoundResult:
         op = ExchangeEtherBattery(self.ctx, self.current_plan)
-        return self.round_by_op_result(op.execute())
+        before = self.current_plan.run_times
+        result = op.execute()
+        self.challenge_count += self.current_plan.run_times - before
+        return self.round_by_op_result(result)
 
     @node_from(from_name='传送')
     @operation_node(name='识别副本分类')
@@ -338,7 +343,11 @@ class ChargePlanApp(ZApplication):
     def notorious_hunt(self) -> OperationRoundResult:
         op = NotoriousHunt(self.ctx, self.current_plan, use_charge_power=True)
         op.charge_plan_app = self
-        return self.round_by_op_result(op.execute())
+        before = self.current_plan.run_times
+        result = op.execute()
+        if not op.pursuit:  # 免费挑战不经过 consume_battle_charge，按本次已核验的胜场计数。
+            self.challenge_count += self.current_plan.run_times - before
+        return self.round_by_op_result(result)
 
     @node_from(from_name='实战模拟室', success=True)
     @node_from(from_name='实战模拟室', success=False)
@@ -359,9 +368,6 @@ class ChargePlanApp(ZApplication):
             )
             log.error(self.challenge_failure)
             return self.round_fail(self.challenge_failure)
-        # 战斗次数由每次胜利后的 consume_battle_charge 记录，包括电量不足提前退出。
-        if self.current_plan.category_name == '合成电池':
-            self.challenge_count = getattr(self, 'challenge_count', 0) + 1
         self.last_tried_plan = None
         return self.round_success()
 
@@ -387,6 +393,8 @@ class ChargePlanApp(ZApplication):
         if self.config.skip_plan or is_agent_plan or is_blocked_by_left_times:
             if self.previous_node.status == CombatSimulation.STATUS_CHARGE_NOT_ENOUGH:
                 self.charge_notes.append(f'{note}，已跳过')
+            elif self.previous_node.status == CompendiumChooseMissionType.STATUS_NO_AGENT_TARGETS:
+                self.idle_reason = note
             # 标记当前计划为跳过，继续尝试下一个
             self.current_plan.skipped = True
             self.last_tried_plan = self.current_plan

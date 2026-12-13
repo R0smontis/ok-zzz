@@ -231,6 +231,42 @@ def test_finished_plans_without_any_reset_say_nothing_was_run(monkeypatch):
     assert result.status == '计划已全部完成（未开启每次执行重置、每日重置和循环），本次未刷本；剩余电量 320'
 
 
+def test_completed_daily_plan_reports_waiting_for_next_reset(monkeypatch):
+    world_cleanup(monkeypatch)
+    app = plan_app([ChargePlanItem(run_times=1)], loop=False)
+    app.config.data.update(reset_plan_times_each_run=False, daily_reset_plan_times=True,
+                           last_daily_reset_dt='20261017')
+    started(app)
+    app.battery_charge = 80
+    result = finish(app, app.find_next_plan())
+    assert result.is_success and '等待每日重置' in result.status
+    assert '未开启' not in result.status
+
+
+@pytest.mark.parametrize('loop', [True, False])
+def test_empty_targets_preserve_partial_progress_until_next_run(monkeypatch, loop):
+    from zzz_od.operation.compendium.compendium_choose_mission_type import CompendiumChooseMissionType
+
+    world_cleanup(monkeypatch)
+    agent = ChargePlanItem(mission_type_name='代理人方案培养', plan_times=3, run_times=2)
+    app = plan_app([agent], loop=loop)
+    app.config.data['reset_plan_times_each_run'] = False
+    started(app)
+    app.battery_charge = 80
+    assert app.find_next_plan().is_success
+    app._previous_round_result = app.round_success(CompendiumChooseMissionType.STATUS_NO_AGENT_TARGETS)
+    assert app.skip_plan_or_finish().status == app.STATUS_FIND_NEXT_PLAN
+    ended = app.find_next_plan()
+    assert ended.status == app.STATUS_ROUND_FINISHED
+    result = finish(app, ended)
+    assert result.is_success and CompendiumChooseMissionType.STATUS_NO_AGENT_TARGETS in result.status
+    started(app)
+    assert app.find_next_plan().is_success and app.current_plan is agent
+    assert not agent.skipped and agent.run_times == 2
+    app.config.add_plan_run_times(agent)
+    assert app.config.all_plan_finished()
+
+
 def test_by_default_every_run_starts_the_whole_plan_again():
     # User request 2026-10-17: each execution runs the full plan list once.
     done = ChargePlanItem(mission_type_name='音擎改装', plan_times=1, run_times=1)
@@ -417,6 +453,93 @@ def test_no_repeat_after_victory_when_refill_cannot_fund_next_battle(monkeypatch
     result = op.check_next()
     assert choices == [False]
     assert result.status == CombatSimulation.STATUS_CHARGE_NOT_ENOUGH
+
+
+@pytest.mark.parametrize('pursuit', [False, True])
+def test_hunt_victories_count_once_even_when_free(monkeypatch, pursuit):
+    from zzz_od.operation.compendium.notorious_hunt import NotoriousHunt
+
+    world_cleanup(monkeypatch)
+    plan = ChargePlanItem(category_name='恶名狩猎', mission_type_name='牲鬼', plan_times=3, run_times=1)
+    app = plan_app([plan], loop=False)
+    app.config.data['reset_plan_times_each_run'] = False
+    started(app)
+    app.battery_charge = 120 if pursuit else 0
+    op = operation(NotoriousHunt)
+    op.plan = plan
+    op.charge_plan_config = app.config
+    op.use_charge_power = True
+    op.pursuit = pursuit
+    op._battle_charge_cost = 60
+    op.can_run_times = 2
+    op.run_record = SimpleNamespace(left_times=2)
+
+    def hunt():
+        for _ in range(2):
+            op.battle_entered = True
+            op._previous_round_result = op.round_success('普通战斗-完成')
+            assert op.after_battle().is_success
+        return OperationResult(True, '战斗结果-完成')
+
+    op.execute = hunt
+    monkeypatch.setattr('zzz_od.application.charge_plan.charge_plan_app.NotoriousHunt', lambda *a, **kw: op)
+    app._previous_round_result = app.notorious_hunt()
+    assert app.challenge_complete().is_success
+    assert app.challenge_count == 2 and plan.run_times == 3
+    assert app.battery_charge == 0
+    assert finish(app, app.find_next_plan()).status == '剩余电量 0'
+
+
+def test_exchange_requires_an_obtained_popup_and_verified_return_before_counting(monkeypatch):
+    from onedragon.base.screen import screen_utils
+    from zzz_od.operation.exchange_ether_battery import ExchangeEtherBattery
+
+    op = operation(ExchangeEtherBattery)
+    op._init_network()
+    op._current_node = op._node_map['确认获得']
+    op._reset_status_for_new_node()
+    op.plan = ChargePlanItem(category_name='合成电池', plan_times=2)
+    op.config = plan_app([op.plan], loop=False).config
+    op.update_screen_after_operation = Mock()
+    visible = {'标题-道具处理'}
+    op.round_by_find_area = lambda _, page, area: op.round_success(area) if area in visible else op.round_retry()
+    click = Mock(return_value=screen_utils.OcrClickResultEnum.OCR_CLICK_SUCCESS)
+    monkeypatch.setattr(screen_utils, 'find_and_click_area', click)
+    waiting = op.confirm_obtained()
+    assert waiting.result == OperationRoundResultEnum.RETRY
+    assert op._get_next_node(op.round_fail(waiting.status)) is None
+    click.assert_not_called()
+    visible.add('标题-获得')
+    assert op.confirm_obtained().result == OperationRoundResultEnum.RETRY
+    assert op.confirm_obtained().result == OperationRoundResultEnum.RETRY
+    click.assert_called_once()
+    assert op.plan.run_times == 0
+    visible.remove('标题-获得')
+    verified = op.confirm_obtained()
+    assert verified.is_success
+    assert op._get_next_node(verified).op_method(op).status == op.STATUS_CONTINUE_EXCHANGE
+    assert op.plan.run_times == 1
+
+
+def test_batched_exchange_counts_each_completed_battery(monkeypatch):
+    from zzz_od.operation.exchange_ether_battery import ExchangeEtherBattery
+
+    plan = ChargePlanItem(category_name='合成电池', plan_times=2)
+    app = started(plan_app([plan], loop=False))
+    op = operation(ExchangeEtherBattery)
+    op.plan = plan
+    op.config = app.config
+
+    def exchange():
+        assert op.finish_exchange().status == op.STATUS_CONTINUE_EXCHANGE
+        assert op.finish_exchange().is_success
+        return OperationResult(True)
+
+    op.execute = exchange
+    monkeypatch.setattr('zzz_od.application.charge_plan.charge_plan_app.ExchangeEtherBattery', lambda *a: op)
+    app._previous_round_result = app.exchange_ether_battery()
+    assert app.challenge_complete().is_success
+    assert app.challenge_count == 2 and app.config.all_plan_finished()
 
 
 def test_completed_challenge_keeps_plain_charge_status(monkeypatch):

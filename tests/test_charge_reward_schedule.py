@@ -33,6 +33,31 @@ def test_double_then_single_and_loop_reset_have_correct_cost():
     assert app.config.get_next_plan() is plan
 
 
+def test_loop_deducts_only_whole_rounds_shared_by_all_active_plans():
+    first = ChargePlanItem(plan_times=2, run_times=9)
+    second = ChargePlanItem(plan_times=3, run_times=7)
+    agent = ChargePlanItem(mission_type_name='代理人方案培养', plan_times=4, run_times=2, skipped=True)
+    app = plan_app([first, second, agent])
+    app.config.reset_plans()
+    assert (first.run_times, second.run_times, agent.run_times) == (5, 1, 0)
+    assert app.config.get_next_plan() is second
+    app.config.reset_plans()
+    assert (first.run_times, second.run_times) == (5, 1)
+
+
+def test_late_completion_cannot_skip_a_matching_mission_next_round():
+    first = ChargePlanItem(category_name='专业挑战室')
+    second = ChargePlanItem(category_name='专业挑战室')
+    app = plan_app([first, second])
+    stale = ChargePlanItem.from_dict(first.to_dict())
+    app.config.add_plan_run_times(first)
+    app.config.add_plan_run_times(stale)
+    assert (first.run_times, second.run_times) == (1, 0)
+    app.config.add_plan_run_times(second)
+    app.config.reset_plans()
+    assert app.config.get_next_plan() is first
+
+
 def test_mode_boundary_exits_before_reentering_in_single_mode(monkeypatch):
     plan = ChargePlanItem(category_name='专业挑战室', double_times=2, single_times=3, run_times=2)
     op = operation(ExpertChallenge)

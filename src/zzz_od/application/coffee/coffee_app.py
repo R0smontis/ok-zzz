@@ -251,7 +251,8 @@ class CoffeeApp(ZApplication):
                 return self.round_retry('咖啡名称或每日免费点单提示未核验，未操作',wait=1)
             if self._pad_coffee_ordered:
                 return self.round_fail('咖啡点单已发送，未重复点单')
-            pad_press(self,'a');self._pad_coffee_ordered=True
+            pad_press(self, 'a')
+            self._pad_coffee_ordered = True
             return self.round_success(wait=1)
         result = self.round_by_find_and_click_area(self.last_screenshot, '咖啡店', '点单')
         if result.is_success:
@@ -282,11 +283,17 @@ class CoffeeApp(ZApplication):
     @node_from(from_name='对话选咖啡', status='点单后跳过')  # 片刻闲首次点单后的动画可在此跳过
     @operation_node(name='点单后跳过',node_max_retry_times=60,timeout_seconds=90)
     def skip_after_order(self) -> OperationRoundResult:
+        background = getattr(self.ctx.controller, 'background_mode', False)
         result = self.round_by_find_area(self.last_screenshot, '咖啡店', '电量确认')
         if result.is_success:
+            if background:
+                # 使用已经核验的这一帧，下一节点只需确认弹窗是否关闭。
+                pad_press(self, 'a')
+                self._pad_charge_confirmed = 1
+                return self.round_success(result.status, wait=1)
             return self.round_success(result.status)
 
-        if getattr(self.ctx.controller,'background_mode',False):
+        if background:
             result=self.round_by_find_area(self.last_screenshot,'咖啡店','不可贪杯确认')
             if result.is_success:
                 pad_press(self,'a')
@@ -311,20 +318,28 @@ class CoffeeApp(ZApplication):
     @node_from(from_name='点单后跳过')
     @node_from(from_name='对话选咖啡', status='已点单')
     @node_notify(when=NotifyTiming.CURRENT_SUCCESS)
-    @operation_node(name='电量确认')
+    @operation_node(name='电量确认', node_max_retry_times=10)
     def charge_confirm(self) -> OperationRoundResult:
-        if getattr(self.ctx.controller,'background_mode',False):
-            popup=self.round_by_find_area(self.last_screenshot,'咖啡店','电量确认')
+        if getattr(self.ctx.controller, 'background_mode', False):
+            popup = self.round_by_find_area(self.last_screenshot, '咖啡店', '电量确认')
             if popup.is_success:
-                if self._pad_charge_confirmed>=3:
+                if self._pad_charge_confirmed >= 3:
                     return self.round_fail('电量确认未生效')
-                pad_press(self,'a');self._pad_charge_confirmed+=1
-                return self.round_retry('已核验电量奖励，等待确认关闭',wait=1)
-            if self._pad_charge_confirmed and (self.round_by_find_area(self.last_screenshot,'咖啡店','点单').is_success
-                    or self.check_and_update_current_screen()=='大世界-普通'):
+                pad_press(self, 'a')
+                self._pad_charge_confirmed += 1
+                return self.round_retry('已核验电量奖励，等待确认关闭', wait=1)
+            if self._pad_charge_confirmed and (
+                self.round_by_find_area(self.last_screenshot, '咖啡店', '点单').is_success
+                or self.check_and_update_current_screen(screen_name_list=['大世界-普通']) == '大世界-普通'
+            ):
                 self.had_coffee_list.add(self.chosen_coffee.coffee_name)
-                return self.round_success(CoffeeApp.STATUS_EXTRA_COFFEE if self.chosen_coffee.extra else None)
-            return self.round_retry('未核验电量奖励确认结果',wait=1)
+                if self.chosen_coffee.extra:
+                    self._pad_coffee_ordered = False
+                    self._pad_charge_confirmed = 0
+                    self.chosen_coffee = None
+                    return self.round_success(CoffeeApp.STATUS_EXTRA_COFFEE)
+                return self.round_success()
+            return self.round_retry('未核验电量奖励确认结果', wait=1)
         result = self.round_by_find_and_click_area(self.last_screenshot, '咖啡店', '电量确认')
 
         if result.is_success:

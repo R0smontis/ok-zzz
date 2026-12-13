@@ -115,11 +115,13 @@ def test_daily_relogs_and_retries_the_interrupted_application(daily_context, mon
     ctx, factories = daily_context
     app, child = _queue_with_app(ctx, factories)
     calls = []
+    ctx.run_context.report_progress('失败画面', '咖啡店：点单')
 
     def execute():
         calls.append(1)
         if len(calls) == 1:
             ctx.game_data_updated = True
+            ctx.run_context.report_progress('失败画面', '邮件：游戏数据已更新')
             return OperationResult(False, '游戏数据已更新，请重新登录')
         return OperationResult(True, '已核验')
 
@@ -135,6 +137,8 @@ def test_daily_relogs_and_retries_the_interrupted_application(daily_context, mon
     enter.assert_called_once_with(ctx)
     assert not app._fail_app_list
     assert ctx.game_data_updated is False
+    assert app.finish().status == '执行 1 项，成功 1 项，已完成跳过 0 项，失败 0 项'
+    assert ctx.run_context.progress_value('失败画面') == '咖啡店：点单'
 
 
 def test_daily_stops_after_one_failed_update_retry(daily_context, monkeypatch):
@@ -157,6 +161,33 @@ def test_daily_stops_after_one_failed_update_retry(daily_context, monkeypatch):
     enter.assert_called_once()
     assert len(app._fail_app_list) == 1
     assert '仍未恢复' in app._fail_details[0]
+    assert app.finish().status.startswith('执行 1 项，成功 0 项，已完成跳过 0 项，失败 1 项')
+
+
+def test_relogin_error_is_recorded_without_triggering_relogin_for_next_project(daily_context, monkeypatch):
+    ctx, factories = daily_context
+    group = ctx.run_context.get_group_config(1)
+    group.set_app_order(['email', 'coffee'])
+    for name in ('email', 'coffee'):
+        group.set_app_enable(name, True)
+        factories[name].create_application.return_value.execute.return_value = OperationResult(False, '未领取')
+    app = ZOneDragonApp(ctx)
+    app._after_round_wait = lambda **_: None
+    ctx.game_data_updated = True
+
+    def failed_login():
+        ctx.game_data_updated = True
+        raise RuntimeError('窗口已关闭')
+
+    login = Mock()
+    login.return_value.execute.side_effect = failed_login
+    monkeypatch.setattr('zzz_od.application.one_dragon_app.zzz_one_dragon_app.OpenAndEnterGame', login)
+    app.run_app()
+    app.run_app()
+    result = app.finish()
+    assert result.is_fail and '重新登录失败：窗口已关闭' in result.status
+    assert '账号 01 咖啡店：未领取' in result.status
+    login.assert_called_once()
 
 
 def test_daily_reports_failed_relogin_and_moves_on(daily_context, monkeypatch):
@@ -252,9 +283,17 @@ def test_daily_executes_selected_projects_after_update(update_op, daily_context,
         factories[app_id].create_application.return_value = DailyStep(
             ctx, op_name=app_id, need_check_game_win=False)
     ctx.run_context.start_running()
-    result = ZOneDragonApp(ctx).execute()
+    daily = ZOneDragonApp(ctx)
+    result = daily.execute()
 
     assert result.success, result.status
     assert completed == ['email', 'coffee']
+    assert '执行 2 项，成功 2 项' in result.status
     assert ctx.controller.btn_press.call_count == 2
     ctx.controller.click.assert_not_called()
+
+    completed.clear()
+    ctx.controller.screenshot.reset_mock()
+    result = daily.execute()
+    assert result.success and '执行 2 项，成功 2 项' in result.status
+    assert completed == ['email', 'coffee']

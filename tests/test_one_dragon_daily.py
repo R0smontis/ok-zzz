@@ -78,6 +78,33 @@ def test_daily_selection_reaches_actual_account_and_executes_in_user_order(daily
     factories['coffee'].create_application.return_value.execute.assert_called_once()
 
 
+def test_daily_group_preserves_order_and_runs_each_saved_project_at_most_once(daily_context):
+    from pathlib import Path
+    from onedragon.base.operation.application.application_group_config import ApplicationGroupConfig
+    from onedragon.base.operation.application import application_const
+
+    ctx, factories = daily_context
+    group_id = application_const.DEFAULT_GROUP_ID
+    path = Path(ctx.run_context.get_group_config(1).file_path)
+    path.write_text('app_list:\n'
+                    '- {app_id: coffee, enabled: true}\n'
+                    '- {app_id: email, enabled: true}\n'
+                    '- {app_id: coffee, enabled: false}\n'
+                    '- {app_id: email, enabled: true}\n', encoding='utf-8')
+    group = ApplicationGroupConfig(1, group_id)
+    group.update_full_app_list(['email', 'coffee'])
+    group.set_app_order(['email', 'email', 'unregistered'])
+    reloaded = ApplicationGroupConfig(1, group_id)
+    reloaded.update_full_app_list(['email', 'coffee'])
+    ctx.run_context.get_group_config = Mock(return_value=reloaded)
+    assert ctx.run_context.get_group_app_ids(1) == [('email', True), ('coffee', False)]
+    app = queue(ctx)
+    app.switch_instance()
+    drain_account(app)
+    factories['email'].create_application.return_value.execute.assert_called_once()
+    factories['coffee'].create_application.return_value.execute.assert_not_called()
+
+
 def test_unselected_or_disabled_queue_is_not_success(daily_context):
     ctx,_=daily_context
     app=queue(ctx)
@@ -101,6 +128,23 @@ def test_completed_records_are_skipped_with_explicit_no_work_result(daily_contex
     assert '本次无需执行' in app.finish().status
     record.check_and_update_status.assert_called_once()
     factories['coffee'].create_application.return_value.execute.assert_not_called()
+
+
+def test_unreadable_run_record_does_not_hide_failed_app_or_skip_the_next(daily_context):
+    ctx, factories = daily_context
+    group = ctx.run_context.get_group_config(1)
+    group.set_app_order(['coffee', 'email'])
+    group.set_app_enable('coffee', True)
+    group.set_app_enable('email', True)
+    factories['coffee'].get_run_record.side_effect = OSError('运行记录被占用')
+    app = queue(ctx)
+    app.switch_instance()
+    drain_account(app)
+    result = app.finish()
+    assert result.is_fail and '咖啡店：初始化失败：运行记录被占用' in result.status
+    assert '执行 2 项，成功 1 项，已完成跳过 0 项，失败 1 项' in result.status
+    factories['coffee'].create_application.return_value.execute.assert_not_called()
+    factories['email'].create_application.return_value.execute.assert_called_once()
 
 
 @pytest.mark.parametrize('failure',['result','exception','initialization'])

@@ -33,12 +33,18 @@ class ZOneDragonApp(ZApplication):
     def __init__(self, ctx, op_name: str = '一条龙'):
         ZApplication.__init__(
             self, ctx=ctx, app_id=one_dragon_app_const.APP_ID, op_name=op_name)
+        self._reset_queue()
+
+    def handle_init(self) -> None:
+        self._reset_queue()
+        super().handle_init()
+
+    def _reset_queue(self) -> None:
         self.current_instance_idx: int = -1  # 当前实例在实例列表中的下标
         self.current_app_idx: int = -1  # 当前应用在组列表中的下标
         self._fail_app_list: list[str] = []
         self._fail_details: list[str] = []  # 「账号 01 体力刷本：原因」，用于结果展示
         self._notices: list[str] = []  # 成功但需要用户注意的应用说明
-        self._enabled_app_count = 0
         self._executed_app_count = 0
         self._success_app_count = 0
         self._skipped_done_count = 0
@@ -103,36 +109,35 @@ class ZOneDragonApp(ZApplication):
         app_id, enabled = app_list[self.current_app_idx]
         if not enabled:
             return self.round_success(status=STATUS_NEXT)
-        self._enabled_app_count += 1
+        app_name = app_id
         try:
             app = self.ctx.run_context.get_application(
                 app_id, instance_idx=self.ctx.current_instance_idx)
             app_name = app.op_name
+            run_record = self.ctx.run_context.get_run_record(
+                app_id, instance_idx=self.ctx.current_instance_idx)
+            if run_record is not None:
+                run_record.check_and_update_status()
+                if run_record.is_done and app_id not in RECHECK_REWARD_APPS:
+                    self._skipped_done_count += 1
+                    log.info(f'跳过已完成应用 {app_name}')
+                    self._record_result(app_name, '今日已完成，跳过')
+                    return self.round_success(status=STATUS_NEXT)
         except Exception as exc:
-            label = f'账号 {self.ctx.current_instance_idx:02d} {app_id}'
+            self._executed_app_count += 1
+            label = f'账号 {self.ctx.current_instance_idx:02d} {app_name}'
             self._fail_app_list.append(label)
             self._fail_details.append(f'{label}：初始化失败：{exc}')
             log.error('一条龙应用初始化失败 %s：%s', app_id, exc, exc_info=True)
-            self._record_result(app_id, f'初始化失败：{exc}')
+            self._record_result(app_name, f'初始化失败：{exc}')
             return self.round_success(status=STATUS_NEXT)
 
-        run_record = self.ctx.run_context.get_run_record(
-            app_id, instance_idx=self.ctx.current_instance_idx)
-        if run_record is not None:
-            run_record.check_and_update_status()
-            if run_record.is_done and app_id not in RECHECK_REWARD_APPS:
-                self._skipped_done_count += 1
-                log.info(f'跳过已完成应用 {app_name}')
-                self._record_result(app_name, '今日已完成，跳过')
-                return self.round_success(status=STATUS_NEXT)
-
-        self._executed_app_count += 1
         log.info('一条龙开始执行 %s（账号 %02d）', app_name, self.ctx.current_instance_idx)
         position = sum(1 for _, on in app_list[:self.current_app_idx + 1] if on)
         total = sum(1 for _, on in app_list if on)
         self._progress('当前应用', f'{app_name}（第 {position}/{total} 项）')
         failure_screen_before = self.ctx.run_context.progress_value('失败画面')
-        started = time.time()
+        started = time.monotonic()
         try:
             app_result = app.execute()
             success = getattr(app_result, 'success', False)
@@ -147,13 +152,23 @@ class ZOneDragonApp(ZApplication):
             if self.current_app_idx not in self._recovered_app_idx:
                 self._recovered_app_idx.add(self.current_app_idx)
                 log.warning('游戏数据已更新，重新登录后重试 %s', app_name)
-                entered = OpenAndEnterGame(self.ctx).execute()
-                if entered.success:
-                    self.current_app_idx -= 1
-                    return self.round_success(status=STATUS_NEXT, wait=2)
-                detail = f'游戏数据更新后重新登录失败：{entered.status or "未进入游戏"}'
+                try:
+                    entered = OpenAndEnterGame(self.ctx).execute()
+                except Exception as exc:
+                    log.exception('游戏数据更新后重新登录异常')
+                    detail = f'游戏数据更新后重新登录失败：{exc}'
+                else:
+                    if entered.success:
+                        self._progress('失败画面', failure_screen_before)
+                        self.current_app_idx -= 1
+                        return self.round_success(status=STATUS_NEXT, wait=2)
+                    detail = f'游戏数据更新后重新登录失败：{entered.status or "未进入游戏"}'
+                finally:
+                    self.ctx.game_data_updated = False
             else:
                 detail = '游戏数据更新后重新登录仍未恢复，已停止该应用'
+        # 中断后重试仍是同一个队列项，只在结果确定时结算。
+        self._executed_app_count += 1
         label = f'账号 {self.ctx.current_instance_idx:02d} {app_name}'
         if success:
             self._success_app_count += 1
@@ -164,7 +179,7 @@ class ZOneDragonApp(ZApplication):
             self._fail_app_list.append(label)
             self._fail_details.append(f'{label}：{detail or "未返回具体原因"}')
         log.info('一条龙应用结束 %s：%s；%s', app_name, '成功' if success else '失败', detail or '')
-        elapsed = int(time.time() - started)
+        elapsed = int(time.monotonic() - started)
         outcome = '成功' if success else f'失败：{detail or "未返回具体原因"}'
         self._record_result(app_name, f'{outcome}（{elapsed // 60} 分 {elapsed % 60} 秒）')
         if success:
@@ -180,7 +195,7 @@ class ZOneDragonApp(ZApplication):
         if len(self._fail_app_list) > 0:
             log.error('失败的应用 %s', self._fail_details)
             return self.round_fail('；'.join([summary, *self._fail_details, *self._notices]))
-        if self._enabled_app_count == 0:
+        if not self._executed_app_count and not self._skipped_done_count:
             return self.round_fail('未启用任何日常应用，请先勾选要执行的项目')
         if self._executed_app_count == 0:
             return self.round_success(f'所选 {self._skipped_done_count} 项均已完成，本次无需执行')

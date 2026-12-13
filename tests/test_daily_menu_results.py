@@ -47,6 +47,53 @@ def test_coffee_uses_available_real_menu_not_unavailable_extra_coffee():
     assert op.ctx.controller.btn_press.call_count==1
 
 
+def test_extra_coffee_and_daily_cup_need_separate_order_and_reward_evidence():
+    op = coffee()
+    extra = SimpleNamespace(coffee_name='沙罗特调', extra=True)
+    op.ctx.compendium_service.name_2_coffee[extra.coffee_name] = extra
+    op.ctx.compendium_service.get_extra_coffee_list = lambda: [extra]
+    del op._get_coffee_to_choose
+    rows = fixture(op, 'coffee-order-menu')
+    for row in rows:
+        if row.data == '汀曼特调':
+            row.data = extra.coffee_name
+    visible = {'点单'}
+    op.round_by_find_area = lambda _, page, area: op.round_success(area) if area in visible else op.round_retry()
+    op.check_and_update_current_screen = Mock(return_value=None)
+    op._pad_charge_confirmed = 0
+    for name in ('沙罗特调', '汀曼特调'):
+        assert op.choose_coffee().is_success and op.chosen_coffee.coffee_name == name
+        assert op.order_coffee().is_success
+        assert op.order_coffee().is_fail
+        assert op.charge_confirm().result == R.RETRY
+        assert name not in op.had_coffee_list
+        visible.clear()
+        visible.add('电量确认')
+        assert op.skip_after_order().is_success
+        visible.clear()
+        assert op.charge_confirm().result == R.RETRY
+        assert name not in op.had_coffee_list
+        visible.add('点单')
+        result = op.charge_confirm()
+        assert result.is_success
+        assert result.status == (op.STATUS_EXTRA_COFFEE if name == extra.coffee_name else None)
+        fixture(op, 'coffee-order-menu')
+    assert op.had_coffee_list == {'沙罗特调', '汀曼特调'}
+    assert op.ctx.controller.btn_press.call_count == 4
+
+
+def test_coffee_stuck_reward_popup_does_not_repeat_confirmation_forever():
+    op = coffee()
+    assert op.choose_coffee().is_success and op.order_coffee().is_success
+    op.round_by_find_area = Mock(return_value=op.round_success('电量确认'))
+    assert op.skip_after_order().is_success
+    for _ in range(2):
+        assert op.charge_confirm().result == R.RETRY
+    assert op.charge_confirm().is_fail
+    assert not op.had_coffee_list
+    assert op.ctx.controller.btn_press.call_count == 4
+
+
 def test_coffee_never_orders_without_actual_free_label_and_name():
     op=coffee();rows=fixture(op,'coffee-order-menu')
     assert op.choose_coffee().is_success

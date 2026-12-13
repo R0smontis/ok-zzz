@@ -51,14 +51,16 @@ class ApplicationGroupConfig(YamlOperator):
         self._init_app_list()
 
     def _init_app_list(self) -> None:
-        dict_list = self.get("app_list", [])
-        for item in dict_list:
-            self._all_apps.append(
-                ApplicationGroupConfigItem(
-                    app_id=item.get("app_id", ""),
-                    enabled=item.get("enabled", False),
-                )
-            )
+        by_id: dict[str, ApplicationGroupConfigItem] = {}
+        for item in self.get('app_list', []):
+            app_id = item.get('app_id', '')
+            enabled = item.get('enabled') is True
+            if app_id in by_id:
+                # 旧配置可能重复登记同一项，冲突时不自动执行。
+                by_id[app_id].enabled &= enabled
+            else:
+                by_id[app_id] = ApplicationGroupConfigItem(app_id, enabled)
+        self._all_apps = list(by_id.values())
 
     def save_app_list(self) -> None:
         """保存已持久化的应用列表，并同步其显示顺序。"""
@@ -174,21 +176,10 @@ class ApplicationGroupConfig(YamlOperator):
         Args:
             app_id_list: 应用ID列表
         """
-        old_list = self.app_list
-        app_map: dict[str, ApplicationGroupConfigItem] = {}
-        for item in old_list:
-            app_map[item.app_id] = item
-
-        new_list: list[ApplicationGroupConfigItem] = [
-            app_map[app_id]
-            for app_id in app_id_list
-            if app_id in app_map
-        ]
-        for item in old_list:
-            if item.app_id not in app_id_list:
-                new_list.append(item)
-
-        self.app_list = new_list
+        remaining = {item.app_id: item for item in self.app_list}
+        ordered = [remaining.pop(app_id) for app_id in app_id_list if app_id in remaining]
+        ordered.extend(remaining.values())
+        self.app_list = ordered
         for item in self.app_list:
             self._persist_app_item(item)
         self.save_app_list()

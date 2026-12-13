@@ -232,35 +232,23 @@ class ChargePlanConfig(ApplicationConfig):
         根据运行次数重置运行计划。
         普通计划按整轮扣减，已跳过的代理人计划在进入下一轮时清零。
         """
-        if len(self.plan_list) == 0:
+        # 只有跳过的代理人计划时没有下一轮，保留进度供下次执行续跑。
+        completed_rounds = min(
+            (p.run_times // p.plan_times for p in self.plan_list
+             if p.plan_times > 0 and not (p.skipped and p.is_agent_plan)),
+            default=0,
+        )
+        if completed_rounds <= 0:
             return
 
-        eligible = [p for p in self.plan_list if not (p.skipped and p.is_agent_plan) and p.plan_times > 0]
-        skipped_agent_plans = [p for p in self.plan_list if p.skipped and p.is_agent_plan]
-        modified = False
-
-        if eligible:
-            while True:
-                if any(p.run_times < p.plan_times for p in eligible):
-                    break
-
-                for plan in eligible:
-                    plan.run_times -= plan.plan_times
-                    plan.fallback_single_runs = 0
-                    plan._double_unavailable = False
-                modified = True
-
-            if not modified:
-                return
-
-        for plan in skipped_agent_plans:
-            if plan.run_times == 0:
-                continue
-            plan.run_times = 0
-            modified = True
-
-        if modified:
-            self.save()
+        for plan in self.plan_list:
+            if plan.skipped and plan.is_agent_plan:
+                plan.run_times = 0
+            elif plan.plan_times > 0:
+                plan.run_times -= completed_rounds * plan.plan_times
+                plan.fallback_single_runs = 0
+                plan._double_unavailable = False
+        self.save()
 
     def try_reset_plan_times_by_dt(self, current_dt: str) -> bool:
         """
@@ -342,26 +330,12 @@ class ChargePlanConfig(ApplicationConfig):
         return True
 
     def add_plan_run_times(self, to_add: ChargePlanItem) -> None:
-        """
-        找到一个合适的计划 增加有一次运行次数
-        """
-        # 第一次 先找还没有完成的
+        """仅为对应的未完成计划计次，避免迟到的完成回调抵扣下一轮。"""
         for plan in self.plan_list:
-            if not self._is_same_plan(plan, to_add):
-                continue
-            if plan.run_times >= plan.plan_times:
-                continue
-            plan.record_completed_run()
-            self.save()
-            return
-
-        # 第二次 就随便加一个
-        for plan in self.plan_list:
-            if not self._is_same_plan(plan, to_add):
-                continue
-            plan.record_completed_run()
-            self.save()
-            return
+            if self._is_same_plan(plan, to_add) and plan.run_times < plan.plan_times:
+                plan.record_completed_run()
+                self.save()
+                return
 
     def _is_same_plan(
         self, x: ChargePlanItem, y: ChargePlanItem, compare_plan_id: bool = True

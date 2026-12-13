@@ -105,26 +105,25 @@ class ExchangeEtherBattery(ZOperation):
         )
 
     @node_from(from_name='确认合成')
-    @operation_node(name='确认获得')
+    @operation_node(name='确认获得', node_max_retry_times=8)
     def confirm_obtained(self) -> OperationRoundResult:
-        result = self.round_by_find_area(self.last_screenshot, '道具处理-获得', '标题-获得')
-        if result.is_success:
-            return self.round_by_find_and_click_area(
-                self.last_screenshot,
-                '道具处理-获得',
-                '按钮-确认',
-                success_wait=0.8,
-                retry_wait=0.5,
-            )
-
-        result = self.round_by_find_area(self.last_screenshot, '道具处理', '标题-道具处理')
-        if result.is_success:
-            return self.round_success()
-
-        return self.round_retry('等待获得弹窗', wait=0.5)
+        obtained = self.round_by_find_area(self.last_screenshot, '道具处理-获得', '标题-获得')
+        if self.node_clicked:
+            if not obtained.is_success and self.round_by_find_area(
+                self.last_screenshot, '道具处理', '标题-道具处理'
+            ).is_success:
+                return self.round_success()
+            return self.round_retry('等待获得弹窗关闭，未重复合成', wait=0.5)
+        if not obtained.is_success:
+            return self.round_retry('未核验以太电池获得结果，未重复合成', wait=0.5)
+        result = self.round_by_find_and_click_area(
+            self.last_screenshot, '道具处理-获得', '按钮-确认', retry_wait=0.5,
+        )
+        if not result.is_success:
+            return result
+        return self.round_retry('等待返回道具处理', wait=0.8)
 
     @node_from(from_name='确认获得')
-    @node_from(from_name='确认获得', success=False)
     @operation_node(name='兑换完成')
     def finish_exchange(self) -> OperationRoundResult:
         self.config.add_plan_run_times(self.plan)
