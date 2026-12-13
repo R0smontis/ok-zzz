@@ -238,7 +238,7 @@ python tools/gen_app_tasks.py --check   # 校验生成的任务选项文件无�
 
 ### 发布流程（PyAppify）
 
-线上发布由 `.github/workflows/build.yml` 自动完成。推送 `vX.Y.Z`（正式版）或 `vX.Y.Z-beta.N`（测试版）前，确保 `src/config.py` 与 `pyproject.toml` 的 `version` 和标签一致（不含 `v`），并在 `docs/releases/<标签>.md` 撰写该版本中文更新说明；缺少说明时发布验证会停止。测试版不会推送给仅自动更新正式版的用户；在线安装后可在「关于」手动切换，或选择「自动含测试版」。
+分支选择、版本准备、验收和失败恢复见[开发与发布规范](../CONTRIBUTING.md)。`.github/workflows/build.yml` 只在推送版本标签时发布。测试版不会推送给仅自动更新正式版的用户，可在「关于」手动切换，或选择「自动含测试版」。
 
 1. **Run tests**：安装 ViGEmBus、锁定依赖与开发依赖，运行全量离线回归。
 2. **Synchronize update repository**：按 `deploy.txt` 与 `.update_repo_gitignore` 将运行时代码与资源同步到 `ok-zzz-update` 仓库并打标签（启动器在线更新从此拉取，工作目录位于 `<安装目录>/data/apps/ok-zzz/working`）。
