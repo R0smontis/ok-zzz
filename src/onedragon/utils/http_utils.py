@@ -51,11 +51,11 @@ def download_file(
     Returns:
         下载是否成功。
     """
-    proxy_handler = (
-        urllib.request.ProxyHandler({'http': proxy, 'https': proxy})
-        if proxy is not None else urllib.request.ProxyHandler({})
-    )
-    opener = urllib.request.build_opener(proxy_handler)
+    if proxy is None:
+        open_url = urllib.request.urlopen
+    else:
+        handler = urllib.request.ProxyHandler({'http': proxy, 'https': proxy} if proxy else {})
+        open_url = urllib.request.build_opener(handler).open
 
     started_at = time.monotonic()
     last_log_time = started_at
@@ -64,7 +64,6 @@ def download_file(
     download_started_at: float | None = None
     speed_samples: deque[tuple[float, int]] = deque()
     save_path = Path(save_file_path)
-    save_path.parent.mkdir(parents=True, exist_ok=True)
     temp_path: Path | None = None
 
     def report_download_progress(downloaded_bytes: int, total_size: int) -> None:
@@ -133,6 +132,9 @@ def download_file(
             )
 
     try:
+        if progress_signal and progress_signal.get('signal') == 'cancel':
+            raise DownloadCancelledError('下载已取消')
+        save_path.parent.mkdir(parents=True, exist_ok=True)
         msg = f"{gt('开始下载')} {download_url}"
         log.info(msg)
         if progress_callback is not None:
@@ -146,7 +148,7 @@ def download_file(
 
         request = urllib.request.Request(download_url)
         # 读超时保持较短，避免网络停滞时取消请求长时间无响应。
-        with opener.open(request, timeout=5) as response:
+        with open_url(request, timeout=5) as response:
             download_started_at = time.monotonic()
             total_size = int(response.headers.get('Content-Length', '0') or 0)
             downloaded_bytes = 0
@@ -166,7 +168,9 @@ def download_file(
                     downloaded_bytes += len(chunk)
                     report_download_progress(downloaded_bytes, total_size)
 
-            if total_size > 0 and downloaded_bytes != total_size:
+            if progress_signal and progress_signal.get('signal') == 'cancel':
+                raise DownloadCancelledError('下载已取消')
+            if not downloaded_bytes or (total_size and downloaded_bytes != total_size):
                 raise DownloadIncompleteError(
                     f"下载不完整：{downloaded_bytes}/{total_size} bytes"
                 )

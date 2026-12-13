@@ -138,13 +138,8 @@ class BasicModelConfig(YamlConfig):
         model: str,
     ) -> bool:
         """检查模型声明中的必需文件是否完整。"""
-        model_dir = Path(
-            yolo_config_utils.get_model_dir(resource.config_key, model)
-        )
-        return all(
-            (model_dir / file_name).is_file()
-            for file_name in resource.required_files
-        )
+        model_dir = yolo_config_utils.get_model_dir(resource.config_key, model)
+        return yolo_config_utils.model_files_ready(model_dir, resource.required_files)
 
     def _build_model_download_param(
         self,

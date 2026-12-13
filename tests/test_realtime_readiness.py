@@ -152,11 +152,17 @@ def test_download_utility_uses_repository_sources(tmp_path, monkeypatch):
         archive.writestr('labels.csv', b'labels')
     called = []
 
-    def open_url(url, **kwargs):
-        called.append(url)
-        return io.BytesIO(stream.getvalue())
+    def open_url(request, **kwargs):
+        called.append(request.full_url)
+        response = io.BytesIO(stream.getvalue())
+        response.headers = {'Content-Length': str(len(stream.getvalue()))}
+        return response
 
+    target = tmp_path / 'test-model'
     monkeypatch.setattr(urllib.request, 'urlopen', open_url)
-    monkeypatch.setattr(download_models, 'model_dir', lambda category: str(tmp_path / category))
+    monkeypatch.setattr(download_models.yolo_config_utils, 'get_model_dir', lambda category, name: str(target))
     assert download_models.download('flash_classifier', 'test-model', 'cnb')
+    assert (target / 'model.onnx').read_bytes() == b'model'
+    assert (target / 'labels.csv').read_bytes() == b'labels'
+    assert not list(target.glob('*.zip'))
     assert called == ['https://cnb.cool/OneDragon-Anything/OneDragon-YOLO/-/releases/download/zzz_model/test-model.zip']

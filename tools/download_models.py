@@ -10,60 +10,18 @@ onnx_model_loader 约定: {base_url}/{model_name}.zip → 解压出 model.onnx +
 import argparse
 import os
 import sys
-import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src'))
 
-from onedragon.utils.log_utils import log  # noqa: E402
 from onedragon.envs.repo_config import RepoConfig  # noqa: E402
 from onedragon.utils import yolo_config_utils  # noqa: E402
 from zzz_od.config.model_config import ModelConfig  # noqa: E402
 
 
-def model_dir(category: str) -> str:
-    return yolo_config_utils.get_model_category_dir(category)
-
-
-def is_model_ready(path: str) -> bool:
-    return (os.path.exists(os.path.join(path, 'model.onnx'))
-            and os.path.exists(os.path.join(path, 'labels.csv')))
-
-
 def download(category: str, model_name: str, source: str = 'github') -> bool:
-    import urllib.request
-    target_dir = os.path.join(model_dir(category), model_name)
-    if is_model_ready(target_dir):
-        log.info(f'[跳过] {category}/{model_name} 已就绪')
-        return True
+    target_dir = yolo_config_utils.get_model_dir(category, model_name)
     base_url = RepoConfig().get_model_download_base_url(category, source)
-    if not base_url:
-        log.error(f'未知下载源: {source}')
-        return False
-    url = f'{base_url}/{model_name}.zip'
-    os.makedirs(target_dir, exist_ok=True)
-    zip_path = os.path.join(target_dir, f'{model_name}.zip')
-    log.info(f'下载 {url}')
-    try:
-        with urllib.request.urlopen(url, timeout=120) as resp, open(zip_path, 'wb') as fp:
-            while True:
-                chunk = resp.read(1 << 20)
-                if not chunk:
-                    break
-                fp.write(chunk)
-        with zipfile.ZipFile(zip_path) as zf:
-            zf.extractall(target_dir)
-        os.remove(zip_path)
-        if not is_model_ready(target_dir):
-            log.warning(f'{category}/{model_name} 解压后缺少 model.onnx/labels.csv，请检查包内容')
-            return False
-        log.info(f'[完成] {category}/{model_name}')
-        return True
-    except Exception as e:
-        log.error(f'下载失败 {url}: {e}')
-        return False
-    finally:
-        if os.path.exists(zip_path):
-            os.remove(zip_path)
+    return yolo_config_utils.download_model(target_dir, model_name, base_url, source=source)
 
 
 def main():

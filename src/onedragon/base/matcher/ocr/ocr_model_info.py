@@ -49,7 +49,6 @@ def get_final_file_list(ocr_model_name: str) -> list[str]:
         os.path.join(base_dir, 'cls.onnx'),
         os.path.join(base_dir, 'simfang.ttf'),
     ]
-    dict_name = get_ocr_model_dict_name(ocr_model_name)
-    if dict_name is not None:
-        files.append(os.path.join(base_dir, dict_name))
+    dict_name = get_ocr_model_dict_name(ocr_model_name) or f'{ocr_model_name}_dict.txt'
+    files.append(os.path.join(base_dir, dict_name))
     return files

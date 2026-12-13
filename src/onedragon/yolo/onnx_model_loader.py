@@ -4,12 +4,10 @@
 # 路径: one_dragon/yolo/onnx_model_loader.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 import os
-import time
-import urllib.request
-import zipfile
 
 import onnxruntime as ort
 
+from onedragon.utils import yolo_config_utils
 from onedragon.yolo.log_utils import log
 
 _GH_PROXY_URL = 'https://ghfast.top'
@@ -21,9 +19,9 @@ class OnnxModelLoader:
     def __init__(self,
                  model_name: str,
                  model_download_url: str,
-                 model_parent_dir_path: str = os.path.abspath(__file__),  # 默认使用本文件的目录
+                 model_parent_dir_path: str = os.path.dirname(os.path.abspath(__file__)),
                  gh_proxy: bool = True,
-                 gh_proxy_url: str = _GH_PROXY_URL,
+                 gh_proxy_url: str | None = _GH_PROXY_URL,
                  personal_proxy: str | None = '',
                  gpu: bool = False,
                  backup_model_name: str | None = None,
@@ -34,7 +32,7 @@ class OnnxModelLoader:
         self.model_parent_dir_path: str = model_parent_dir_path
         self.model_dir_path = os.path.join(self.model_parent_dir_path, self.model_name)
         self.gh_proxy: bool = gh_proxy
-        self.gh_proxy_url: str = gh_proxy_url
+        self.gh_proxy_url: str = gh_proxy_url or _GH_PROXY_URL
         self.personal_proxy: str | None = personal_proxy
         self.gpu: bool = gpu  # 是否使用GPU加速
 
@@ -62,74 +60,21 @@ class OnnxModelLoader:
         检查模型是否已经下载好了 如果目录不存在 或者缺少文件 则进行下载
         :return: 返回模型的目录
         """
-        if not self.check_model_exists():
-            download = self.download_model()
-            if not download:
-                return False
-        return self.check_model_exists()
+        return self.check_model_exists() or (self.download_model() and self.check_model_exists())
 
     def check_model_exists(self) -> bool:
         """
         检查模型是否已经下载好了，这里只能统一判断onnx是否存在，其它附属文件需要子类自行判断。
         :return:
         """
-        return all(os.path.isfile(path) and os.path.getsize(path) > 0
-                   for path in (os.path.join(self.model_dir_path, name)
-                                for name in self.required_model_files))
+        return yolo_config_utils.model_files_ready(self.model_dir_path, self.required_model_files)
 
     def download_model(self) -> bool:
-        """
-        下载模型
-        :return: 是否成功下载模型
-        """
-        os.makedirs(self.model_dir_path, exist_ok=True)
-
-        download_url = f'{self.model_download_url}/{self.model_name}.zip'
-        if self.personal_proxy is not None and len(self.personal_proxy) > 0:
-            os.environ['http_proxy'] = self.personal_proxy
-            os.environ['https_proxy'] = self.personal_proxy
-        elif self.gh_proxy:
-            download_url = f'{self.gh_proxy_url}/{self.model_download_url}/{self.model_name}.zip'
-        log.info('开始下载 %s %s', self.model_name, download_url)
-        zip_file_path = os.path.join(self.model_dir_path, f'{self.model_name}.zip')
-        last_log_time = time.time()
-
-        def log_download_progress(block_num, block_size, total_size):
-            nonlocal last_log_time
-            if time.time() - last_log_time < 1:
-                return
-            last_log_time = time.time()
-            downloaded = block_num * block_size / 1024.0 / 1024.0
-            total_size_mb = total_size / 1024.0 / 1024.0
-            if total_size_mb > 0:
-                progress = downloaded / total_size_mb * 100
-                log.info(f"正在下载 {self.model_name}: {downloaded:.2f}/{total_size_mb:.2f} MB ({progress:.2f}%)")
-            else:
-                log.info(f'正在下载 {self.model_name}: {downloaded:.2f} MB')
-
-        try:
-            _, _ = urllib.request.urlretrieve(download_url, zip_file_path, log_download_progress)
-            log.info('下载完成 %s', self.model_name)
-            self.unzip_model(zip_file_path)
-            return self.check_model_exists()
-        except Exception:
-            log.error('下载失败模型失败', exc_info=True)
-            return False
-
-    def unzip_model(self, zip_file_path: str):
-        """
-        解压文件
-        :param zip_file_path: 压缩文件路径
-        :return:
-        """
-        log.info('开始解压文件 %s', zip_file_path)
-
-        os.makedirs(self.model_dir_path, exist_ok=True)
-
-        with zipfile.ZipFile(zip_file_path, 'r') as zip_ref:
-            zip_ref.extractall(self.model_dir_path)
-
-        log.info('解压完成 %s', zip_file_path)
+        return yolo_config_utils.download_model(
+            self.model_dir_path, self.model_name, self.model_download_url, self.required_model_files,
+            proxy=self.personal_proxy or None,
+            ghproxy=self.gh_proxy_url if self.gh_proxy and not self.personal_proxy else None,
+        )
 
     def load_model(self) -> None:
         """

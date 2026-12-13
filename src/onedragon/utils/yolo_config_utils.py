@@ -7,7 +7,27 @@ import os
 
 from typing import List
 
-from onedragon.utils import os_utils
+from onedragon.base.web.common_downloader import CommonDownloaderParam
+from onedragon.base.web.zip_downloader import ZipDownloader
+from onedragon.utils import file_utils, os_utils
+
+
+MODEL_FILES = ('model.onnx', 'labels.csv')
+
+
+def model_files_ready(directory: str, required_files: tuple[str, ...] = MODEL_FILES) -> bool:
+    return all(file_utils.is_nonempty_file(os.path.join(directory, name)) for name in required_files)
+
+
+def download_model(directory: str, model_name: str, base_url: str, required_files: tuple[str, ...] = MODEL_FILES,
+                   *, proxy: str | None = None, ghproxy: str | None = None, source: str = 'github') -> bool:
+    archive = f'{model_name}.zip'
+    param = CommonDownloaderParam(
+        save_file_path=directory, save_file_name=archive,
+        download_urls={source: f"{base_url.rstrip('/')}/{archive}"} if base_url else {},
+        check_existed_list=[os.path.join(directory, name) for name in required_files],
+    )
+    return ZipDownloader(param).download(proxy_url=proxy, ghproxy_url=ghproxy)
 
 
 def get_model_category_dir(category: str) -> str:
@@ -46,10 +66,4 @@ def is_model_existed(category: str, model_name: str) -> bool:
     """
     dir_path = os_utils.get_path_under_work_dir('assets', 'models', category)
     model_dir_path = os.path.join(dir_path, model_name)
-    if not os.path.exists(model_dir_path) or not os.path.isdir(model_dir_path):
-        return False
-
-    label_path = os.path.join(model_dir_path, 'labels.csv')
-    model_path = os.path.join(model_dir_path, 'model.onnx')
-
-    return os.path.exists(label_path) and os.path.exists(model_path)
+    return model_files_ready(model_dir_path)

@@ -7,7 +7,7 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from onedragon.utils import http_utils
+from onedragon.utils import file_utils, http_utils
 from onedragon.utils.log_utils import log
 
 # 使用 ghproxy 代理的源
@@ -100,8 +100,14 @@ class CommonDownloader:
         Returns:
             bool: 是否下载成功
         """
-        if skip_if_existed and self.is_file_existed():
+        if progress_signal and progress_signal.get('signal') == 'cancel':
+            if status_callback:
+                status_callback(ResourceDownloadProgress(phase='cancelled', message='下载已取消'))
+            return False
+        if skip_if_existed and self._use_cache(progress_signal, status_callback):
             return True
+        if progress_signal and progress_signal.get('signal') == 'cancel':
+            return False
 
         candidates: list[str] = []
         if source_order is not None:
@@ -117,6 +123,8 @@ class CommonDownloader:
 
         save_file_path = os.path.join(self.param.save_file_path, self.param.save_file_name)
         for index, source_id in enumerate(candidates):
+            if progress_signal and progress_signal.get('signal') == 'cancel':
+                return False
             download_url = self.param.download_urls[source_id]
             if source_id == GITHUB_SOURCE_ID and ghproxy_url is not None:
                 proxy_prefix = ghproxy_url.rstrip('/')
@@ -124,15 +132,16 @@ class CommonDownloader:
                     download_url = f'{proxy_prefix}/{download_url}'
 
             log.info(f'尝试从 {source_id} 下载 {self.param.save_file_name}')
-            if status_callback is not None:
-                status_callback(
-                    ResourceDownloadProgress(
-                        source_id=source_id,
-                        phase='connecting',
-                        message='正在连接',
-                    )
-                )
-            success = http_utils.download_file(
+
+            def report(progress: http_utils.HttpDownloadProgress):
+                status_callback(ResourceDownloadProgress(
+                    source_id=source_id, phase=progress.phase,
+                    downloaded_bytes=progress.downloaded_bytes, total_bytes=progress.total_bytes,
+                    bytes_per_second=progress.bytes_per_second, progress=progress.progress,
+                    message=progress.message,
+                ))
+
+            success = self._download_one(
                 download_url=download_url,
                 save_file_path=save_file_path,
                 proxy=proxy_url,
@@ -143,21 +152,7 @@ class CommonDownloader:
                 ),
                 progress_signal=progress_signal,
                 progress_callback=progress_callback,
-                status_callback=(
-                    lambda progress, current_source=source_id: status_callback(
-                        ResourceDownloadProgress(
-                            source_id=current_source,
-                            phase=progress.phase,
-                            downloaded_bytes=progress.downloaded_bytes,
-                            total_bytes=progress.total_bytes,
-                            bytes_per_second=progress.bytes_per_second,
-                            progress=progress.progress,
-                            message=progress.message,
-                        )
-                    )
-                    if status_callback is not None
-                    else None
-                ),
+                status_callback=report if status_callback is not None else None,
             )
 
             if success:
@@ -171,22 +166,16 @@ class CommonDownloader:
 
             if on_source_failure is not None:
                 on_source_failure(source_id)
-            log.warning(f'从 {source_id} 下载失败 尝试下一个源')
+            log.warning('从 %s 下载或安装资源失败', source_id)
 
         return False
 
-    def is_file_existed(self) -> bool:
-        """
-        判断所需文件是否都已经存在了
+    def _use_cache(self, progress_signal, status_callback) -> bool:
+        return self.is_file_existed()
 
-        Returns:
-            bool: 是否都存在
-        """
-        if not self.param.check_existed_list:
-            return False
-        all_existed: bool = True
-        for file_name in self.param.check_existed_list:
-            if not os.path.exists(file_name):
-                all_existed = False
-                break
-        return all_existed
+    def _download_one(self, **kwargs) -> bool:
+        return http_utils.download_file(**kwargs)
+
+    def is_file_existed(self) -> bool:
+        files = self.param.check_existed_list
+        return bool(files) and all(file_utils.is_nonempty_file(path) for path in files)
