@@ -19,7 +19,7 @@ area_list:
 - area_name: 电量
   id_mark: false
   pc_rect:
-  - 1525
+  - 1445
   - 1000
   - 1650
   - 1055
