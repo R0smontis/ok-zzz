@@ -269,9 +269,20 @@ def adventure_step(op, screen):
     return op.round_wait('等待游历画面', wait=.8)
 
 
+def _map_direction(origin, target):
+    dx, dy = target.x - origin.x, target.y - origin.y
+    if abs(dy) > abs(dx):
+        return 'dpad_down' if dy > 0 else 'dpad_up'
+    return 'dpad_right' if dx > 0 else 'dpad_left'
+
+
 def _adventure_map(op, screen, rows, squads):
     out, owned = squads
-    button = _panel_button(rows) if _find(rows, '探索进程') else None
+    panel = _find(rows, '探索进程')
+    button = _panel_button(rows) if panel else None
+    if panel and button is None:
+        op._panel_reading = None
+        return op.round_retry('等待游历详情按钮', wait=.6)
     current = getattr(op, '_current', None)
     reading = (button, out, owned)
     if button is not None and getattr(op, '_panel_reading', None) != reading:
@@ -300,6 +311,7 @@ def _adventure_map(op, screen, rows, squads):
             op._results.append(f'{current}派遣' if button == '提前收获' else f'{current}派遣未生效')
         # 提前收获 is never pressed: it ends a running trip early.
         op._done.add(current)
+        op._last_closed = current
         op._current, op._duration_chosen, op._auto_chosen = None, None, False
         pad(op.ctx, 'b')
         return op.round_wait(f'{current} 已处理，关闭详情', wait=1)
@@ -323,14 +335,21 @@ def _adventure_map(op, screen, rows, squads):
         return op.round_wait('游历处理完成，返回随便观', wait=1.2)
     op._nothing_seen = False
     focused = [loc for loc in locations if loc[3]]
-    if not focused and not getattr(op, '_focus_revealed', False):
-        # Closing a detail hides the map focus until the next d-pad press.
-        op._focus_revealed = True
-        pad(op.ctx, 'dpad_up')
-        return op.round_wait('手柄显示游历地点焦点', wait=.8)
+    if not focused:
+        # 详情关闭后地图会平移。按本帧的地点位置找方向，避免在最上方继续向上。
+        last = getattr(op, '_last_closed', None)
+        origin = next((loc[1] for loc in locations if loc[0] == last), None)
+        directions = [_map_direction(origin, loc[1]) for loc in pending] if origin else ['dpad_up']
+        tried = op.__dict__.setdefault('_focus_directions', set())
+        for direction in directions:
+            if direction not in tried:
+                tried.add(direction)
+                pad(op.ctx, direction)
+                return op.round_wait('手柄显示游历地点焦点', wait=.8)
     if len(focused) != 1:
         return op.round_retry('游历地点焦点未核验，未操作', wait=.6)
-    op._focus_revealed = False
+    op._focus_directions = set()
+    op._last_closed = None
     target, here = pending[0], focused[0]
     if bump(op,'_map_moves', 30):
         return op.round_fail(f'手柄选择游历地点 {target[0]} 未生效')
@@ -338,8 +357,7 @@ def _adventure_map(op, screen, rows, squads):
         op._current = target[0]
         pad(op.ctx, 'a')
         return op.round_wait(f'手柄打开游历地点 {target[0]}', wait=1.2)
-    dx, dy = target[1].x - here[1].x, target[1].y - here[1].y
-    pad(op.ctx, ('dpad_down' if dy > 0 else 'dpad_up') if abs(dy) > abs(dx) else ('dpad_right' if dx > 0 else 'dpad_left'))
+    pad(op.ctx, _map_direction(here[1], target[1]))
     return op.round_wait(f'手柄选择游历地点：{here[0]} → {target[0]}', wait=.8)
 
 
