@@ -10562,6 +10562,14 @@
     - 195
     text: 医疗站
     lcs_percent: 0.6
+  - area_name: 搜查容器标题_残响容器
+    pc_rect:
+    - 1290
+    - 140
+    - 1745
+    - 195
+    text: 残响容器
+    lcs_percent: 1.0
   - area_name: 搜查完成
     pc_rect:
     - 1650
@@ -10878,9 +10886,9 @@
     lcs_percent: 0.7
   - area_name: 继续
     pc_rect:
-    - 830
-    - 930
-    - 1090
+    - 815
+    - 883
+    - 1100
     - 1000
     text: 继续
     lcs_percent: 0.7
@@ -10962,7 +10970,7 @@
   - area_name: 放入仓库
     pc_rect:
     - 190
-    - 990
+    - 938
     - 445
     - 1060
     id_mark: true
@@ -10971,7 +10979,7 @@
   - area_name: 返回研究站
     pc_rect:
     - 1600
-    - 991
+    - 938
     - 1855
     - 1060
     text: 返回研究站
@@ -10993,9 +11001,9 @@
   - area_name: 仓库数量
     pc_rect:
     - 1090
-    - 210
+    - 195
     - 1280
-    - 265
+    - 294
     lcs_percent: 0.9
   - area_name: 筛选-全部
     pc_rect:

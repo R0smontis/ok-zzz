@@ -35,7 +35,9 @@ from .recorder_bindings import RecorderBindings
 from .route_model import (
     BEACON,
     EXTRACT,
+    KEYCARD_DOOR,
     KIND_LABELS,
+    map_id_of,
     BagelKeycardTag,
     BagelRoute,
     BagelRoutePoint,
@@ -70,8 +72,8 @@ SHAKE_TOLERANCE = 1
 GAME_FOREGROUND_TIMEOUT: float = 5.0
 """定位与试跑切到游戏前台的最长等待秒数。"""
 
-SAVE_PENDING_SECONDS = 1.0
-"""按下保存键后等最后一个点定位完成的时长（秒）。"""
+POINT_PENDING_SECONDS = 1.0
+"""打点后允许等待定位的最长时长（秒）。"""
 
 
 def is_foreground(hwnd: int) -> bool:
@@ -171,9 +173,9 @@ class BagelPointRecorder:
         self.saved_route: BagelRoute | None = None
         self.failure: str | None = None
         self.stop_reason: str = ''
-        self._save_at: float | None = None
+        self._save_requested = False
 
-        self._pending: list[str] = []
+        self._pending: list[tuple[str, float]] = []
         self._listener: keyboard.Listener | None = None
         self._locator: MultiMapLocator | None = None
         self._layer_paths: dict[str, Path] = {}
@@ -257,7 +259,7 @@ class BagelPointRecorder:
     def _new_route(self) -> BagelRoute:
         """录制中的内存路线；标识在保存时由存储模块生成。"""
         return BagelRoute(
-            route_id='', name=self.name, spawn_id=self.spawn.spawn_id, started_at=now_iso(),
+            route_id='', name=self.name, spawn_id=self.spawn.spawn_id, started_at=now_iso(), keycard=self.keycard,
         )
 
     def _first_point_problem(self, point: BagelRoutePoint) -> str | None:
@@ -292,17 +294,15 @@ class BagelPointRecorder:
                 self.failure = '任务已停止或游戏窗口已切换'
                 return self.failure
             if not self.ctx.run_context.is_context_running:
-                self._save_at = None
+                self._save_requested = False
                 self._pending.clear()
                 self.stop_requested.wait(FOREGROUND_CHECK_INTERVAL)
                 continue
             now = time.monotonic()
-            if self._save_at is not None:
-                if not self._pending:
-                    break
-                if now - self._save_at >= SAVE_PENDING_SECONDS:
-                    self.failure = '最后的打点未定位，请重新录制'
-                    return self.failure
+            if self._pending and now - self._pending[0][1] >= POINT_PENDING_SECONDS:
+                self._discard_pending()
+            if self._save_requested and not self._pending:
+                break
             if now - last_foreground_check >= FOREGROUND_CHECK_INTERVAL:
                 last_foreground_check = now
                 foreground = is_foreground(hwnd)
@@ -310,6 +310,7 @@ class BagelPointRecorder:
                     # 切出游戏时游戏画面可能被遮挡，暂停采样，回到游戏继续。
                     self.on_position(None)
             if not foreground:
+                self._discard_pending()
                 time.sleep(FOREGROUND_CHECK_INTERVAL)
                 continue
             screenshot_at, screenshot = controller.screenshot()
@@ -354,6 +355,7 @@ class BagelPointRecorder:
                 ),
             )
             if not self.ctx.run_context.is_context_running or not is_foreground(hwnd):
+                self._discard_pending()
                 continue
             self._drain_presses(locator.name, center)
         return '录制已停止'
@@ -452,6 +454,12 @@ class BagelPointRecorder:
             self._frame_count = 0
             self._fps_start = now
 
+    def _discard_pending(self) -> None:
+        if self._pending:
+            self._pending.clear()
+            self._save_requested = False
+            self.on_status('未确认打点位置，请重新打点')
+
     def _drain_presses(self, layer: str, center: tuple[int, int]) -> None:
         """处理这一轮攒下的按键，按下的顺序依次生效。
 
@@ -460,7 +468,10 @@ class BagelPointRecorder:
             center: 全局坐标。
         """
         while self._pending:
-            key = self._pending.pop(0)
+            if time.monotonic() - self._pending[0][1] >= POINT_PENDING_SECONDS:
+                self._discard_pending()
+                return
+            key, _ = self._pending.pop(0)
             if key == self.bindings.undo_key:
                 removed = self.route.pop_point()
                 if removed is not None:
@@ -472,6 +483,15 @@ class BagelPointRecorder:
                 continue
             kind = self._key_to_kind.get(key)
             if kind is None:
+                continue
+            if map_id_of(layer) != self.spawn.map_id:
+                self.on_status('当前定位与录制地图不一致')
+                continue
+            if kind[0] == EXTRACT and self.route.is_entry_segment:
+                self.on_status('入口段不能录撤离点')
+                continue
+            if kind[0] == KEYCARD_DOOR and not self.route.is_room_segment:
+                self.on_status('房卡门只能录在开房卡的房间段')
                 continue
             point = BagelRoutePoint(float(center[0]), float(center[1]), layer, kind[0])
             if not self.route.points:
@@ -519,19 +539,30 @@ class BagelPointRecorder:
 
     def _start_key_listener(self, hwnd: int) -> None:
         """只采集游戏前台且任务未暂停时的打点键。"""
+        held: set[str] = set()
+
+        def on_release(key: keyboard.Key | keyboard.KeyCode) -> None:
+            # 在其他窗口松键也要清除，否则回到游戏后该键会一直失效。
+            held.discard(_key_name(key))
+
         def on_press(key: keyboard.Key | keyboard.KeyCode) -> None:
+            name = _key_name(key)
+            if name not in self._key_to_kind and name not in (self.bindings.undo_key, self.bindings.save_key):
+                return
+            if name in held:
+                return
+            held.add(name)
             if (not self.ctx.run_context.is_context_running or not is_foreground(hwnd)
                     or self.ctx.controller.game_win.get_hwnd() != hwnd):
                 return
-            name = _key_name(key)
-            if self._save_at is not None:
+            if self._save_requested:
                 return
             if name == self.bindings.save_key:
-                self._save_at = time.monotonic()
+                self._save_requested = True
             elif name in self._key_to_kind or name == self.bindings.undo_key:
-                self._pending.append(name)
+                self._pending.append((name, time.monotonic()))
 
-        self._listener = keyboard.Listener(on_press=on_press)
+        self._listener = keyboard.Listener(on_press=on_press, on_release=on_release)
         self._listener.start()
 
     def _stop_key_listener(self) -> None:
@@ -545,14 +576,13 @@ class BagelPointRecorder:
 def _key_name(key: keyboard.Key | keyboard.KeyCode) -> str | None:
     """把 pynput 按键统一成小写名字；无法识别的返回 None。
 
-    字符键取 ``char``；无字符的键码按小键盘 vk 96-105 归成 ``numpad_N``，
-    其余取 ``name``（f8、backspace 等）。
+    Windows 小键盘事件可同时携带数字字符和虚拟键码，优先区分物理键区。
     """
-    char = getattr(key, 'char', None)
-    if isinstance(char, str) and char:
-        return char.lower()
     vk = getattr(key, 'vk', None)
     if isinstance(vk, int) and 96 <= vk <= 105:
         return f'numpad_{vk - 96}'
+    char = getattr(key, 'char', None)
+    if isinstance(char, str) and char:
+        return char.lower()
     name = getattr(key, 'name', None)
     return name.lower() if isinstance(name, str) else None

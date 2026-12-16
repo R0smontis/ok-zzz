@@ -112,7 +112,7 @@ class BagelKeycardSelection:
         if not isinstance(data, dict):
             raise ValueError('房间开启选择不是映射')
         room = data.get('room')
-        entries = data.get('entries') or {}
+        entries = data.get('entries', {})
         if not isinstance(entries, dict):
             raise ValueError('entries 不是映射')
         return cls(
@@ -150,6 +150,26 @@ class BagelRouteCatalog:
     def route(self, ref: BagelRouteRef) -> BagelRoute | None:
         """按引用找路线。"""
         return next((item for item in self.routes if item.ref == ref), None)
+
+    def selected_run(self, value: str, map_id: str, *, require_extract: bool) -> BagelRouteRef:
+        source, _, route_id = value.partition(':')
+        ref = BagelRouteRef.from_json({'source': source, 'route_id': route_id})
+        route = self.route(ref)
+        spawn = self.spawn(route.spawn_id) if route is not None else None
+        if route is None or route.keycard is not None or spawn is None or spawn.map_id != map_id:
+            raise ValueError('指定路线不存在或不属于所选地图，请重新选择')
+        problem = check_route_start(route, spawn) or check_run_points(route, require_extract=require_extract)
+        if problem:
+            raise ValueError(problem)
+        return ref
+
+    def selected_room(self, room_id: str, map_id: str) -> BagelKeycardRoom:
+        room = self.room(room_id)
+        if room is None:
+            raise ValueError(f'开房卡选择的房间 {room_id} 未登记')
+        if room.map_id != map_id:
+            raise ValueError(f'{room.name}在{room.map_id}，与所选地图{map_id}不一致，请在设置页重新选择')
+        return room
 
     def active_ref(self, spawn_id: str) -> BagelRouteRef | None:
         """某个出生点当前开启的跑刀路线引用。"""
@@ -239,6 +259,8 @@ class BagelRouteCatalog:
         route = self.route(ref)
         if route is None:
             return f'{spawn.name}开启的路线 {ref} 不存在或已损坏'
+        if route.keycard is not None:
+            return f'{spawn.name}开启的路线「{route.name}」是开房卡段，不能作为跑刀路线'
         if route.spawn_id != spawn_id:
             return f'{spawn.name}开启的路线「{route.name}」绑定的是其他出生点'
         problem = check_route_start(route, spawn) or check_run_points(route)
@@ -246,9 +268,12 @@ class BagelRouteCatalog:
             return f'{spawn.name}开启的路线「{route.name}」无法开始：{problem}'
         return None
 
-    def selection_problems(self) -> list[str]:
-        """全部出生点开启选择中的问题。"""
-        problems = [self.selection_problem(spawn_id) for spawn_id in self.active]
+    def selection_problems(self, map_id: str | None = None) -> list[str]:
+        """检查所选地图的开启路线，未指定地图时检查全部配置。"""
+        ids = self.active if map_id is None else (
+            spawn.spawn_id for spawn in self.spawns if spawn.map_id == map_id
+        )
+        problems = [self.selection_problem(spawn_id) for spawn_id in ids]
         return [item for item in problems if item is not None]
 
     def active_count(self, map_id: str | None = None) -> int:
@@ -377,6 +402,7 @@ class BagelRouteStore:
         """
         routes: list[BagelRoute] = []
         errors: list[str] = []
+        seen_ids: set[tuple[str, str]] = set()
         # 默认路线随插件走，自定义路线跟着用户的数据目录。
         for directory, source in ((self.sample_dir, SOURCE_DEFAULT), (self.custom_dir, SOURCE_CUSTOM)):
             if not directory.is_dir():
@@ -388,6 +414,13 @@ class BagelRouteStore:
                     log.warning('跳过损坏的贝果路线文件 %s：%s', path.name, error)
                     errors.append(f'{path.name}：{error}')
                     continue
+                identity = (source, route.route_id)
+                if identity in seen_ids:
+                    error = f'路线标识 {route.route_id} 重复'
+                    log.warning('跳过重复的贝果路线文件 %s：%s', path.name, error)
+                    errors.append(f'{path.name}：{error}')
+                    continue
+                seen_ids.add(identity)
                 routes.append(route)
         routes.sort(key=lambda item: (item.source != SOURCE_DEFAULT, item.name))
         return routes, errors
@@ -461,34 +494,71 @@ class BagelRouteStore:
         """
         return self.load_catalog().keycard_route(room_id, spawn_id)
 
-    def trial_route(self, ref: BagelRouteRef) -> BagelRoute:
+    def trial_route(self, ref: BagelRouteRef, *, run_only: bool = False) -> BagelRoute:
         """读出试跑用的路线。
 
         入口段单独走到房间入口就停，没有意义，所以试跑入口段时接上该房间当前开启的
-        房间段一起跑；房间段与跑刀路线原样返回。
+        房间段一起跑。正式任务指定路线时只允许普通路线，拼接前检查原始段类型。
 
         Raises:
             BagelRouteConfigError: 路线不存在，或入口段所属房间没有可用房间段。
         """
         route = self.load_route(ref)
-        if not route.is_entry_segment or route.keycard is None:
+        if run_only and route.keycard is not None:
+            raise BagelRouteConfigError('指定路线已变为开房卡段，请重新选择路线')
+        if route.keycard is None:
+            if problem := check_run_points(route):
+                raise BagelRouteConfigError(problem)
             return route
         catalog = self.load_catalog()
         problem = catalog.segment_problem(route)
         if problem is not None:
             raise BagelRouteConfigError(problem)
+        if route.is_room_segment:
+            return route
         room_id = route.keycard.room_id
         room_ref = catalog.keycard_selection(room_id).room
         room_route = catalog.route(room_ref) if room_ref is not None else None
         if room_route is None:
             room = catalog.room(room_id)
             raise BagelRouteConfigError(f'{room.name if room else room_id}没有开启房间段，入口段无法单独试跑')
+        if room_route.keycard != BagelKeycardTag(room_id, SEGMENT_ROOM):
+            raise BagelRouteConfigError(f'「{room_route.name}」不是该入口对应的房间段')
         problem = catalog.segment_problem(room_route)
         if problem is not None:
             raise BagelRouteConfigError(problem)
         return join_keycard_route(route, room_route)
 
     # ---------- 写入 ----------
+
+    def save_map_routes(self, map_id: str, choices: dict[str, BagelRouteRef | None], *,
+                        previous: dict[str, BagelRouteRef | None], require_extract: bool) -> None:
+        """一次提交当前地图的出生点选择，拒绝覆盖打开编辑器后发生的改动。"""
+        catalog = self.load_catalog()
+        current = {s.spawn_id: catalog.active_ref(s.spawn_id) for s in catalog.spawns if s.map_id == map_id}
+        if not current or current != previous or choices.keys() != current.keys():
+            raise BagelRouteConfigError('出生点或路线选择已变更，请重新打开设置')
+        # 跑刀允许恢复该地图出厂时的全关状态，启动前仍由 check_ready 核对可用路线。
+        if not any(choices.values()) and (
+            require_extract or any(s.initial_route for s in catalog.spawns if s.map_id == map_id)
+        ):
+            raise BagelRouteConfigError('请至少开启一条路线')
+        catalog.active.update(choices)
+        problems = catalog.selection_problems(map_id)
+        if problems:
+            raise BagelRouteConfigError('；'.join(problems))
+        if require_extract:
+            for ref in choices.values():
+                if ref is not None:
+                    route = catalog.route(ref)
+                    if problem := check_run_points(route, require_extract=True):
+                        raise BagelRouteConfigError(f'「{route.name}」{problem}')
+        # 保留未登记的旧地图和房间配置，目录加载时会过滤这些条目。
+        active, keycard = self._read_settings()
+        if any(active.get(key) != value for key, value in previous.items()):
+            raise BagelRouteConfigError('路线选择已变更，请重新打开设置')
+        active.update(choices)
+        self._write_settings(active, keycard)
 
     def set_active_route(self, spawn_id: str, ref: BagelRouteRef | None) -> None:
         """设置某个出生点当前开启的路线；None 表示关闭该出生点的全部路线。
@@ -602,6 +672,9 @@ class BagelRouteStore:
             points=list(points),
             keycard=keycard,
         )
+        problem = check_route_start(route, anchor) or check_run_points(route)
+        if problem is not None:
+            raise ValueError(problem)
         self._write_route(route)
         if activate:
             if keycard is None:
@@ -834,10 +907,10 @@ class BagelRouteStore:
             data = yaml.safe_load(self.settings_path.read_text(encoding='utf-8'))
             if not isinstance(data, dict) or data.get('version') != SETTINGS_VERSION:
                 raise ValueError('格式或版本不正确')
-            raw = data.get('active_routes') or {}
+            raw = data.get('active_routes', {})
             if not isinstance(raw, dict):
                 raise ValueError('active_routes 不是映射')
-            raw_keycard = data.get('keycard_routes') or {}
+            raw_keycard = data.get('keycard_routes', {})
             if not isinstance(raw_keycard, dict):
                 raise ValueError('keycard_routes 不是映射')
             active = {

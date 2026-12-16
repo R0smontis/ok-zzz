@@ -242,6 +242,9 @@ class MapLocator:
             point[0] + x1 + width // 2 - self._pad + self.origin[0],
             point[1] + y1 + height // 2 - self._pad + self.origin[1],
         )
+        # 四周补齐的像素只用于容纳小地图边缘，角色圆心不能落在补齐区。
+        if not self.intersects(center, 0):
+            return None
         return float(score), center
 
 
@@ -297,11 +300,16 @@ class MultiMapLocator:
             raise ValueError(f'没有属于地图 {map_id} 的分层')
         self._map_id = map_id
         if self._current is not None and self.locators[self._current].map_id != map_id:
-            self._current = None
-            self._last_center = None
+            self.reset_tracking()
+
+    def reset_tracking(self) -> None:
+        """放弃错误的局部追踪，保留本局选定的地图。"""
+        self._current = None
+        self._last_center = None
+        self._last_hit_time = 0.0
 
     def locate(self, minimap_rgb: MatLike) -> tuple[MapLocator, float, tuple[int, int]] | None:
-        """当前层失败后，先比较同地图附近各层，丢失满一秒再搜索全部层。
+        """比较当前位置附近相交的楼层，丢失满一秒再搜索全部层。
 
         锁定地图后，“全部层”只含该地图的层。
 
@@ -317,18 +325,18 @@ class MultiMapLocator:
         current = self._current
         reference = self._last_center
         if current is not None and reference is not None:
-            hit = self.locators[current].search_with_texture(texture, reference, self.near_radius)
-            if hit is not None and hit[0] >= ACCEPT_SCORE:
-                return self._accept(current, hit)
+            # 旅馆上下层共享墙面，已上二楼时一楼仍能达到 0.329。只比较圆心
+            # 能落入本次搜索范围的层，分数相同仍保留当前层。
+            indices = [current] + [
+                index for index, locator in enumerate(self.locators)
+                if index != current and locator.map_id == self.locators[current].map_id
+                and locator.intersects(reference, self.near_radius)
+            ]
+            best = self._search(indices, texture, reference, self.near_radius)
+            if best is not None:
+                return self._accept(best[0], (best[1], best[2]))
             if time.monotonic() - self._last_hit_time < LONG_MISS_SECONDS:
-                indices = [
-                    index for index, locator in enumerate(self.locators)
-                    if index != current
-                    and locator.map_id == self.locators[current].map_id
-                    and locator.intersects(reference, MINIMAP_INNER_RADIUS + self.near_radius)
-                ]
-                best = self._search(indices, texture, reference, self.near_radius)
-                return None if best is None else self._accept(best[0], (best[1], best[2]))
+                return None
 
         indices = [
             index for index, locator in enumerate(self.locators)

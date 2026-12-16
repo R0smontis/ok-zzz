@@ -75,7 +75,22 @@ def read_coin_value(ctx: ZContext, screen: MatLike, screen_name: str, area_name:
     if masked is None:
         return ''
     matches = ctx.ocr_service.get_ocr_result_list(masked, color_range=area.color_range)
-    return ''.join(match.data for match in sorted(matches, key=lambda match: (match.y, match.x)))
+    value = ''.join(match.data for match in sorted(matches, key=lambda match: (match.y, match.x)))
+    if area_name != '投资金额' or value not in ('', '0'):
+        return value
+    # 录像 A 5.0 秒的单个 0 在宽额框中漏检。按金币右侧全部亮字取界，
+    # 防止把带单位或被截断的金额局部放大成一个 0。
+    mask = cv2.inRange(masked, (100, 100, 100), (255, 255, 255))
+    x, y, w, h = cv2.boundingRect(mask)
+    if not (18 <= h <= 36 and 0.55 * h <= w <= 0.9 * h
+            and x >= 3 and x + w + 3 <= masked.shape[1] and y > 0 and y + h < masked.shape[0]):
+        return ''
+    contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    if len(contours) != 2 or hierarchy[0, 0, 2] != 1:
+        return ''
+    zoom = cv2.resize(masked[:, x - 3:x + w + 3], None, fx=2, fy=2)
+    digits = ctx.ocr_service.get_ocr_result_list(zoom, threshold=0.9)
+    return '0' if len(digits) == 1 and digits[0].data == '0' else ''
 
 
 def warehouse_sale_state(ctx: ZContext, screen: MatLike) -> str | None:
@@ -108,7 +123,10 @@ def empty_capacity(text: str) -> bool:
 
 def parse_capacity_pair(text: str) -> tuple[int, int] | None:
     """从“全部(235/280)”一类文字读取占用与容量；识别不清返回 None。"""
-    match = re.search(r'(\d+)\s*/\s*(\d+)', text.replace(' ', ''))
+    # 仓库识别框兼容两种版面，遮挡时可能同时读到其他数字，不能取第一组。
+    if text.count('/') != 1:
+        return None
+    match = re.search(r'(?<![\d.\-])([0-9]+)/([1-9][0-9]*)(?![\d.])', text.replace(' ', ''))
     if match is None:
         return None
     used = int(match.group(1))

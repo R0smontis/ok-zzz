@@ -69,12 +69,8 @@ class BagelUnlockSafe(BagelContainerOperation):
     def _search_ready(self) -> bool:
         """电子保险箱面板进入搜查中或搜索结果且安全箱可见。"""
         return (
-            all(self.round_by_find_area(
-                self.last_screenshot, '贝果-局内', area,
-            ).is_success for area in ('电子保险箱标题', '搜查安全箱'))
-            and any(self.round_by_find_area(
-                self.last_screenshot, '贝果-局内', area,
-            ).is_success for area in ('搜查进行中', '搜查完成'))
+            self._has('电子保险箱标题') and self._has('搜查安全箱')
+            and (self._has('搜查进行中') or self._has('搜查完成'))
         )
 
     @operation_node(name='进入大保险解锁', is_start_node=True)

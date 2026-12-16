@@ -22,9 +22,9 @@ area_list:
   lcs_percent: 0.7
 - area_name: 继续
   pc_rect:
-  - 830
-  - 930
-  - 1090
+  - 815
+  - 883
+  - 1100
   - 1000
   text: 继续
   lcs_percent: 0.7

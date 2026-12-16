@@ -19,6 +19,7 @@ class App_Bagel(AppTaskBase):
             'blueprint_priority': True,
             'buy_keycard_count': 1,
             'clean_mode': 'default',
+            'clean_steps': '[]',
             'difficulty': '高危',
             'keycard_reserve': 0,
             'keycard_room': '',
@@ -34,12 +35,13 @@ class App_Bagel(AppTaskBase):
         })
         self.config_type.update({
             'clean_mode': {'type': 'drop_down', 'options': ['default', 'custom']},
+            'clean_steps': {'type': 'text_edit'},
             'difficulty': {'type': 'drop_down', 'options': ['高危', '困难', '常规']},
             'map': {'type': 'drop_down', 'options': ['雅努斯幻境', '城郊幻境']},
             'mode': {'type': 'drop_down', 'options': ['run', 'keycard', 'record', 'extract', 'combat']},
             'record_keys_text': {'type': 'text_edit'},
         })
-        self._option_keys = ['auto_buy_keycard', 'auto_clean_warehouse', 'blueprint_priority', 'buy_keycard_count', 'clean_mode', 'difficulty', 'keycard_reserve', 'keycard_room', 'loadout_preset', 'map', 'max_consecutive_failures', 'max_success_rounds', 'mode', 'record_keys_text', 'record_overlay_show', 'route_override', 'sell_interval']
+        self._option_keys = ['auto_buy_keycard', 'auto_clean_warehouse', 'blueprint_priority', 'buy_keycard_count', 'clean_mode', 'clean_steps', 'difficulty', 'keycard_reserve', 'keycard_room', 'loadout_preset', 'map', 'max_consecutive_failures', 'max_success_rounds', 'mode', 'record_keys_text', 'record_overlay_show', 'route_override', 'sell_interval']
 
 
 class App_AutoBattle(AppTaskBase):

@@ -102,11 +102,13 @@ class BagelSafeLedger:
         """
         self._pending.append((slot, item))
 
-    def confirm_transfer(self) -> None:
+    def confirm_transfer(self, actual_slot: int | None = None) -> None:
         """最近一次拖拽已确认入箱，该格换成拖入的物品。"""
         if not self._pending:
             return
         slot, item = self._pending.pop()
+        if actual_slot is not None:
+            slot = actual_slot
         if item is not None:
             self.slot_items[slot] = (*item, None)
         else:

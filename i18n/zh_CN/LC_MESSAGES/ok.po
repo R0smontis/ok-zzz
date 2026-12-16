@@ -664,6 +664,9 @@ msgstr "出售间隔局数"
 msgid "clean_mode"
 msgstr "出售规则"
 
+msgid "clean_steps"
+msgstr "出售步骤"
+
 msgid "keycard_room"
 msgstr "房卡房间"
 

@@ -100,7 +100,7 @@ class BagelConfig(ApplicationConfig):
         """撤离/战斗模式：预设组合的显示名。用户必须把要用的预设改成唯一名字，
         程序按 LCS 相似度唯一命中才选中；未配置为空串，启动校验会拒绝。"""
         value = self.get('loadout_preset', '')
-        return value if type(value) is str else ''
+        return value.strip() if type(value) is str else ''
 
     @loadout_preset.setter
     def loadout_preset(self, value: str) -> None:
@@ -108,6 +108,7 @@ class BagelConfig(ApplicationConfig):
         if type(value) is not str:
             raise ValueError('loadout_preset 必须是文本')
         self.update('loadout_preset', value.strip())
+
     @property
     def route_override(self) -> str:
         """可选的单条路线引用；留空使用各出生点的开启路线。"""
@@ -119,34 +120,34 @@ class BagelConfig(ApplicationConfig):
 
     @property
     def record_keys_text(self) -> str:
-        """录制按键绑定的 JSON 镜像；真实编辑经设置界面的绑定控件写 ``record_keys``。
-
-        任务界面的文本域只做展示与复原载体，录制读取的始终是 ``record_keys``。
-        """
-        from .route.recorder_bindings import RecorderBindings
+        """按账号从实际录制键位生成表单值，忽略过期的镜像。"""
         import json
-        value = self.get('record_keys_text', '')
-        if type(value) is not str or not value.strip():
-            return json.dumps(RecorderBindings.defaults().to_config(), ensure_ascii=False, sort_keys=True)
-        return value
+        return json.dumps(self.record_keys, ensure_ascii=False, sort_keys=True)
 
     @record_keys_text.setter
     def record_keys_text(self, value: str) -> None:
-        """保存绑定镜像文本；内容同时校验并写进 ``record_keys``。"""
-        from .route.recorder_bindings import RecorderBindings
+        self.record_keys = self.parse_record_keys(value)
+
+    @staticmethod
+    def parse_record_keys(value: str) -> dict[str, object]:
         import json
+        from .route.recorder_bindings import RecorderBindings
         if type(value) is not str:
-            raise ValueError('record_keys_text 必须是文本')
+            raise ValueError('录制按键绑定必须是文本')
         try:
             data = json.loads(value) if value.strip() else {}
         except ValueError:
             raise ValueError('录制按键绑定：JSON 格式错误') from None
-        bindings = RecorderBindings.from_config(data)
+        if not isinstance(data, dict) or not isinstance(data.get('keys', {}), dict):
+            raise ValueError('录制按键绑定必须是对象')
+        bindings = RecorderBindings.defaults()
+        bindings.kind_keys.update(data.get('keys', {}))
+        bindings.undo_key = data.get('undo', bindings.undo_key)
+        bindings.save_key = data.get('save', bindings.save_key)
         problem = bindings.validate()
-        if problem is not None:
+        if problem:
             raise ValueError(f'录制按键绑定：{problem}')
-        self.update('record_keys', bindings.to_config(), save=False)
-        self.update('record_keys_text', json.dumps(bindings.to_config(), ensure_ascii=False, sort_keys=True))
+        return RecorderBindings.from_config(data).to_config()
 
     @property
     def record_overlay_show(self) -> bool:
@@ -534,6 +535,8 @@ class BagelConfig(ApplicationConfig):
             raise ValueError(f'{problem}；打开设置页会改回默认值，确认后再运行')
         if self.is_keycard and not self.keycard_room:
             raise ValueError('开房卡模式还没有选择房间')
+        if not (self.is_keycard or self.is_record) and not isinstance(self.route_override, str):
+            raise ValueError('指定路线无效，请重新选择')
         if self.uses_loadout:
             label = '战斗' if self.is_combat else '撤离'
             if not self.loadout_preset:
@@ -565,18 +568,7 @@ class BagelConfig(ApplicationConfig):
             raise ValueError('max_consecutive_failures 必须是 1 至 10 的整数')
         if type(self.blueprint_priority) is not bool:
             raise ValueError('blueprint_priority 必须是布尔值')
-        if type(self.auto_clean_warehouse) is not bool:
-            raise ValueError('auto_clean_warehouse 必须是布尔值')
-        if self.clean_mode not in (CLEAN_MODE_DEFAULT, CLEAN_MODE_CUSTOM):
-            raise ValueError('clean_mode 只能是 default 或 custom')
-        steps = self.clean_steps
-        for step in steps:
-            if any(name not in CLEAN_TYPES for name in step.types):
-                raise ValueError('清理类型不在快速选择里')
-            if any(name not in CLEAN_QUALITIES for name in step.qualities):
-                raise ValueError('清理品质不在快速选择里')
-            if len(set(step.types)) != len(step.types) or len(set(step.qualities)) != len(step.qualities):
-                raise ValueError('清理筛选不能重复')
+        self.validate_clean_steps()
         stored_keys = self.get('record_keys', None)
         if stored_keys is not None:
             if type(stored_keys) is not dict:
@@ -593,6 +585,20 @@ class BagelConfig(ApplicationConfig):
                 item = overlay.get(key)
                 if item is not None and (type(item) is not int or item < 0):
                     raise ValueError(f'record_overlay.{key} 必须是非负整数')
+
+    def validate_clean_steps(self) -> None:
+        if type(self.auto_clean_warehouse) is not bool:
+            raise ValueError('auto_clean_warehouse 必须是布尔值')
+        if self.clean_mode not in (CLEAN_MODE_DEFAULT, CLEAN_MODE_CUSTOM):
+            raise ValueError('clean_mode 只能是 default 或 custom')
+        steps = self.clean_steps
+        for step in steps:
+            if any(name not in CLEAN_TYPES for name in step.types):
+                raise ValueError('清理类型不在快速选择里')
+            if any(name not in CLEAN_QUALITIES for name in step.qualities):
+                raise ValueError('清理品质不在快速选择里')
+            if len(set(step.types)) != len(step.types) or len(set(step.qualities)) != len(step.qualities):
+                raise ValueError('清理筛选不能重复')
         if (
             self.auto_clean_warehouse
             and self.clean_mode == CLEAN_MODE_CUSTOM

@@ -60,7 +60,7 @@ DIFFICULTIES: tuple[str, ...] = (DIFFICULTY_NORMAL, DIFFICULTY_HARD, DIFFICULTY_
 DEFAULT_DIFFICULTY: str = DIFFICULTY_HAZARD
 
 # 各难度推荐装备价值：常规 12000，困难 72100，高危 258000。雅努斯幻境与城郊幻境共用；
-# 城郊高危取自录屏的备战页，城郊困难、常规按与雅努斯相同处理，尚未实机核对。
+# 两图三个难度的选图页均已实机核对，城郊常规备战页也显示 12000。
 DIFFICULTY_RECOMMENDED_VALUES: dict[str, str] = {
     DIFFICULTY_NORMAL: '12000',
     DIFFICULTY_HARD: '72100',
@@ -143,9 +143,6 @@ EXTRACTION_CLOSES_AT: dict[str, int] = {
 #: 撤离安全余量（秒）：到达撤离点、长按激活（倒计时约 3 秒）都要时间，
 #: 加上定位漂移与战斗耽搁的缓冲。预算线 = 关闭时间 + 余量。
 EXTRACTION_MARGIN_SECONDS: int = 120
-#: 撤离锚点长按的最短时长（秒）：进度环时长没有实测帧，录像只见到提示出现时
-#: 环已填充约 30%（1 fps 抽样）；机械保险箱的 5 秒已实证偏长，这里取保守的 4 秒，
-#: 倒计时标题出现即提前松手，不依赖按满。
-#: TODO(unverified): 撤离锚点长按时长与进度环行为没有实机帧核对，
-#: 见 docs/bagel-handoff.md 已知问题「extract 缺的四类帧」。
+#: 单次长按上限。录像 B 的两处锚点进度环在倒计时出现时消失，识别到倒计时即松开。
+#: 手柄实际按压时长尚未在本账号核实。
 EXTRACT_HOLD_SECONDS: float = 4.0

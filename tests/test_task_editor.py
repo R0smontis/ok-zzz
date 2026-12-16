@@ -540,10 +540,13 @@ def test_private_overlay_dll_can_coexist_with_window_and_cursor_readers():
         assert len(pyautogui.position())==2
 
 
-def test_engine_progress_reaches_framework_log(caplog):
+def test_engine_progress_reaches_framework_log(caplog, monkeypatch):
     import logging
     from onedragon.utils.log_utils import log
+    from src.diagnostics import incident
     from src.runtime.logging_bridge import install_runtime_logging
+    # This test only exercises log forwarding, without the app's sampler shutdown hook.
+    monkeypatch.setattr(incident, 'install_incident_collection', Mock())
     install_runtime_logging()
     with caplog.at_level(logging.INFO,logger='ok'):
         log.info('测试路线节点完成 %s','编辑器回归')
@@ -603,3 +606,75 @@ def test_selected_background_gamepad_never_falls_back_to_foreground():
         controller.sync_game_config(configuration,activate=True)
     controller.enable_foreground_mode.assert_not_called()
     controller.active_window.assert_not_called()
+
+
+def test_bagel_recorder_draft_and_overlay_are_saved_together(editor, monkeypatch):
+    from src.tasks.app_tasks import App_Bagel
+    from zzz_od.application.bagel.bagel_config import BagelConfig
+    engine = BagelConfig(23, 'one_dragon')
+    engine.record_overlay = {'show': False, 'x': 277, 'w': 480}
+    engine.record_keys = {'keys': {'beacon': 'z'}}
+    engine.update('record_keys_text', '{}')
+    ctx = SimpleNamespace(current_instance_idx=23, run_context=SimpleNamespace(get_config=Mock(return_value=engine)))
+    monkeypatch.setattr(og, 'my_app', SimpleNamespace(context=ctx))
+    task, card = editor(App_Bagel)
+    monkeypatch.setattr(task, 'log_info', Mock())
+    for save in (False, True):
+        dialog = AppSettingsDialog(task)
+        fields = dialog.form.config_widget_by_key
+        edit = fields['record_keys_text'].edits['beacon']
+        assert edit.text() == 'z'
+        edit.setText('Q')
+        edit.editingFinished.emit()
+        assert json.loads(dialog.draft['record_keys_text'])['keys']['beacon'] == 'q'
+        assert dialog.draft['record_overlay_show'] is False
+        fields['record_overlay_show'].switch_button.setChecked(True)
+        assert engine.record_keys['keys']['beacon'] == 'z'
+        assert not engine.record_overlay_show
+        if save:
+            dialog.save()
+            assert dialog.result() == dialog.DialogCode.Accepted, dialog.error_label.text()
+        else:
+            dialog.reject()
+        dialog.close()
+    loaded = BagelConfig(23, 'one_dragon')
+    assert loaded.record_keys['keys']['beacon'] == 'q'
+    assert loaded.record_overlay_show
+    assert loaded.record_overlay['x'] == 277 and loaded.record_overlay['w'] == 480
+    card.close()
+
+
+def test_bagel_sale_steps_editor(editor, monkeypatch):
+    from src.tasks.app_tasks import App_Bagel
+    from zzz_od.application.bagel.bagel_config import BagelConfig
+    from qfluentwidgets import CheckBox
+    engine = BagelConfig(24, 'one_dragon')
+    initial = [{'types': ['其他'], 'qualities': ['C']}]
+    engine.update('clean_steps', initial)
+    ctx = SimpleNamespace(current_instance_idx=24, run_context=SimpleNamespace(get_config=Mock(return_value=engine)))
+    monkeypatch.setattr(og, 'my_app', SimpleNamespace(context=ctx))
+    task, card = editor(App_Bagel)
+    monkeypatch.setattr(task, 'log_info', Mock())
+    dialog = AppSettingsDialog(task)
+    fields = dialog.form.config_widget_by_key
+    steps = fields['clean_steps']
+    assert steps.isHidden()
+    fields['auto_clean_warehouse'].switch_button.setChecked(True)
+    fields['clean_mode'].combo_box.setCurrentText('自定义')
+    assert not steps.isHidden() and steps.steps == initial
+    steps.add_button.click()
+    def click(index, cls, text):
+        row = steps.rows.itemAt(index).widget()
+        next(b for b in row.findChildren(cls) if b.text() == text).click()
+    click(1, CheckBox, '装备')
+    dialog.save()
+    assert '类型和品质' in dialog.error_label.text()
+    assert engine.data['clean_steps'] == initial and not engine.auto_clean_warehouse
+    click(1, CheckBox, 'B')
+    click(1, PushButton, '上移')
+    steps.add_button.click()
+    click(2, PushButton, '删除')
+    dialog.save()
+    assert dialog.result() == dialog.DialogCode.Accepted, dialog.error_label.text()
+    assert BagelConfig(24, 'one_dragon').clean_filter_groups() == (('筛选-装备', '筛选-B'), ('筛选-其他', '筛选-C'))
+    card.close()

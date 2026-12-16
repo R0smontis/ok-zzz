@@ -54,7 +54,7 @@ class BagelTransferOperation(BagelOperation):
         self.pending_checks: int = 0
         self.pending_started: float = 0
         self.pause_generation: int = 0
-        self._stable_image: MatLike | None = None
+        self._stable_frame: float | None = None
         self._stable_signature: tuple[object, ...] | None = None
 
     def handle_init(self) -> None:
@@ -68,20 +68,20 @@ class BagelTransferOperation(BagelOperation):
         self.pending_checks = 0
         self.pending_started = 0
         self.pause_generation = 0
-        self._stable_image = None
+        self._stable_frame = None
         self._stable_signature = None
 
     def handle_pause(self) -> None:
         """标记双击中途的暂停，恢复后不补发第二次点击。"""
         super().handle_pause()
         self.pause_generation += 1
-        self._stable_image = None
+        self._stable_signature = None
 
     def handle_resume(self) -> None:
         """暂停时间不计入等待，已点击入仓的物品只继续核验。"""
         super().handle_resume()
         self.pending_started = time.monotonic()
-        self._stable_image = None
+        self._stable_signature = None
 
     def transfer_fail(self, reason: str) -> OperationRoundResult:
         """向上保留具体位置和已完成格数，基类负责保存现场。"""
@@ -103,24 +103,14 @@ class BagelTransferOperation(BagelOperation):
             return self.transfer_fail(reason)
         return self.round_wait(reason, wait=0.5)
 
-    def stable_slots(
-        self, centers: tuple[Point, ...], signature: tuple[object, ...],
-    ) -> bool:
-        """数值与相关格子连续两帧一致才允许操作或报告完成。"""
-        previous = self._stable_image
-        same = previous is not None and self._stable_signature == signature
-        self._stable_image = self.last_screenshot.copy()
-        self._stable_signature = signature
-        if not same:
+    def stable_slots(self, signature: tuple[object, ...]) -> bool:
+        """只比较连续新帧的读数与槽位占用，避免重复截图触发卸装。"""
+        if self._stable_frame is not None and not self.last_screenshot_time > self._stable_frame:
             return False
-        for center in centers:
-            before = slot_crop(previous, center)
-            after = slot_crop(self.last_screenshot, center)
-            if before is None or after is None or before.shape != after.shape:
-                return False
-            if float(np.abs(before.astype(np.float32) - after.astype(np.float32)).mean()) >= 4:
-                return False
-        return True
+        self._stable_frame = self.last_screenshot_time
+        same = self._stable_signature == signature
+        self._stable_signature = signature
+        return same
 
     def double_click_item(self, center: Point, label: str) -> OperationRoundResult:
         """向同一槽位发送一组快速双击，由调用者核验结果及决定是否重试。"""
@@ -130,13 +120,13 @@ class BagelTransferOperation(BagelOperation):
         # 连续卸装实测：识别后立即双击会只开关详情，留出间隔后再发送输入。
         time.sleep(0.5)
         if generation != self.pause_generation or not self.ctx.run_context.is_context_running:
-            self._stable_image = None
+            self._stable_signature = None
             return self.round_wait('等待运行恢复后重新识别', wait=0.5)
         self.source_label = label
         self.pending = True
         self.pending_checks = 0
         self.pending_started = time.monotonic()
-        self._stable_image = None
+        self._stable_signature = None
         log.info('贝果启动转存：开始双击%s，坐标=%s；已转存=%s格；%s',
                  label, center.tuple(), self.moved, self.observation)
         if not self.ctx.controller.click(center, press_time=0.08):
@@ -156,4 +146,4 @@ class BagelTransferOperation(BagelOperation):
                  self.source_label, self.moved, self.observation)
         self.pending = False
         self.read_misses = 0
-        self._stable_image = None
+        self._stable_signature = None

@@ -29,8 +29,8 @@ def test_recording_saves_last_point_when_f8_immediately_follows_it(monkeypatch, 
     monkeypatch.setattr(route_recorder, 'is_foreground', lambda hwnd: hwnd == 42)
     keys = Mock()
 
-    def listener(on_press):
-        keys.bind(on_press)
+    def listener(on_press, on_release):
+        keys.bind(on_press, on_release)
         return keys
 
     monkeypatch.setattr(route_recorder.keyboard, 'Listener', listener)
@@ -118,11 +118,75 @@ def test_recording_ignores_keys_in_other_windows_and_does_not_save_on_cancel(mon
 def test_legacy_route_loads_but_cannot_be_used_for_extraction():
     store = BagelRouteStore(None)
     routes, _ = store.load_routes()
-    sample = next(route for route in routes if route.keycard is None)
+    sample = next(route for route in routes if route.keycard is None and route.points[-1].kind != EXTRACT)
     legacy = BagelRoute.from_dict({**sample.to_dict(), 'version': 2}, sample.source)
     assert legacy.points == sample.points
     assert check_run_points(legacy) is None
     assert check_run_points(legacy, require_extract=True) == '路线缺少撤离点'
+
+
+def test_recording_needs_two_fresh_matches_on_the_registered_layer(monkeypatch, tmp_path):
+    store = BagelRouteStore(None, data_dir=tmp_path)
+    spawn = next(s for s in store.load_spawns() if s.spawn_id == 'bahamut_warehouse_north')
+    monkeypatch.setattr(bagel_app.usage, 'log_start', Mock())
+    app = BagelApp(Mock(), Mock(map=spawn.map_id), None)
+    app._reset_round_route()
+    app._after_round_wait = Mock()
+    layer = SimpleNamespace(name=spawn.layer)
+    other = SimpleNamespace(name='城郊幻境/Custom4')
+    app._map_layers = [layer, other]
+    app._recording_spawns = [spawn]
+    locate = Mock(side_effect=[(loc, .99, (spawn.x, spawn.y)) for loc in (layer, other, layer, layer)])
+    app._recording_locator = SimpleNamespace(locate=locate)
+    monkeypatch.setattr(bagel_app, 'crop_minimap', Mock())
+    for stamp in (1, 1, 0.5, 2, 3, 3, float('nan')):
+        app.last_screenshot_time = stamp
+        assert app._identify_recording_spawn(None).result == R.WAIT
+    assert locate.call_count == 3 and app.attempts == 0
+    app.last_screenshot_time = 4
+    assert app._identify_recording_spawn(None).status == app.STATUS_RECORD
+    assert app._round_spawn == spawn and app.attempts == 1
+
+
+def test_builtin_routes_match_registered_spawns_and_mode_requirements(tmp_path):
+    from zzz_od.application.bagel.route.spawn import match_spawn
+    store = BagelRouteStore(None, data_dir=tmp_path)
+    catalog = store.load_catalog()
+    assert not catalog.errors
+    assert not catalog.selection_problems()
+    assert {s.map_id for s in catalog.spawns} >= {'雅努斯幻境', '城郊幻境'}
+    for spawn in catalog.spawns:
+        assert match_spawn(catalog.spawns, spawn.layer, (spawn.x, spawn.y)).spawn == spawn
+    for route in catalog.routes:
+        if route.keycard is not None:
+            assert catalog.segment_problem(route) is None
+            if route.is_entry_segment:
+                joined = catalog.keycard_route(route.keycard.room_id, route.spawn_id)
+                assert joined is not None and joined.map_id == route.map_id
+            continue
+        assert catalog.selected_run(str(route.ref), route.map_id, require_extract=False) == route.ref
+        if route.points[-1].kind == EXTRACT:
+            assert catalog.selected_run(str(route.ref), route.map_id, require_extract=True) == route.ref
+        else:
+            with pytest.raises(ValueError, match='缺少撤离点'):
+                catalog.selected_run(str(route.ref), route.map_id, require_extract=True)
+
+
+def test_catalog_skips_route_files_with_duplicate_ids(tmp_path):
+    store = BagelRouteStore(None, data_dir=tmp_path)
+    source = next(store.sample_dir.glob('*.sample.route.json'))
+    payload = json.loads(source.read_text(encoding='utf-8'))
+    duplicate = dict(payload, name='副本同标识')
+    store.custom_dir.mkdir(parents=True)
+    (store.custom_dir / 'custom_duplicate.route.json').write_text(
+        json.dumps(duplicate, ensure_ascii=False), encoding='utf-8',
+    )
+
+    catalog = store.load_catalog()
+    same_id = [route for route in catalog.routes if route.route_id == payload['route_id']]
+    assert len(same_id) == 1
+    assert same_id[0].source == 'default'
+    assert any('路线标识' in error and payload['route_id'] in error for error in catalog.errors)
 
 
 @pytest.mark.parametrize(('frame', 'source', 'seconds'), [
@@ -179,7 +243,7 @@ def test_recording_exits_once_without_selling_or_counting_failure(monkeypatch, s
 
 
 def test_extraction_budget_survives_unreadable_timer_and_respects_difficulty(monkeypatch):
-    reads = Mock(side_effect=[481, None, 460])
+    reads = Mock(side_effect=[481, None, 460, 455])
     monkeypatch.setattr(timer, 'read_remaining_seconds', reads)
     budget = timer.ExtractionBudget(closes_at=300, margin=120)
     assert budget.decision(100, 3) is None
@@ -192,5 +256,72 @@ def test_extraction_budget_survives_unreadable_timer_and_respects_difficulty(mon
     assert budget.decision(160, 3) == 'skip'
     assert budget.decision(161, 0) == 'exit'
     budget.observe(None, None, 161)
-    assert budget.decision(161, 2) == 'skip'
-    assert budget.decision(161, 1) is None
+    assert budget.decision(161, 0) == 'exit'
+    budget.observe(None, None, 166)
+    assert budget.decision(166, 2) == 'skip'
+    assert budget.decision(166, 1) is None
+
+
+def test_selection_checks_only_current_map_and_rejects_keycard_entries(tmp_path):
+    from zzz_od.application.bagel.route.route_model import BagelRouteRef
+    catalog = BagelRouteStore(None, data_dir=tmp_path).load_catalog()
+    entry = next(route for route in catalog.routes if route.is_entry_segment)
+    spawn = catalog.spawn(entry.spawn_id)
+    other = next(item for item in catalog.spawns if item.map_id != spawn.map_id)
+    catalog.active = {spawn.spawn_id: entry.ref, other.spawn_id: BagelRouteRef('custom', 'missing')}
+    assert len(catalog.selection_problems()) == 2
+    assert len(catalog.selection_problems(spawn.map_id)) == 1
+    assert '开房卡' in catalog.selection_problems(spawn.map_id)[0]
+    assert 'missing' in catalog.selection_problems(other.map_id)[0]
+    catalog.active[spawn.spawn_id] = None
+    assert not catalog.selection_problems(spawn.map_id)
+
+
+@pytest.mark.parametrize(('kinds', 'message'), [
+    ([], '没有点'), (['box'], '首点'), (['beacon', 'keycard_door'], '房卡门'),
+    (['beacon', 'extract', 'box'], '撤离点'),
+])
+def test_invalid_recording_never_writes_or_activates(tmp_path, kinds, message):
+    from zzz_od.application.bagel.route.route_model import BagelRoutePoint
+    store = BagelRouteStore(None, data_dir=tmp_path)
+    catalog = store.load_catalog()
+    spawn = catalog.spawns[0]
+    points = [BagelRoutePoint(spawn.x, spawn.y, spawn.layer, kind) for kind in kinds]
+    with pytest.raises(ValueError, match=message):
+        store.create_custom_route('错误录制', spawn.spawn_id, points=points, activate=True)
+    assert not list(store.custom_dir.glob('*.route.json'))
+    assert store.load_catalog().active == catalog.active
+
+
+def test_entry_recording_rejects_extract_cross_map_and_door(tmp_path):
+    catalog = BagelRouteStore(None, data_dir=tmp_path).load_catalog()
+    entry = next(route for route in catalog.routes if route.is_entry_segment)
+    spawn = catalog.spawn(entry.spawn_id)
+    recorder = route_recorder.BagelPointRecorder(None, '入口', spawn, keycard=entry.keycard)
+    center = round(spawn.x), round(spawn.y)
+    for kind, layer in [('beacon', spawn.layer), ('extract', spawn.layer), ('box', '其他地图/Custom'),
+                        ('keycard_door', spawn.layer), ('box', spawn.layer)]:
+        recorder._pending.append((recorder.bindings.key_of(kind), route_recorder.time.monotonic()))
+        recorder._drain_presses(layer, center)
+    assert [p.kind for p in recorder.route.points] == ['beacon', 'box']
+
+
+def test_trial_route_rejects_wrong_room_and_invalid_saved_entry(tmp_path):
+    from dataclasses import replace
+    from zzz_od.application.bagel.route.route_store import BagelRouteConfigError
+    store = BagelRouteStore(None, data_dir=tmp_path)
+    catalog = store.load_catalog()
+    entry = next(route for route in catalog.routes if route.is_entry_segment)
+    room_id = entry.keycard.room_id
+    assert len(store.trial_route(entry.ref).points) > len(entry.points)
+    wrong = next(r for r in catalog.routes if r.is_room_segment and r.keycard.room_id != room_id)
+    catalog.keycard[room_id].room = wrong.ref
+    store._write_settings(catalog.active, catalog.keycard)
+    with pytest.raises(BagelRouteConfigError, match='对应的房间段'):
+        store.trial_route(entry.ref)
+    entry.points[-1] = replace(entry.points[-1], kind=EXTRACT)
+    assert '撤离点' in catalog.segment_problem(entry)
+    with pytest.raises(ValueError, match='撤离点'):
+        store.create_custom_route('提前撤离', entry.spawn_id, points=entry.points, keycard=entry.keycard)
+    entry.points[-1] = replace(entry.points[-1], kind='beacon', layer='其他地图/Custom')
+    assert '同一地图' in catalog.segment_problem(entry)

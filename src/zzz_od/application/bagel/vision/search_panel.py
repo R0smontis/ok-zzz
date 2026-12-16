@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from math import isfinite
 from typing import TYPE_CHECKING
 
 import cv2
@@ -22,6 +23,11 @@ if TYPE_CHECKING:
 _RESULT_REGION: tuple[slice, slice] = (slice(188, 433), slice(1306, 1803))
 _TITLE_REGION: tuple[slice, slice] = (slice(156, 168), slice(1520, 1740))
 _STABLE_MAX_DIFF: float = 6.0
+
+
+def fresh_search_frame(stamp: float | None, previous: float | None = None) -> bool:
+    return (type(stamp) in (int, float) and stamp > 0 and isfinite(stamp)
+            and (previous is None or stamp > previous))
 
 
 def _region(gray: MatLike, region: tuple[slice, slice]) -> MatLike:
@@ -59,16 +65,21 @@ class SearchPanelGuard:
         self._screenshot_time: float | None = None
         self.result_centers: tuple[Point, ...] | None = None
 
-    def reset(self) -> None:
-        """画面不明或发出拖拽后，重新建立格心和连续截图基线。"""
+    def is_new(self, screenshot_time: float | None) -> bool:
+        return fresh_search_frame(screenshot_time, self._screenshot_time)
+
+    def reset(self, screenshot_time: float | None = None) -> None:
+        """丢掉面板位置，仍记住最后一帧的时间，避免重放拖拽前或遮挡时的截图。"""
+        if screenshot_time is not None and self.is_new(screenshot_time):
+            self._screenshot_time = screenshot_time
         self._pixels = None
-        self._screenshot_time = None
         self.result_centers = None
 
     def observe(self, screen: MatLike, screenshot_time: float, rows: int = 2) -> bool:
         """不接受重复截图、未定位的外框或两帧间仍在移动的格子。"""
-        if self._screenshot_time is not None and screenshot_time <= self._screenshot_time:
+        if not self.is_new(screenshot_time):
             return False
+        self._screenshot_time = screenshot_time
         centers = locate_result_centers(screen, rows)
         pixels = search_panel_pixels(screen)
         if centers is None or pixels is None:
@@ -77,7 +88,6 @@ class SearchPanelGuard:
         previous, previous_centers = self._pixels, self.result_centers
         self._pixels = pixels
         self.result_centers = centers
-        self._screenshot_time = screenshot_time
         if previous is None or previous_centers is None:
             return False
         if tuple(point.tuple() for point in previous_centers) != tuple(point.tuple() for point in centers):

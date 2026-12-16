@@ -75,6 +75,39 @@ def test_visible_rows_use_real_icons_and_row_text(name: str, labels: dict[int, s
     assert frame.selected in frame.rows
 
 
+@pytest.mark.parametrize('text', [
+    '撤离锚点·南站', '撤离错点', '撤商锁点', '付费撤离', '消耗货币', '支付100', '收费', '扣费100',
+    '收费纸箱', '支付开启电子保险箱', '传送门', '空间裂隙', '通往风蚀公路', '裂隙·通往风蚀公路', '助战物资',
+])
+@pytest.mark.parametrize('icon', [None, 'interact_icon', 'card_key_icon'])
+def test_anchor_or_payment_is_never_a_pickup_or_box(text, icon):
+    frame = PromptFrame(Mock(), archived_screen('prompt_aligned'), 1)
+    frame.icon_near = lambda name, y: name == icon
+    frame.text_at = lambda y: text
+    assert frame.selected.kind == 'unknown'
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('金属单开门', 'door'), ('公文包', 'box'), ('奇怪卜卜箱', 'box'), ('行李箱', 'box'),
+    ('单斗柜', 'box'), ('Cabinet', 'box'), ('Cardboard Box', 'box'), ('Metal Door', 'door'),
+    ('机械保险', 'mechanical_safe'), ('电子保险箱', 'electronic_safe'), ('启动机关', 'unknown'),
+    ('Portal', 'unknown'), ('Paid crate', 'unknown'), ('地铁站', 'unknown'),
+])
+def test_interact_icon_requires_known_name(text, expected):
+    frame = PromptFrame(Mock(), archived_screen('prompt_aligned'), 1)
+    frame.icon_near = lambda name, y: name == 'interact_icon'
+    frame.text_at = lambda y: text
+    assert frame.selected.kind == expected
+
+
+@pytest.mark.parametrize('text,icon', [('残响容器', False), ('残响容器×2', True), ('付费残响容器', True)])
+def test_echo_prompt_requires_both_exact_name_and_icon(text, icon):
+    frame = PromptFrame(Mock(), archived_screen('prompt_aligned'), 1)
+    frame.icon_near = lambda name, y: icon and name == 'interact_icon'
+    frame.text_at = lambda y: text
+    assert frame.selected.kind == 'unknown'
+
+
 @pytest.mark.parametrize('name', ['prompt_aligned', 'prompt_done_zero', 'prompt_holding', 'prompt_pickup_above',
                                   'prompt_pickup_over_box', 'prompt_pickup_over_safe', 'prompt_searched'])
 def test_row_icon_lookup_matches_full_area_scan(name: str) -> None:

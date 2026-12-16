@@ -82,7 +82,15 @@ class AppTaskBase(ZzzBaseTask, BaseTask):
             parsed = self._parse_option(key, self.config.get(key))
             if parsed is _SKIP_OPTION_WRITE:
                 continue
-            updates[key] = parsed
+            if self.app_id == 'bagel' and key == 'record_keys_text':
+                from zzz_od.application.bagel.bagel_config import BagelConfig
+                updates['record_keys'] = BagelConfig.parse_record_keys(parsed)
+            elif self.app_id == 'bagel' and key == 'record_overlay_show':
+                if type(parsed) is not bool:
+                    raise ValueError('录制悬浮窗开关无效')
+                updates['record_overlay'] = {**app_config.data.get('record_overlay', {}), 'show': parsed}
+            else:
+                updates[key] = parsed
         from zzz_od.application.charge_plan.charge_plan_config import ChargePlanItem
         if self.app_id == 'charge_plan':
             from zzz_od.application.charge_plan.charge_plan_config import ChargePlanConfig
@@ -119,6 +127,15 @@ class AppTaskBase(ZzzBaseTask, BaseTask):
                     app_config.plan_list = [ChargePlanItem.from_dict(row) for row in value]
                 else:
                     app_config.update(key, value, save=False)
+            if self.app_id == 'bagel':
+                from zzz_od.application.bagel.route.route_store import BagelRouteStore
+                app_config.validate()
+                if app_config.is_keycard:
+                    BagelRouteStore(ctx).load_catalog().selected_room(app_config.keycard_room, app_config.map)
+                elif not app_config.is_record and app_config.route_override:
+                    BagelRouteStore(ctx).load_catalog().selected_run(
+                        app_config.route_override, app_config.map, require_extract=app_config.uses_loadout,
+                    )
             app_config.save()
         except Exception:
             app_config.data = previous

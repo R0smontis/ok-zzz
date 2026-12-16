@@ -20,6 +20,8 @@ from onedragon.base.geometry.rectangle import Rect
 from onedragon.utils import cv2_utils, str_utils
 from onedragon.utils.i18_utils import gt
 
+from ..defs import pad_driven
+from ..route.route_model import BOX_CATEGORIES
 from .template import input_template_id, load_template
 
 if TYPE_CHECKING:
@@ -37,19 +39,47 @@ ICON_COLUMN: tuple[int, int] = (1324, 1404)
 """
 
 
-def highlight_center(screen: MatLike) -> int | None:
-    """找同时点亮的左右圆弧。背景零星同色或多个候选时不认选中行。"""
-    crop = screen[430:760, 1320:1631]
+def _highlight_centers(screen: MatLike, offset: int) -> list[int]:
+    crop = screen[430:760, 1320 + offset:1631 + offset]
     if crop.shape[:2] != (330, 311):
-        return None
+        return []
     hsv = cv2.cvtColor(crop, cv2.COLOR_RGB2HSV)
     mask = cv2.inRange(hsv, (24, 100, 120), (43, 255, 255))
     left = np.count_nonzero(mask[:, :17], axis=1) >= 2
     right = np.count_nonzero(mask[:, -17:], axis=1) >= 2
     ys = np.flatnonzero(left & right)
     bands = np.split(ys, np.flatnonzero(np.diff(ys) > 2) + 1)
-    centers = [430 + int((b[0] + b[-1]) // 2) for b in bands if 30 <= len(b) <= 68]
+    return [430 + int((b[0] + b[-1]) // 2) for b in bands if 30 <= len(b) <= 68]
+
+
+def prompt_highlights(screen: MatLike, geometry: dict | None = None) -> tuple[list[int], bool]:
+    """返回所有高亮行心和是否命中偏移列，保留多候选供撤离流程否决。"""
+    centers = _highlight_centers(screen, 0)
+    # 16:10 手柄原帧仍在标准列，录像 B 的键鼠提示左移 7 像素。
+    if isinstance(geometry, dict) and geometry.get('source'):
+        width, height = geometry['source']
+        if height > 0 and 1.58 <= width / height <= 1.62:
+            shifted = _highlight_centers(screen, -7)
+            return centers + shifted, bool(shifted)
+    return centers, False
+
+
+def highlight_center(screen: MatLike) -> int | None:
+    """找同时点亮的左右圆弧。背景零星同色或多个候选时不认选中行。"""
+    centers, _ = prompt_highlights(screen)
     return centers[0] if len(centers) == 1 else None
+
+
+_BOX_NAMES = (*BOX_CATEGORIES.values(), '公文包', '文件柜', '武备箱', '古怪卜卜箱', '奇怪卜卜箱', '普通箱子', '残响容器')
+_BOX_NAMES_EN = frozenset({
+    'briefcase', 'cardboardbox', 'crate', 'woodencrate', 'trashcan', 'medicalstation',
+    'suitcase', 'handbag', 'cabinet', 'filingcabinet', 'filecabinet', 'weaponcase',
+})
+_SPECIAL_ACTIONS = (
+    '撤离', '付费', '收费', '消耗', '支付', '购买', '花费', '扣除', '扣费', '扣款', '交费',
+    '缴费', '费用', '兑换', '票价', '车票', '使用道具', '需要', '不足', '助战物资',
+    '传送', '傳送', '裂隙', '裂缝', '通往', '前往', '穿越', '进入', '空间裂', '锚点',
+)
 
 
 def _container_kind(text: str) -> str:
@@ -59,7 +89,25 @@ def _container_kind(text: str) -> str:
     for kind, title in (('electronic_safe', '电子保险箱'), ('mechanical_safe', '机械保险箱')):
         if str_utils.find_by_lcs(gt(title, 'game'), text, 0.7):
             return kind
-    return 'door' if gt('门', 'game') in text else 'box'
+    # 普通交互图标还用于裂隙、助战物资等。缺少可核验的名称时不默认开箱。
+    label = ''.join(text.split()).casefold()
+    if label in _BOX_NAMES_EN or any(label == ''.join(gt(name, 'game').split()).casefold() for name in _BOX_NAMES):
+        return 'box'
+    if text.endswith(gt('门', 'game')) or label in ('door', 'metaldoor', 'metalsingledoor'):
+        return 'door'
+    return 'unknown'
+
+
+# 录像 B 第 69413–69416 帧的「撤离销点」与前后帧的地点、高亮和进度环一致。
+ANCHOR_LABEL_PATTERN = r'(?:撤离[锚锁错销]点|撤商锁点)'
+
+
+def is_anchor_text(text: str) -> bool:
+    """锚点由专用撤离流程核验，不能交给通用拾取或开箱动作。"""
+    target = ''.join(gt('撤离锚点', 'game').split())
+    if target != '撤离锚点':
+        return target in text
+    return re.search(ANCHOR_LABEL_PATTERN, text) is not None
 
 
 @dataclass(frozen=True)
@@ -91,7 +139,9 @@ class PromptFrame:
         self.stamp: float = stamp
         self.on_cost = on_cost
         start = perf_counter()
-        self.center: int | None = highlight_center(screen)
+        geometry = getattr(ctx.controller, 'frame_geometry', None) if pad_driven(ctx) else None
+        centers, self._shifted = prompt_highlights(screen, geometry)
+        self.center: int | None = centers[0] if len(centers) == 1 else None
         self._cost('高亮', start)
         self._icons: dict[str, list[int]] = {}
         self._icons_near: dict[tuple[str, int], bool] = {}
@@ -159,17 +209,22 @@ class PromptFrame:
     def _read(self, y: int) -> PromptRow | None:
         if not 460 <= y <= 730:
             return None
+        text = self.text_at(y)
+        if is_anchor_text(text) or any(word in text for word in _SPECIAL_ACTIONS):
+            return PromptRow(y, 'unknown', text)
         for icon, kind in (('searched_icon', 'searched'), ('card_key_icon', 'card_reader'),
                            ('interact_icon', 'container')):
             if self.icon_near(icon, y):
-                text = self.text_at(y)
                 if kind == 'container':
                     kind = _container_kind(text)
+                if self._shifted and kind not in ('box', 'searched', 'mechanical_safe', 'electronic_safe'):
+                    kind = 'unknown'
                 return PromptRow(y, kind, text)
-        text = self.text_at(y)
         if len(re.findall(r'[一-鿿]', text)) < 2:
             return None
-        ambiguous = any(c in text for c in ('箱', '柜', '包', '门', '医疗站', '垃圾桶')) or re.search(r'\d/\d', text)
+        # 偏移版式没有拾取实录，不能因为图标缺失就推断是物品。
+        ambiguous = (self._shifted or any(c in text for c in ('箱', '柜', '包', '门', '医疗站', '垃圾桶', '容器'))
+                     or re.search(r'\d/\d', text))
         return PromptRow(y, 'unknown' if ambiguous else 'pickup', text)
 
     @cached_property

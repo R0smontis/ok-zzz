@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .item_vision import ITEM_TYPE_OTHER
+from .search_panel import fresh_search_frame
 from .slots import (
     SLOT_EMPTY,
     SLOT_ITEM,
@@ -45,7 +46,7 @@ class BagelSearchProgress:
 
     def observe(self, states: list[str | None], frame_time: float, elapsed: float) -> None:
         """登记加载证据；已判空格的单帧异常先阻止结束，再观察是否持续。"""
-        if self.frame_time is not None and frame_time <= self.frame_time:
+        if not fresh_search_frame(frame_time, self.frame_time):
             return
         if self.states and len(states) != len(self.states):
             raise ValueError('结果格数量变化，不能沿用原搜查登记')

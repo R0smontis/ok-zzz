@@ -97,6 +97,7 @@ def test_compendium_wait_handles_guide_after_card_was_opened(real_ocr):
 ])
 def test_prepare_overlays_use_the_verified_page_and_cancel_focus(real_ocr, name, button):
     op = _operation('常规')
+    op.last_screenshot_time = 10
     case = operation(real_ocr, name)
     op.ctx.ocr_service = case.ctx.ocr_service
     op.ctx.controller.frame_geometry = case.ctx.controller.frame_geometry

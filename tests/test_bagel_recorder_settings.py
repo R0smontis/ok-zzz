@@ -60,6 +60,7 @@ def test_binding_validation_rejects_duplicates_invalid_and_mouse():
 
     # numpad 与功能键是合法键名
     assert validate_binding_keys(dict(base, door='numpad_5'), 'backspace', 'f8') is None
+    assert validate_binding_keys(dict(base, door='numpad_١'), 'backspace', 'f8')
     assert validate_binding_keys(dict(base, door='insert'), 'backspace', 'f9') is None
 
 
@@ -90,8 +91,10 @@ def test_bindings_config_round_trip_and_invalid_fallback():
     assert RecorderBindings.from_config(None).to_config() == RecorderBindings.defaults().to_config()
 
 
-def test_config_properties_validate_and_persist():
+def test_config_properties_validate_and_persist(monkeypatch, tmp_path):
     """record_keys/record_overlay 写入校验 + yaml 持久化往返。"""
+    from onedragon.utils import os_utils
+    monkeypatch.setattr(os_utils, '_work_dir', tmp_path)
     config = BagelConfig(0, 'one_dragon')
     # 默认读取
     assert config.record_keys['undo'] == 'backspace'
@@ -170,8 +173,8 @@ def test_recorder_end_to_end_with_custom_bindings(monkeypatch, tmp_path):
     monkeypatch.setattr(route_recorder, 'is_foreground', lambda hwnd: hwnd == 42)
     keys = Mock()
 
-    def listener(on_press):
-        keys.bind(on_press)
+    def listener(on_press, on_release):
+        keys.bind(on_press, on_release)
         return keys
 
     monkeypatch.setattr(route_recorder.keyboard, 'Listener', listener)
@@ -190,7 +193,9 @@ def test_recorder_end_to_end_with_custom_bindings(monkeypatch, tmp_path):
         on_press = keys.bind.call_args.args[0]
         key, extra = frame_press
         if key.startswith('numpad_'):
-            on_press(KeyCode.from_vk(96 + int(key[-1])))
+            event = KeyCode(vk=96 + int(key[-1]), char=key[-1])
+            on_press(event)
+            keys.bind.call_args.args[1](event)
         elif len(key) == 1:
             on_press(KeyCode.from_char(key))
         else:
@@ -232,7 +237,7 @@ def test_recorder_custom_save_key_ignores_default_f8(monkeypatch, tmp_path):
     monkeypatch.setattr(route_recorder, 'BagelRouteStore', lambda _: store)
     monkeypatch.setattr(route_recorder, 'is_foreground', lambda hwnd: hwnd == 42)
     keys = Mock()
-    def listener(on_press):
+    def listener(on_press, on_release):
         keys.set_bound = on_press
         return keys
 
@@ -324,3 +329,63 @@ def test_overlay_hook_degrades_without_gui():
 
     hidden = SimpleNamespace(record_overlay={'show': False})
     assert hook.open_recorder_overlay(SimpleNamespace(), hidden, RecorderBindings.defaults()) is None
+
+
+def test_recording_ignores_key_repeat_and_releases_outside_game(monkeypatch, tmp_path):
+    spawn = BagelRouteStore(None, data_dir=tmp_path).load_spawns()[0]
+    ctx = _recording_context(Mock())
+    ctx.controller.game_win.get_hwnd.return_value = 42
+    foreground = True
+    monkeypatch.setattr(route_recorder, 'is_foreground', lambda _: foreground)
+    listener = Mock()
+    monkeypatch.setattr(route_recorder.keyboard, 'Listener', listener)
+    recorder = route_recorder.BagelPointRecorder(ctx, '按键测试', spawn)
+    recorder._start_key_listener(42)
+    press = listener.call_args.kwargs['on_press']
+    release = listener.call_args.kwargs['on_release']
+    for digit in '147':
+        key = KeyCode.from_char(digit)
+        press(key)
+        release(key)
+    press(KeyCode(vk=100, char='4'))
+    recorder._drain_presses(spawn.layer, (spawn.x, spawn.y))
+    assert [point.kind for point in recorder.route.points] == ['beacon', 'box']
+    press(Key.backspace)
+    press(Key.backspace)
+    recorder._drain_presses(spawn.layer, (spawn.x, spawn.y))
+    assert len(recorder.route.points) == 1
+    foreground = False
+    release(Key.backspace)
+    foreground = True
+    press(Key.backspace)
+    recorder._drain_presses(spawn.layer, (spawn.x, spawn.y))
+    assert not recorder.route.points
+    recorder._stop_key_listener()
+
+
+def test_recording_can_retry_after_location_timeout(monkeypatch, tmp_path):
+    spawn = BagelRouteStore(None, data_dir=tmp_path).load_spawns()[0]
+    ctx = _recording_context(Mock())
+    ctx.controller.game_win.get_hwnd.return_value = 42
+    monkeypatch.setattr(route_recorder, 'is_foreground', lambda _: True)
+    listener = Mock()
+    monkeypatch.setattr(route_recorder.keyboard, 'Listener', listener)
+    clock = Mock(return_value=10.0)
+    monkeypatch.setattr(route_recorder, 'time', SimpleNamespace(monotonic=clock))
+    status = Mock()
+    recorder = route_recorder.BagelPointRecorder(ctx, '定位中断', spawn, on_status=status)
+    recorder._start_key_listener(42)
+    press = listener.call_args.kwargs['on_press']
+    release = listener.call_args.kwargs['on_release']
+    for key in (KeyCode.from_char('1'), Key.f8):
+        press(key)
+        release(key)
+    clock.return_value += route_recorder.POINT_PENDING_SECONDS
+    recorder._drain_presses(spawn.layer, (spawn.x, spawn.y))
+    assert not recorder.route.points and not recorder._save_requested
+    status.assert_called_once_with('未确认打点位置，请重新打点')
+    press(KeyCode.from_char('1'))
+    press(Key.f8)
+    recorder._drain_presses(spawn.layer, (spawn.x, spawn.y))
+    assert len(recorder.route.points) == 1 and recorder._save_requested
+    recorder._stop_key_listener()

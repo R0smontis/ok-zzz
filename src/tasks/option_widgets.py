@@ -2,7 +2,7 @@
 import json
 from importlib import import_module
 
-from PySide6.QtWidgets import QVBoxLayout
+from PySide6.QtWidgets import QStyleFactory, QVBoxLayout
 from qfluentwidgets import ComboBox
 from ok.ui.qt.tasks.ConfigLabelAndWidget import ConfigLabelAndWidget
 
@@ -11,6 +11,15 @@ class _RefreshingComboBox(ComboBox):
     def __init__(self, refresh):
         super().__init__()
         self.refresh = refresh
+        # QFluentWidgets 为每个弹窗临时创建 Fusion 样式。让样式活到组合框销毁，
+        # 避免 PySide 在菜单的 DeferredDelete 过程中同时释放样式。
+        self._menu_style = QStyleFactory.create('fusion')
+        self._menu_style.setParent(self)
+
+    def _createComboMenu(self):
+        menu = super()._createComboMenu()
+        menu.setStyle(self._menu_style)
+        return menu
 
     def _showComboMenu(self):
         self.refresh()
@@ -22,7 +31,8 @@ class AppChoiceWidget(ConfigLabelAndWidget):
         super().__init__(description, config, key)
         self.refresh_schema = refresh_schema
         self.combo_box = _RefreshingComboBox(self._refresh) if refresh_schema else ComboBox()
-        self._set_choices(schema)
+        if not refresh_schema:
+            self._set_choices(schema)
         self.combo_box.setMinimumWidth(180)
         self.add_widget(self.combo_box, stretch=0)
         self.update_value()
@@ -33,18 +43,19 @@ class AppChoiceWidget(ConfigLabelAndWidget):
         current = self.config.get(self.key)
         self.options = list(schema['options'])
         labels = dict(schema.get('option_labels', {}))
-        if current is not None and current not in self.options:
+        if current is not None and current not in self.options and not self.refresh_schema:
             self.options.append(current)
             labels[current] = f'已有配置：{current}'
         self.combo_box.blockSignals(True)
         try:
             self.combo_box.clear()
+            if self.refresh_schema:
+                self.combo_box.setPlaceholderText('请重新选择' if current not in self.options else '')
             self.combo_box.addItems([str(labels.get(value, value)) for value in self.options])
         finally:
             self.combo_box.blockSignals(False)
 
     def _refresh(self):
-        self._set_choices(self.refresh_schema())
         self.update_value()
 
     def _text_changed(self, _text):
@@ -55,6 +66,8 @@ class AppChoiceWidget(ConfigLabelAndWidget):
             self.update_config(self.options[index])
 
     def update_value(self):
+        if self.refresh_schema:
+            self._set_choices(self.refresh_schema())
         value = self.config.get(self.key)
         self.combo_box.blockSignals(True)
         self.combo_box.setCurrentIndex(self.options.index(value) if value in self.options else -1)
@@ -103,15 +116,102 @@ class AppPriorityWidget(ConfigLabelAndWidget):
             box.setCurrentIndex(self.options.index(value) if value in self.options else -1)
             box.blockSignals(False)
 
-class BagelRecordKeysWidget(ConfigLabelAndWidget):
-    """录制按键绑定编辑：逐键一个文本框，填 pynput 按键名（1、q、f8、backspace、numpad_0…）。
+class BagelCleanStepsWidget(ConfigLabelAndWidget):
+    """每一行对应一次出售，编辑只更新当前表单。"""
 
-    失焦或回车时校验并立即写回应用配置；重复或无效键名弹红色提示且不保存。
-    """
-
-    def __init__(self, description, config, key, schema, task):
+    def __init__(self, description, config, key):
         super().__init__(description, config, key)
-        self.task = task
+        from qfluentwidgets import PushButton
+        self.rows = QVBoxLayout()
+        self.add_layout(self.rows, stretch=0)
+        self.add_button = PushButton('添加步骤')
+        self.add_button.clicked.connect(self._add)
+        self.rows.addWidget(self.add_button)
+        self.update_value()
+
+    def update_value(self):
+        from zzz_od.application.bagel.defs import CLEAN_TYPES, CLEAN_QUALITIES
+        try:
+            steps = json.loads(self.config[self.key])
+            if not isinstance(steps, list):
+                raise ValueError
+            for step in steps:
+                if not isinstance(step, dict):
+                    raise ValueError
+                for field, allowed in (('types', CLEAN_TYPES), ('qualities', CLEAN_QUALITIES)):
+                    names = step.get(field)
+                    if (not isinstance(names, list) or any(n not in allowed for n in names)
+                            or len(names) != len(set(names))):
+                        raise ValueError
+        except (ValueError, TypeError):
+            # 保留原值，直到用户明确重建步骤。
+            self.steps = []
+            self.add_button.setText('出售步骤无效，重新创建')
+        else:
+            self.steps = steps
+            self.add_button.setText('添加步骤')
+        self._render()
+
+    def _render(self):
+        from PySide6.QtWidgets import QGridLayout, QLabel, QWidget
+        from qfluentwidgets import PushButton
+        from zzz_od.application.bagel.defs import CLEAN_TYPES, CLEAN_QUALITIES
+        while self.rows.count() > 1:
+            row = self.rows.takeAt(0).widget()
+            row.hide()
+            row.deleteLater()
+        for i, step in enumerate(self.steps):
+            row = QWidget(self)
+            grid = QGridLayout(row)
+            grid.setContentsMargins(0, 4, 0, 4)
+            grid.addWidget(QLabel(f'第 {i + 1} 步'), 0, 0, 1, 3)
+            for col, (text, delta) in enumerate((('上移', -1), ('下移', 1), ('删除', 0)), 3):
+                button = PushButton(text)
+                button.setEnabled(0 <= i + delta < len(self.steps))
+                button.clicked.connect(lambda _, index=i, d=delta: self._change(index, d))
+                grid.addWidget(button, 0, col)
+            for j, name in enumerate(CLEAN_TYPES):
+                self._checkbox(grid, step['types'], name, 1 + j // 3, j % 3 * 2, 2)
+            grid.addWidget(QLabel('品质'), 3, 0)
+            for j, name in enumerate(CLEAN_QUALITIES, 1):
+                self._checkbox(grid, step['qualities'], name, 3, j, 1)
+            self.rows.insertWidget(i, row)
+
+    def _checkbox(self, grid, names, name, row, col, span):
+        from qfluentwidgets import CheckBox
+        box = CheckBox(name)
+        box.setChecked(name in names)
+        def toggle(checked):
+            if checked:
+                names.append(name)
+            else:
+                names.remove(name)
+            self._write()
+        box.toggled.connect(toggle)
+        grid.addWidget(box, row, col, 1, span)
+
+    def _write(self):
+        self.update_config(json.dumps(self.steps, ensure_ascii=False))
+
+    def _add(self):
+        self.add_button.setText('添加步骤')
+        self.steps.append({'types': [], 'qualities': []})
+        self._write()
+        self._render()
+
+    def _change(self, index, delta):
+        step = self.steps.pop(index)
+        if delta:
+            self.steps.insert(index + delta, step)
+        self._write()
+        self._render()
+
+
+class BagelRecordKeysWidget(ConfigLabelAndWidget):
+    """仅编辑当前表单，避免取消设置后仍改写账号配置。"""
+
+    def __init__(self, description, config, key):
+        super().__init__(description, config, key)
         from PySide6.QtWidgets import QGridLayout, QLabel, QWidget
         from qfluentwidgets import LineEdit
         from zzz_od.application.bagel.route.route_model import POINT_KIND_LIST
@@ -136,16 +236,6 @@ class BagelRecordKeysWidget(ConfigLabelAndWidget):
         self.add_widget(holder, stretch=0)
         self.update_value()
 
-    def _app_config(self):
-        """录制绑定直接写应用配置（账号隔离）；任务配置只存 JSON 镜像供界面复原。"""
-        ctx = getattr(self.task, 'ctx', None)
-        if ctx is None or getattr(ctx, 'run_context', None) is None:
-            return None
-        try:
-            return ctx.run_context.get_config('bagel', instance_idx=ctx.current_instance_idx)
-        except Exception:
-            return None
-
     def _bindings_from_edits(self):
         from zzz_od.application.bagel.route.recorder_bindings import RecorderBindings
         keys = {kind: self.edits[kind].text().strip().lower() for kind, _label in self._kind_fields()}
@@ -168,15 +258,6 @@ class BagelRecordKeysWidget(ConfigLabelAndWidget):
             self._show_error(edit, problem)
             self.update_value()
             return
-        app_config = self._app_config()
-        if app_config is None:
-            return
-        try:
-            app_config.record_keys = bindings.to_config()
-        except ValueError as error:
-            self._show_error(edit, str(error))
-            self.update_value()
-            return
         self.update_config(json.dumps(bindings.to_config(), ensure_ascii=False, sort_keys=True))
 
     @staticmethod
@@ -187,17 +268,12 @@ class BagelRecordKeysWidget(ConfigLabelAndWidget):
                       position=InfoBarPosition.TOP, duration=3000)
 
     def update_value(self):
-        app_config = self._app_config()
-        if app_config is not None:
-            from zzz_od.application.bagel.route.recorder_bindings import RecorderBindings
-            bindings = RecorderBindings.from_config(app_config.record_keys)
-        else:
-            from zzz_od.application.bagel.route.recorder_bindings import RecorderBindings
-            try:
-                raw = json.loads(self.config.get(self.key) or '{}')
-            except (ValueError, TypeError):
-                raw = {}
-            bindings = RecorderBindings.from_config(raw)
+        from zzz_od.application.bagel.route.recorder_bindings import RecorderBindings
+        try:
+            raw = json.loads(self.config.get(self.key) or '{}')
+        except (ValueError, TypeError):
+            raw = {}
+        bindings = RecorderBindings.from_config(raw)
         for kind, _label in self._kind_fields():
             self.edits[kind].setText(bindings.kind_keys[kind])
         self.edits['undo'].setText(bindings.undo_key)
@@ -250,16 +326,27 @@ def install_option_widgets():
         elif isinstance(schema, dict) and schema.get('type') == 'charge_plans':
             from src.tasks.plan_widgets import ChargePlanWidget
             widget = ChargePlanWidget(description, config, key, schema)
+        elif isinstance(schema, dict) and schema.get('type') == 'bagel_clean_steps':
+            widget = BagelCleanStepsWidget(description, config, key)
         elif isinstance(schema, dict) and schema.get('type') == 'bagel_record_keys':
-            widget = BagelRecordKeysWidget(description, config, key, schema, task)
+            widget = BagelRecordKeysWidget(description, config, key)
         elif isinstance(schema, dict) and schema.get('type') == 'ordered_choices':
             widget = AppPriorityWidget(description, config, key, schema)
         elif isinstance(schema, dict) and schema.get('localized_choices'):
             refresh = None
-            if key == 'route_override' and getattr(task, 'app_id', None) == 'bagel':
+            if key in ('route_override', 'keycard_room', 'difficulty') and getattr(task, 'app_id', None) == 'bagel':
                 from src.tasks.app_option_ui import option_schema
-                refresh = lambda: option_schema('bagel', key)
+                refresh = lambda: option_schema('bagel', key, config=config)
             widget = AppChoiceWidget(description, config, key, schema, refresh_schema=refresh)
+            if refresh and key == 'route_override':
+                from qfluentwidgets import PushButton
+                from src.tasks.plan_widgets import BagelRoutesDialog
+                button = PushButton('出生点路线')
+                button.clicked.connect(lambda: BagelRoutesDialog(task, config, widget).exec())
+                widget.add_widget(button, stretch=0)
+                widget.routes_button = button
+                button.setEnabled(config.get(key) == '')
+                widget.combo_box.currentTextChanged.connect(lambda: button.setEnabled(config.get(key) == ''))
         else:
             widget = original(config_type, description, config, key, value, task)
         if isinstance(schema, dict) and schema.get('label'):
@@ -282,6 +369,12 @@ def install_option_widgets():
     def localized_buttons(self):
         from src.tasks.app_option_ui import OPTION_LABELS
         original_buttons(self)
+        if getattr(self.task, 'app_id', None) == 'bagel':
+            fields = self.config_widget_by_key
+            for parent, child in (('map', 'route_override'), ('map', 'keycard_room'),
+                                  ('mode', 'route_override'), ('mode', 'difficulty')):
+                if parent in fields and child in fields:
+                    fields[parent].combo_box.currentTextChanged.connect(fields[child].update_value)
         project_task = self.task is not None and type(self.task).__module__.startswith('src.tasks.')
         if not project_task and not any(key in OPTION_LABELS for key in self.default_config or {}):
             return

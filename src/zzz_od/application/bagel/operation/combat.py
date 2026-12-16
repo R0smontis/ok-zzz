@@ -9,6 +9,7 @@ from zzz_od.auto_battle.battle_presence import align_combat_hud, detect_battle_p
 
 #: 战斗模式的默认自动战斗模板；预设对应队伍的模板由应用层按配置传入。
 DEFAULT_COMBAT_TEMPLATE: str = '全配队通用'
+_CLEAR_SECONDS = 3.0
 
 
 def build_combat_guard(ctx: 'ZContext', op_name: str = DEFAULT_COMBAT_TEMPLATE) -> 'BagelCombatGuard':
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
     from cv2.typing import MatLike
     from zzz_od.context.zzz_context import ZContext
     from collections.abc import Callable
+    from ..vision.timer import ExtractionBudget
     from .operation import BagelOperation
 
 
@@ -41,13 +43,21 @@ class BagelCombatGuard:
         self._observed: float | None = None
         self._hit: float | None = None
 
-    def _hud(self, screen: MatLike) -> MatLike:
+    def _source_size(self) -> tuple[int, int]:
         geometry = getattr(self.ctx.controller, 'frame_geometry', None)
-        return align_combat_hud(screen, geometry['source']) if isinstance(geometry, dict) else screen
+        source = geometry.get('source') if isinstance(geometry, dict) else None
+        return tuple(source) if source else (1920, 1080)
+
+    def _hud(self, screen: MatLike) -> MatLike:
+        source = self._source_size()
+        return align_combat_hud(screen, source) if source != (1920, 1080) else screen
 
     def seen(self, screen: MatLike, now: float) -> bool:
         """Require two positive captures within half a second; rereads never count twice."""
         if self._observed is not None and now <= self._observed:
+            if screen is None:
+                # 采集失败可能沿用上一帧的时间戳，仍须丢掉之前的命中。
+                self._hit = None
             return False
         self._observed = now
         if screen is None or detect_battle_presence(self._hud(screen), self.battle) is None:
@@ -67,52 +77,134 @@ class BagelCombatGuard:
         """Require a fresh positive frame after waiting for navigation to release input."""
         self._hit = stamp
 
-    def fight(self, op: BagelOperation, input_allowed: Callable[[], bool]) -> str:
+    def fight(
+        self, op: BagelOperation, input_allowed: Callable[[], bool], *, budget: ExtractionBudget | None = None,
+    ) -> str:
         deadline = time.monotonic() + 180
+        paused = getattr(op, 'pause_total_time', 0.0)
         last_stamp = op.last_screenshot_time
         clear_since = None
         running = False
+        phase = None
+        controller = self.ctx.controller
+        previous_guard = getattr(controller, 'battle_action_guard', None)
+
+        def action_allowed(action: str) -> bool:
+            # 异步模板可能仍在执行前一帧排下的动作；连携时不能把普攻送进选择界面。
+            if (phase is None or not running or self.ctx.run_context.is_context_stop
+                    or getattr(op, 'pause_total_time', 0.0) != paused
+                    or not self.ctx.run_context.is_context_running or not input_allowed()
+                    or (previous_guard is not None and not previous_guard(action))):
+                return False
+            if phase == 'chain':
+                return action in ('chain_left', 'chain_right', 'chain_cancel')
+            if phase == 'ultimate':
+                pending = self.battle.directional_ultimate
+                return pending is not None and pending.allows(action)
+            if phase == 'boss':
+                return action in ('normal_attack', 'switch_next', 'dodge')
+            return phase == 'normal'
+
+        def suspend() -> None:
+            nonlocal running, clear_since, phase
+            phase = None
+            if running:
+                self.battle.stop_auto_battle()
+                running = False
+            clear_since = None
+
+        if controller is not None:
+            controller.battle_action_guard = action_allowed
         try:
-            while time.monotonic() < deadline:
+            while True:
                 if self.ctx.run_context.is_context_stop:
                     return 'stopped'
                 if not input_allowed():
                     return 'window-lost'
                 if not self.ctx.run_context.is_context_running:
-                    if running:
-                        self.battle.stop_auto_battle()
-                        running = False
-                    clear_since = None
+                    suspend()
                     time.sleep(0.1)
                     continue
+                # 暂停/恢复也可能完整发生在一次截图或识别期间。路线的暂停回调
+                # 已停止引擎，恢复后不能沿用旧的 running 标记或清场计时。
+                total = getattr(op, 'pause_total_time', 0.0)
+                if total != paused:
+                    deadline += total - paused
+                    paused = total
+                    suspend()
+                if time.monotonic() >= deadline:
+                    return 'timeout'
                 op.screenshot()
                 screen, stamp = op.last_screenshot, op.last_screenshot_time
                 if screen is None or stamp <= last_stamp:
+                    suspend()
                     time.sleep(0.02)
                     continue
+                if stamp - last_stamp >= _CLEAR_SECONDS:
+                    # 两帧之间整个清场观察窗口都没有画面，不能直接判清场。
+                    suspend()
                 last_stamp = stamp
+                if budget is not None:
+                    # 与路线共用截图时间轴。只检查撤离底线，是否跳过容器由导航接回后决定。
+                    budget.observe(self.ctx, screen, stamp)
+                    if budget.decision(stamp, 0) == 'exit':
+                        return 'time-low'
+                hud = self._hud(screen)
+                attack = self.battle.is_normal_attack_btn_available(hud)
+                if not attack or phase != 'normal':
+                    phase = None
+                evidence = detect_battle_presence(hud, self.battle, attack_hud_visible=attack)
+                chain = evidence == '连携技'
+                blocked = None if attack else (False, False)
+                next_phase = 'normal' if attack else 'chain' if chain else None
+                if running and next_phase is None:
+                    # 与常驻战斗助手一致，仅保留已有方向终结技和已核验的首领禁用阶段。
+                    pending = self.battle.directional_ultimate
+                    if pending is not None and pending.active:
+                        # 在放行动作之前更新轮盘状态，避免沿用上一帧的方向输入许可。
+                        pending.observe(screen, stamp, attack, self._source_size())
+                        if pending.active:
+                            next_phase = 'ultimate'
+                    else:
+                        blocked = self.battle.match_boss_blocked_buttons(hud, stamp)
+                        if blocked[0]:
+                            next_phase = 'boss'
+                if next_phase is None:
+                    # 暂停菜单、搜查面板与过场均会遮住普攻；先停异步输入，再做结算 OCR。
+                    suspend()
                 title = op.bagel_result()
                 if title is not None:
                     return 'extracted' if title == 'VICTORY' else 'defeated'
-                if not self.ctx.run_context.is_context_running:
+                if self.ctx.run_context.is_context_stop:
+                    return 'stopped'
+                if not self.ctx.run_context.is_context_running or getattr(op, 'pause_total_time', 0.0) != paused:
+                    suspend()
                     continue
                 if not input_allowed():
                     return 'window-lost'
-                if not running:
-                    self.battle.start_auto_battle()
-                    running = True
-                hud = self._hud(screen)
-                attack = self.battle.is_normal_attack_btn_available(hud)
-                evidence = detect_battle_presence(hud, self.battle, attack_hud_visible=attack)
+                if next_phase is None:
+                    continue
                 if evidence is not None or not attack:
                     clear_since = None
                 elif clear_since is None:
                     clear_since = stamp
-                elif stamp - clear_since >= 3.0:
+                elif stamp - clear_since >= _CLEAR_SECONDS:
                     return 'cleared'
-                self.battle.check_battle_state(screen, stamp, attack_hud_visible=attack, hud_screen=hud)
-            return 'timeout'
+                if not running:
+                    # 交权后可能已离开战斗；暂停、丢帧后也需要重新看到敌人或连携。
+                    if evidence is None:
+                        continue
+                    self.battle.start_auto_battle()
+                    running = True
+                phase = next_phase
+                self.battle.check_battle_state(screen, stamp, attack_hud_visible=attack, hud_screen=hud,
+                                               chain_ui_visible=chain, blocked_buttons=blocked)
         finally:
             self._hit = None
             self._observed = last_stamp
-            self.battle.stop_auto_battle()
+            phase = None
+            try:
+                self.battle.stop_auto_battle()
+            finally:
+                if controller is not None and controller.battle_action_guard is action_allowed:
+                    controller.battle_action_guard = previous_guard

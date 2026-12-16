@@ -5,6 +5,7 @@
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 from __future__ import annotations
 
+from math import isfinite
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -12,7 +13,7 @@ from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.utils.log_utils import log
 
-from ..defs import CLEAN_QUALITIES, CLEAN_TYPES
+from ..defs import CLEAN_QUALITIES, CLEAN_TYPES, pad_driven
 from ..stats import parse_value
 from ..vision.screen import (
     parse_capacity_pair,
@@ -21,6 +22,7 @@ from ..vision.screen import (
 )
 from ..vision.slots import safe_occupied_indices
 from .operation import BagelOperation
+from .store_carried import warehouse_button_center
 
 if TYPE_CHECKING:
     from onedragon.base.operation.operation_round_result import OperationRoundResult
@@ -54,6 +56,9 @@ class BagelCleanWarehouse(BagelOperation):
             raise ValueError('清理每一步都要同时选择类型和品质')
         self.filter_areas: frozenset[str] = frozenset(filter_areas)
         self._filter_count: int | None = None
+        self._count_frame: float | None = None
+        self._preview_requested_at: float | None = None
+        self._filter_use_pad: bool | None = None
         self._safe_was_clear: bool = False
         self.allow_safe_items: bool = allow_safe_items
         self._safe_before: tuple[int, ...] | None = None
@@ -68,6 +73,9 @@ class BagelCleanWarehouse(BagelOperation):
         """每次执行清空勾选进度。"""
         super().handle_init()
         self._filter_count = None
+        self._count_frame = None
+        self._preview_requested_at = None
+        self._filter_use_pad = None
         self._safe_was_clear = False
         self._safe_before = None
         self._warehouse_before = None
@@ -75,6 +83,31 @@ class BagelCleanWarehouse(BagelOperation):
         self._filter_clicked_at = 0
         self._filter_missing_frames = 0
         self.sale_coins = None
+
+    def handle_pause(self) -> None:
+        super().handle_pause()
+        # 暂停期间玩家可能改变选中物品，不能沿用先前的出售凭据。
+        self._filter_count = None
+        self._count_frame = None
+        self._preview_requested_at = None
+        self._filter_use_pad = None
+
+    def _newer_frame(self, previous: float | None = None) -> bool:
+        stamp = self.last_screenshot_time
+        return (type(stamp) in (int, float) and isfinite(stamp) and stamp > 0
+                and (previous is None or stamp > previous))
+
+    def _confirm_button(self, name: str, wait: float | None = None) -> OperationRoundResult:
+        button = warehouse_button_center(self, name)
+        if (self._filter_count is None or not self.ctx.run_context.is_context_running
+                or self._filter_use_pad != pad_driven(self.ctx)):
+            return self.round_fail('出售确认已中断')
+        if button is None:
+            return self.round_retry(f'未识别唯一的{name}按钮', wait=0.5)
+        if not self.ctx.controller.click(button):
+            return self.round_fail(f'{name}未确认送达，停止并保留现场')
+        self.node_clicked = True
+        return self.round_success(name, wait=wait)
 
     def _has_area(self, area_name: str) -> bool:
         """当前帧是否命中仓库指定文字区。"""
@@ -137,7 +170,9 @@ class BagelCleanWarehouse(BagelOperation):
 
     @operation_node(name='打开批量出售', is_start_node=True, node_max_retry_times=8)
     def open_sell(self) -> OperationRoundResult:
-        """进入出售态；已在弹窗或出售底栏则跳过。"""
+        """只从仓库主画面启动一轮筛选，不能接着玩家已选中的物资出售。"""
+        if self._in_filter() or self._in_sell_mode() or self._has_area('出售确认标题'):
+            return self.round_fail('已存在出售选择或预览，停止并保留现场')
         if self._warehouse_idle():
             self._safe_before = safe_occupied_indices(self.last_screenshot)
             if self._safe_before is None:
@@ -148,13 +183,7 @@ class BagelCleanWarehouse(BagelOperation):
             self._warehouse_before = self._warehouse_count()
             if self._warehouse_before is None:
                 return self.round_fail('出售前无法读取仓库占用，停止并保留现场')
-        elif not self._safe_was_clear and not (self.allow_safe_items and self._safe_before is not None):
-            return self.round_fail('出售前未确认安全箱清空，停止并保留现场')
-        if self._in_filter():
-            return self.round_success('已到快速选择')
-        if self._in_sell_mode():
-            return self.round_success('已到批量出售')
-        if not self._has_area('批量出售'):
+        else:
             return self.round_retry('未识别仓库出售入口', wait=0.6)
         return self.round_by_find_and_click_area(
             self.last_screenshot, '贝果-仓库', '批量出售',
@@ -162,7 +191,6 @@ class BagelCleanWarehouse(BagelOperation):
         )
 
     @node_from(from_name='打开批量出售', status='批量出售')
-    @node_from(from_name='打开批量出售', status='已到批量出售')
     @operation_node(name='打开快速选择', node_max_retry_times=8)
     def open_filter(self) -> OperationRoundResult:
         """打开快速选择；已打开则往下勾选。"""
@@ -173,7 +201,6 @@ class BagelCleanWarehouse(BagelOperation):
             success_wait=0.8, retry_wait=0.6,
         )
 
-    @node_from(from_name='打开批量出售', status='已到快速选择')
     @node_from(from_name='打开快速选择')
     @operation_node(name='勾选筛选', node_max_retry_times=8, timeout_seconds=25)
     def tick_filter(self) -> OperationRoundResult:
@@ -209,21 +236,29 @@ class BagelCleanWarehouse(BagelOperation):
             return result
         return self.round_success('勾选完成')
 
+    def _checked_count(self) -> int | None:
+        states = self._filter_states()
+        if states is None or any(states.get(name) != (name in self.filter_areas) for name in FILTER_AREAS):
+            return None
+        return parse_filter_count(read_area(self.ctx, self.last_screenshot, '贝果-仓库', '筛选数量'))
+
     @node_from(from_name='勾选筛选', status='勾选完成')
     @operation_node(name='读取筛选数量')
     def read_count(self) -> OperationRoundResult:
         """用弹窗里的件数决定要不要点确认出售。"""
+        if not self._newer_frame():
+            return self.round_fail('筛选画面时间无效，停止出售')
+        self._filter_use_pad = pad_driven(self.ctx)
         pending = self._require_filter()
         if pending is not None:
             return pending
-        states = self._filter_states()
-        if states is None or any(selected != (name in self.filter_areas) for name, selected in states.items()):
-            return self.round_fail('筛选条件不符，停止并保留现场')
-        text = read_area(self.ctx, self.last_screenshot, '贝果-仓库', '筛选数量')
-        count = parse_filter_count(text)
+        count = self._checked_count()
+        if self._filter_use_pad != pad_driven(self.ctx) or not self.ctx.run_context.is_context_running:
+            return self.round_fail('筛选核对已中断')
         if count is None:
-            return self.round_fail(f'无法读取筛选数量（{text}），停止并保留现场')
+            return self.round_fail('无法核对筛选条件和数量，停止并保留现场')
         self._filter_count = count
+        self._count_frame = self.last_screenshot_time
         log.info('贝果出售筛选：条件=%s；命中=%s件，允许安全箱参与=%s；仓库基线=%s，安全箱基线=%s',
                  '、'.join(name.removeprefix('筛选-') for name in sorted(self.filter_areas)),
                  count, self.allow_safe_items, self._warehouse_before, self._safe_before)
@@ -235,13 +270,24 @@ class BagelCleanWarehouse(BagelOperation):
     @operation_node(name='确认筛选', node_max_retry_times=8)
     def confirm_filter(self) -> OperationRoundResult:
         """点确认后必须看到快速选择关掉，才去决定是否出售。"""
-        if not self._in_filter():
-            return self.round_success('筛选确认')
-        return self.round_by_find_and_click_area(
-            self.last_screenshot, '贝果-仓库', '筛选确认',
-            until_not_find_all=[('贝果-仓库', '快速选择标题')],
-            success_wait=0.8, retry_wait=0.6,
-        )
+        if self._filter_count is None or self._count_frame is None:
+            return self.round_fail('筛选记录已失效，停止出售')
+        if not self._newer_frame(self._count_frame):
+            return self.round_retry('等待筛选新画面', wait=0.3)
+        if self.node_clicked:
+            if not self._in_filter() and self._in_sell_mode():
+                return self.round_success('筛选确认')
+            return self.round_retry('等待返回批量出售', wait=0.5)
+        pending = self._require_filter()
+        if pending is not None:
+            return pending
+        if self._checked_count() != self._filter_count or self._filter_count is None:
+            return self.round_fail('筛选条件或数量已变化，停止出售')
+        self._count_frame = self.last_screenshot_time
+        result = self._confirm_button('筛选确认')
+        if result.is_success:
+            return self.round_wait('等待快速选择关闭', wait=0.8)
+        return result
 
     @node_from(from_name='确认筛选', status='筛选确认')
     @operation_node(name='决定是否出售')
@@ -256,17 +302,30 @@ class BagelCleanWarehouse(BagelOperation):
     @node_from(from_name='决定是否出售', status='去确认出售')
     @operation_node(name='点击确认出售', node_max_retry_times=8)
     def click_sell(self) -> OperationRoundResult:
-        """卖掉当前选中项。快速选择还开着时，底栏确认出售被挡住，不去找它。"""
-        if self._in_filter():
+        """请求新的出售预览，不接管切换页面时已有的确认弹窗。"""
+        if not self._filter_count or self._count_frame is None:
+            return self.round_fail('筛选记录已失效，停止出售')
+        if self.node_clicked:
+            if self._preview_requested_at is None:
+                return self.round_fail('出售预览记录已失效')
+            if not self._newer_frame(self._preview_requested_at):
+                return self.round_retry('等待出售预览新画面', wait=0.3)
+            if self._has_area('出售确认标题'):
+                return self.round_success('确认出售')
+            return self.round_retry('等待出售预览', wait=0.5)
+        if not self._newer_frame(self._count_frame):
+            return self.round_retry('等待选中物品的新画面', wait=0.3)
+        if self._has_area('出售确认标题'):
+            return self.round_fail('已有其他出售预览，停止并保留现场')
+        if self._in_filter() or not self._in_sell_mode():
             return self.round_retry('快速选择未关闭', wait=0.5)
-        return self.round_by_find_and_click_area(
-            self.last_screenshot, '贝果-仓库', '确认出售',
-            until_find_all=[('贝果-仓库', '出售确认标题')],
-            success_wait=1.0, retry_wait=0.6,
-        )
+        result = self._confirm_button('确认出售')
+        if result.is_success:
+            self._preview_requested_at = self.last_screenshot_time
+            return self.round_wait('等待出售预览', wait=1.0)
+        return result
 
     @node_from(from_name='点击确认出售', status='确认出售')
-    @node_from(from_name='点击确认出售', status='出售弹窗确认')
     @operation_node(name='确认出售弹窗', timeout_seconds=15)
     def confirm_sale_dialog(self) -> OperationRoundResult:
         """只确认本次已核对筛选、有件数的出售预览。"""
@@ -276,12 +335,14 @@ class BagelCleanWarehouse(BagelOperation):
             return self.round_fail('出售前未确认安全箱清空，停止并保留现场')
         if self._warehouse_before is None:
             return self.round_fail('出售前未记录仓库占用，停止并保留现场')
+        if self._preview_requested_at is None or not self._newer_frame(self._preview_requested_at):
+            return self.round_fail('未核对本次出售预览，停止并保留现场')
         if not self._has_area('出售确认标题'):
             return self.round_wait('等待出售确认弹窗', wait=0.5)
-        return self.round_by_find_and_click_area(
-            self.last_screenshot, '贝果-仓库', '出售弹窗确认',
-            success_wait=1.0, retry_wait=0.5,
-        )
+        result = self._confirm_button('出售弹窗确认', wait=1.0)
+        if result.is_success:
+            self._preview_requested_at = None
+        return result
 
     @node_from(from_name='确认出售弹窗', status='出售弹窗确认')
     @operation_node(name='等待回到仓库', timeout_seconds=20)

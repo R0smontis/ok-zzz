@@ -579,10 +579,15 @@ def check_run_points(route: BagelRoute, *, require_extract: bool = False) -> str
     录制与路线维护允许不带撤离点的旧路线；撤离或战斗任务启动时要求末点为撤离点。
 
     Returns:
-        不满足时返回原因；满足或不是跑刀路线时返回 None。
+        不满足时返回原因，满足时返回 None。
     """
-    if route.keycard is None and any(point.kind == KEYCARD_DOOR for point in route.points):
-        return '跑刀路线里不能有房卡门点，刷卡只放在开房卡的房间段'
+    for index, point in enumerate(route.points, 1):
+        if map_id_of(point.layer) != route.map_id:
+            return f'第 {index} 点不在同一地图：{point.layer}'
+        if point.kind == KEYCARD_DOOR and not route.is_room_segment:
+            return '房卡门点只能放在开房卡的房间段'
+        if point.kind == EXTRACT and route.is_entry_segment:
+            return '入口段不能有撤离点，后面还要接房间段'
     if require_extract and (not route.points or route.points[-1].kind != EXTRACT):
         return '路线缺少撤离点'
     if any(point.kind == EXTRACT for point in route.points[:-1]):
@@ -598,7 +603,7 @@ def check_room_segment(route: BagelRoute, room: BagelKeycardRoom) -> str | None:
     Returns:
         不满足时返回原因；满足时返回 None。
     """
-    problem = check_route_start(route, room.as_spawn())
+    problem = check_route_start(route, room.as_spawn()) or check_run_points(route)
     if problem is not None:
         return problem
     if not any(point.kind == KEYCARD_DOOR for point in route.points):
@@ -616,8 +621,8 @@ def check_entry_segment(route: BagelRoute, room: BagelKeycardRoom) -> str | None
     """
     if not route.points:
         return '入口段没有点'
-    if any(point.kind == KEYCARD_DOOR for point in route.points):
-        return '入口段里不能有房卡门点，刷卡放在房间段'
+    if problem := check_run_points(route):
+        return problem
     last = route.points[-1]
     if last.layer != room.layer:
         return f'入口段末点分层 {last.layer} 与房间入口分层 {room.layer} 不一致'

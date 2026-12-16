@@ -104,6 +104,7 @@ class BagelOpenCompendium(BagelOperation):
         self._bagel_guide_started = False
         self._bagel_intro_presses = 0
         self._bagel_intro_pressed_at = -100
+        self._bagel_unlock_frame = None
 
     def _ocr_area(self, area_name: str) -> list[OcrMatchResult]:
         """对快捷手册指定区域做无颜色过滤 OCR；区域缺失时返回空列表。"""

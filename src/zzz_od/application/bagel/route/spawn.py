@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -55,17 +56,22 @@ class BagelSpawnMatch:
         return '不在任何已登记出生点范围内'
 
 
-def match_spawn(
-    spawns: list[BagelSpawnPoint], map_id: str, position: tuple[float, float],
-) -> BagelSpawnMatch:
-    """在全部已登记出生点中匹配当前位置。
+def fresh_spawn_frame(stamp: float, previous: float | None) -> bool:
+    return (type(stamp) in (int, float) and isfinite(stamp) and stamp > 0
+            and (previous is None or stamp > previous))
 
-    必须对全部出生点匹配，不能先排除没有开启路线的出生点：否则角色站在
-    无路线的出生点时，可能被错判成附近另一个有路线的出生点。
+
+def match_spawn(
+    spawns: list[BagelSpawnPoint], layer: str, position: tuple[float, float],
+) -> BagelSpawnMatch:
+    """在当前完整分层的全部出生点中匹配当前位置。
+
+    不同楼层共享全局坐标。只比较地图名可能把楼上识别成楼下的出生点。
+    同层不能先排除没有开启路线的出生点，避免把无路线的出生点误判成另一个。
 
     Args:
         spawns: 全部已登记出生点。
-        map_id: 当前定位所在地图。
+        layer: 当前定位的完整分层名。
         position: 当前全局坐标。
 
     Returns:
@@ -73,7 +79,7 @@ def match_spawn(
     """
     hits = [
         spawn for spawn in spawns
-        if spawn.map_id == map_id and spawn.distance_to(*position) <= spawn.radius
+        if spawn.layer == layer and spawn.distance_to(*position) <= spawn.radius
     ]
     if not hits:
         return BagelSpawnMatch(SPAWN_MISS)

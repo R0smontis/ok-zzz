@@ -78,11 +78,8 @@ OPTION_DESCRIPTIONS = {
     'blueprint_priority': '蓝图先于全部非蓝图物品放入安全箱',
     'auto_clean_warehouse': '按出售规则清理仓库；关闭时只入仓不出售',
     'sell_interval': '每累计该局数的非空入仓后出售一次',
-    'clean_mode': '默认：贵重物品、战术棱镜卖 C/B/A/S，其他只卖 C/B/A；自定义：按 config/<账号>/one_dragon/bagel.yml 的 clean_steps 顺序出售',
     'keycard_room': '开房卡模式要搜的房间，须与所选地图一致',
     'keycard_reserve': '仓库里该房间的卡不多于此数时结束任务；0 表示用到没卡为止',
     'auto_buy_keycard': '开房卡模式下仓库没有可用门禁卡时到商店购买',
     'buy_keycard_count': '自动购买房卡时每次购买的张数，上限 30',
-    'record_keys_text': '录制打点、撤销、保存用的按键；填 1、q、f8、backspace、numpad_0 这类按键名，各键不能重复',
-    'record_overlay_show': '录制时显示状态悬浮窗；拖动或拉伸边缘调整位置大小并自动记忆，游戏切出时自动隐藏',
 }

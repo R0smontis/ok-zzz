@@ -1,0 +1,44 @@
+{
+ "version": 3,
+ "route_id": "风蚀公路_低-旅馆外箱",
+ "name": "风蚀公路_低-旅馆外箱",
+ "spawn_id": "windworn_highway_low",
+ "points": [
+  {
+   "x": 145,
+   "y": 513,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 183,
+   "y": 456,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 168,
+   "y": 371,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 149,
+   "y": 375,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 144,
+   "y": 381,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 137,
+   "y": 380,
+   "layer": "城郊幻境/Custom3",
+   "kind": "electronic_safe"
+  }
+ ]
+}

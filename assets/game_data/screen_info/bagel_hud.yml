@@ -90,6 +90,14 @@ area_list:
   - 195
   text: 医疗站
   lcs_percent: 0.6
+- area_name: 搜查容器标题_残响容器
+  pc_rect:
+  - 1290
+  - 140
+  - 1745
+  - 195
+  text: 残响容器
+  lcs_percent: 1.0
 - area_name: 搜查完成
   pc_rect:
   - 1650

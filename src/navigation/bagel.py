@@ -1,20 +1,26 @@
 """Controller navigation for the Bagel hub and map-selection screen."""
 import re
 import time
-from math import ceil, floor
+from math import ceil, floor, isfinite
 
 import cv2
 from onedragon.base.geometry.rectangle import Rect
 from src.controls.gamepad import press
-from src.navigation.common import bump, focus_mask, norm_text, ocr_rows
+from src.navigation.common import bump, focus_mask, in_rect, norm_text, ocr_rows
 from src.runtime.frame_geometry import FrameGeometry
 
 _HUB = Rect(120, 20, 520, 135)
 _HUB_GO = Rect(1190, 770, 1740, 983)
 _MAP = Rect(615, 195, 1120, 365)
 _MAP_READY = Rect(1440, 835, 1750, 980)
-_MAP_LOCK = Rect(900, 640, 1490, 780)
-_MAPS = ('城郊幻境', '雅努斯幻境')
+_MAP_LOCK = Rect(930, 540, 1420, 760)
+# 选图列表的显示顺序。黑水基地只用于定位当前行，没有可运行的路线。
+_MAP_ORDER = ('城郊幻境', '雅努斯幻境', '黑水基地')
+_MAP_CARDS = {'城郊幻境': Rect(230, 277, 490, 359), '雅努斯幻境': Rect(230, 493, 490, 563)}
+_UNLOCK_TITLE = Rect(826, 449, 1094, 530)
+_UNLOCK_BODY = Rect(461, 526, 1451, 597)
+_UNLOCK_CONFIRM = Rect(830, 622, 1090, 673)
+_UNLOCK_FOOTER = Rect(875, 698, 1045, 763)
 _LEVELS = {5: '简易', 20: '常规', 40: '困难', 60: '高危'}
 
 _ENTRY_CANCEL = Rect(685, 585, 961, 677)
@@ -23,8 +29,12 @@ _ENTRY_CONFIRM = Rect(974, 585, 1252, 677)
 # sampled from; the 16:10 band (663-730) clipped the row, so the crop read nothing and 确认 was
 # never pressed (2026-11-25 19:03 live exit). This band holds the row on both clients.
 _ENTRY_FOOTER = Rect(880, 640, 1120, 770)
+_RUN_MAP_HEADER = Rect(1150, 10, 1750, 126)
+_RUN_MAP_TABS = Rect(1320, 110, 1880, 220)
+_RUN_MAP_BACK = Rect(89, 31, 140, 71)
 # Wide title band: the pad recording shows `×VICTORY×` from x=784, the live frames from x=822.
 _RESULT_TITLE = Rect(778, 85, 1135, 208)
+_RESULT_TITLE_WIDE = Rect(690, 99, 1220, 245)
 _RESULT_TITLES = ('VICTORY', 'DEFEAT')
 _RESULT_MAP = Rect(500, 635, 1020, 815)
 _RESULT_CONTINUE = Rect(815, 883, 1100, 1000)
@@ -56,6 +66,9 @@ _PAUSE_EXIT = Rect(1495, 998, 1610, 1064)
 _PREPARE_AGENT_ACTION = Rect(1440, 1003, 1640, 1065)
 _PREPARE_UNLOAD = Rect(1280, 1003, 1480, 1065)
 _PREPARE_SLOTS = Rect(1000, 194, 1830, 842)
+# 同一行在 16:10 画面向上移约 32–40 px；只读推荐价值，避开背包数量和出发按钮。
+_MAP_VALUE = Rect(1090, 924, 1440, 982)
+_PREPARE_VALUE = Rect(1550, 845, 1830, 900)
 _PRESET_TITLE = Rect(150, 4, 420, 83)
 _CAPACITY = re.compile(r'[0-9]+/[0-9]+')
 
@@ -103,6 +116,9 @@ def hub_visible(op, screen):
 def handle_entry_overlay(op, screen):
     """Advance only observed Bagel onboarding pages; unknown dialogs stay untouched."""
     from onedragon.utils.log_utils import log
+    unlock = handle_map_unlock(op, screen)
+    if unlock is not None:
+        return unlock
     hint = _guide_hint(op, screen)
     header = ''.join(_words(op, screen, Rect(150, 15, 520, 100)))
     button = None
@@ -156,11 +172,12 @@ def handle_entry_overlay(op, screen):
     return op.round_wait('处理贝果入口引导，等待新画面', wait=.6)
 
 
-def map_selection(op, screen):
+def _map_header(op, screen):
     words = _words(op, screen, _MAP)
-    maps = set(words) & set(_MAPS)
+    # B 录像切换到城郊时，标题在多个清晰帧读成「城郑幻境」，等级冒号偶尔丢失。
+    maps = {'城郊幻境' if word == '城郑幻境' else word for word in words} & set(_MAP_ORDER)
     levels = {int(match[1]) for word in words
-              if (match := re.fullmatch(r'推荐等级[:：]Lv\.?([0-9]+)', word))}
+              if (match := re.fullmatch(r'推荐等级[:：]?Lv\.?([0-9]+)', word, re.I))}
     if len(maps) != 1 or len(levels) != 1:
         return None
     tier = _LEVELS.get(levels.pop())
@@ -169,23 +186,109 @@ def map_selection(op, screen):
     return maps.pop(), tier
 
 
+def _unlock_focus(op, screen, rect):
+    box = _menu(op, rect)
+    crop = screen[box.y1:box.y2, box.x1:box.x2]
+    return float(focus_mask(crop).mean()) if crop.size else 0.
+
+
+def map_obscured(op, screen):
+    """解锁弹窗下的地图、等级、推荐金额、前往备战均仍可读。"""
+    stamp = op.__dict__.get('_bagel_unlock_frame')
+    if stamp is not None and op.last_screenshot_time <= stamp:
+        return True
+    return ('新关卡解锁' in _words(op, screen, _menu(op, _UNLOCK_TITLE))
+            or _unlock_focus(op, screen, _UNLOCK_CONFIRM) > .25
+            or any(word in ('确认', '取消') for word in _words(op, screen, _menu(op, _UNLOCK_CONFIRM))))
+
+
+def handle_map_unlock(op, screen):
+    """只关闭实测的城郊四难度通知。关闭后游戏会改变难度，必须重读选图。"""
+    from zzz_od.application.bagel.defs import pad_driven
+
+    stamp = op.__dict__.get('_bagel_unlock_frame')
+    if stamp is not None and op.last_screenshot_time <= stamp:
+        return op.round_wait('等待解锁提示后新画面', wait=.4)
+    title = _words(op, screen, _menu(op, _UNLOCK_TITLE))
+    if '新关卡解锁' not in title:
+        return None
+    if stamp is not None:
+        return op.round_wait('等待解锁提示关闭', wait=.4)
+    header = _map_header(op, screen)
+    if (title != ['新关卡解锁'] or not header or header[0] != '城郊幻境'
+            or ''.join(_words(op, screen, _menu(op, _UNLOCK_BODY))) != '城郊幻境简易常规困难高危'
+            or _words(op, screen, _menu(op, _UNLOCK_CONFIRM)) != ['确认']
+            or _unlock_focus(op, screen, _UNLOCK_CONFIRM) < .65
+            or _unlock_focus(op, screen, Rect(670, 622, 800, 673)) > .1
+            or _unlock_focus(op, screen, Rect(1120, 622, 1250, 673)) > .1):
+        return op.round_wait('未核验新关卡解锁提示，未操作', wait=.4)
+    if pad_driven(op.ctx):
+        if ''.join(_words(op, screen, _menu(op, _UNLOCK_FOOTER))) != 'A确定':
+            return op.round_wait('等待核验解锁提示按键', wait=.4)
+        sent = press(op.ctx, 'a')
+    else:
+        sent = op.ctx.controller.click(_menu(op, _UNLOCK_CONFIRM).center)
+    if not sent:
+        return op.round_retry('解锁提示输入未送达', wait=.5)
+    op._bagel_unlock_frame = op.last_screenshot_time
+    return op.round_wait('已确认城郊幻境解锁，等待重新核对选图', wait=.6)
+
+
+def map_selection(op, screen):
+    header = _map_header(op, screen)
+    return header if header and not map_obscured(op, screen) else None
+
+
+def map_card_center(op, screen):
+    """新列表的行距小于旧版。仅在目标卡名称吻合时使用新坐标。"""
+    card = _MAP_CARDS.get(op.map_name)
+    if card is not None:
+        rect = _menu(op, card)
+        if _words(op, screen, rect) == [op.map_name]:
+            return rect.center
+    return None
+
+
 def prepare_visible(op, screen):
     return ('预设组合' in _words(op, screen, _PREPARE_PRESET)
             and '前往空洞' in _words(op, screen, _PREPARE_GO))
 
 
+def _recommended_value(words: list[str], label: str) -> str | None:
+    # 金币可能把标签和数字分成两个 OCR 框。只接受完整金额，不能拼接截断或冲突的数字。
+    if len(words) == 2 and words[0].rstrip(':：') == label:
+        return words[1] if re.fullmatch(r'[0-9]{5,6}', words[1]) else None
+    if len(words) == 1:
+        # 原生 16:9 选图页的金币被 OCR 读成 ⚽，仅允许它出现在标签与完整金额之间。
+        coin = '⚽?' if label == '推荐装备价值' else ''
+        match = re.fullmatch(rf'{label}[:：]?{coin}([0-9]{{5,6}})', words[0])
+        if match:
+            return match[1]
+    return None
+
+
+def prepare_recommended_value(op, screen) -> str | None:
+    words = _words(op, screen, _menu(op, _PREPARE_VALUE))
+    # 城郊常规实帧的装备图标被读成了 ④。避开图标重读，两个完整金额必须一致。
+    if len(words) == 1 and words[0].startswith('④推荐价值'):
+        value = _recommended_value([words[0][1:]], '推荐价值')
+        if value is None:
+            return None
+        text = _words(op, screen, _menu(op, Rect(1643, 850, 1830, 895)))
+        return value if value == _recommended_value(text, '推荐价值') else None
+    return _recommended_value(words, '推荐价值')
+
+
 def handle_prepare_guide(op, screen):
     """推进已核验的备战引导，并取消自动启用助战物资。"""
-    hint = ''.join(_words(op, screen, _menu(op, Rect(1400, 20, 1870, 167))))
-    if '下一步' in hint:
-        for phrase in ('新增了', '原本的物资移入仓库', '可随时关闭预装备功能'):
-            if phrase in hint and (phrase != '新增了' or '助战物资' in hint and '预使用功能' in hint):
-                return _prepare_guide_step(op, phrase, 'a', '手柄推进助战物资引导')
-
+    # 先核验弹窗，防止过渡帧右上角残留的「下一步」触发默认聚焦的确认。
     offer = ''.join(_words(op, screen, _menu(op, Rect(620, 284, 1310, 365))))
-    if all(text in offer for text in ('是否确认自动开启', '助战物资', '预使用功能')):
-        cancel = _menu(op, Rect(675, 793, 952, 870))
-        confirm = _menu(op, Rect(971, 793, 1265, 870))
+    cancel = _menu(op, Rect(675, 793, 952, 870))
+    confirm = _menu(op, Rect(971, 793, 1265, 870))
+    offer_terms = ('是否确认自动开启', '助战物资', '预使用功能')
+    if any(text in offer for text in offer_terms):
+        if not all(text in offer for text in offer_terms):
+            return op.round_wait('等待核验助战物资弹窗', wait=.4)
         if '取消' not in _words(op, screen, cancel) or '确认' not in _words(op, screen, confirm):
             return op.round_wait('等待核验助战物资确认按钮', wait=.4)
         cancel_focus = _menu(op, Rect(714, 810, 930, 851))
@@ -198,15 +301,26 @@ def handle_prepare_guide(op, screen):
             return _prepare_guide_step(op, '聚焦取消', 'dpad_left', '手柄移到取消助战物资')
         return op.round_wait('等待核验助战物资取消焦点', wait=.4)
 
-    if '玩法引导' not in _words(op, screen, _menu(op, Rect(320, 218, 530, 303))):
-        return None
-    heading = set(_words(op, screen, _menu(op, Rect(350, 335, 790, 404))))
-    pages = set(_words(op, screen, _menu(op, Rect(900, 798, 1195, 874))))
-    if '战备审核' in heading and {'01/02', '下一页'}.issubset(pages):
-        return _prepare_guide_step(op, '战备引导第一页', 'dpad_right', '手柄翻到战备引导第二页')
-    if ('如何获得高价值物资' in heading and '02/02' in pages
-            and '返回' in _words(op, screen, _menu(op, Rect(905, 899, 1035, 963)))):
-        return _prepare_guide_step(op, '战备引导第二页', 'b', '手柄关闭已翻完的战备引导')
+    if '玩法引导' in _words(op, screen, _menu(op, Rect(320, 218, 530, 303))):
+        heading = set(_words(op, screen, _menu(op, Rect(350, 335, 790, 404))))
+        pages = set(_words(op, screen, _menu(op, Rect(900, 798, 1195, 874))))
+        # 末页灰色的「下一页」也能被读出，必须让页码和小标题同时指向同一页。
+        titles = heading & {'战备审核', '如何获得高价值物资'}
+        numbers = {text for text in pages if _CAPACITY.fullmatch(text)}
+        if titles == {'战备审核'} and numbers == {'01/02'} and '下一页' in pages:
+            return _prepare_guide_step(op, '战备引导第一页', 'dpad_right', '手柄翻到战备引导第二页')
+        if (titles == {'如何获得高价值物资'} and numbers == {'02/02'}
+                and '返回' in _words(op, screen, _menu(op, Rect(905, 899, 1035, 963)))):
+            return _prepare_guide_step(op, '战备引导第二页', 'b', '手柄关闭已翻完的战备引导')
+        return op.round_wait('等待核验战备引导页码', wait=.4)
+
+    hint = ''.join(_words(op, screen, _menu(op, Rect(1400, 20, 1870, 167))))
+    if '下一步' in hint:
+        for phrase in ('新增了', '原本的物资移入仓库', '可随时关闭预装备功能'):
+            if phrase in hint and (phrase != '新增了' or '助战物资' in hint and '预使用功能' in hint):
+                if '取消' in _words(op, screen, cancel) or '确认' in _words(op, screen, confirm):
+                    return op.round_wait('等待核验助战物资弹窗', wait=.4)
+                return _prepare_guide_step(op, phrase, 'a', '手柄推进助战物资引导')
     return None
 
 
@@ -215,8 +329,13 @@ def _prepare_guide_step(op, page, key, status):
     sent = op.__dict__.setdefault('_bagel_prepare_guide_actions', set())
     if page in sent:
         return op.round_wait('等待备战引导切换', wait=.4)
+    if not op._fresh_frame(op.__dict__.get('_bagel_menu_input_frame')):
+        return op.round_wait('等待备战引导新画面', wait=.4)
+    if not _pad_input_allowed(op):
+        return op.round_fail('备战引导中断，请重新核对焦点')
     if not press(op.ctx, key):
         return op.round_retry('备战引导输入未送达', wait=.5)
+    op._bagel_menu_input_frame = op.last_screenshot_time
     sent.add(page)
     return op.round_wait(status, wait=.6)
 
@@ -230,16 +349,49 @@ def prepare_containers(op, screen):
 
 
 def preset_panel_visible(op, screen):
-    return any(re.fullmatch(r'预设组合[(（][0-9]+/[0-9]+[)）]', word)
-               for word in _words(op, screen, _menu(op, _PRESET_TITLE)))
+    return screen is not None and preset_page(op, screen) is not None
 
 
-# 预设卡卡头几何，按 p12-preset-panel 实机帧（16:10 客户区采样）逆换算到 16:9 参考系，
-# 经 _menu 映射回当前客户区；只有 16:10 读数有实机帧核对（与 _PRESET_TITLE 同一 caveat）。
-# 卡 0 左缘 x=60，卡距 770；页脚按钮间距核对：覆盖预设 180→948→1732，与卡距一致。
-# 头带含序号/名称行与价值行；右卡常被屏幕右缘裁掉，仍按可见部分读。
+def without_prepare_shelf(op, screen, rows, text: str) -> str:
+    """只排除备战货架上实测的整行小字，中央的「修复×3」仍是风险提示。"""
+    if '修复' not in text or not prepare_visible(op, screen):
+        return text
+    # P12 的 16:10 货架最后一排有三格或四格。16:9 的入场提示区仅覆盖第二排。
+    for y, centers, names in (
+        (358, (262, 367, 470), ('生命', '生命', '修复')),
+        (358, (262, 367, 470, 575), ('生命', '生命', '生命', '修复')),
+        (581, (472, 574, 679, 782), ('修复', '生命', '生命', '生命')),
+        (706, (472, 574, 679, 782), ('生命', '生命', '修复', '修复')),
+    ):
+        line = sorted((row for row in rows if abs(row.center.y - y) <= 10), key=lambda row: row.center.x)
+        if len(line) != len(names):
+            continue
+        words = [norm_text(row.data) for row in line]
+        if all(abs(row.center.x - x) <= 8 and re.fullmatch(name + r'[×xX][1-3]', word)
+               for row, x, name, word in zip(line, centers, names, words)):
+            text = text.replace(''.join(words), '', 1)
+    return text
+
+
+def preset_dialog_visible(op, screen) -> bool:
+    """检查面板和备战页中央的弹窗，避开卡底常驻的「覆盖预设」按钮。"""
+    # 第三张卡移至中央时，右方空卡 x=1294 起会提示「点击覆盖预设」。
+    right = 1270 if preset_shifted(op, screen) else 1435
+    left = 210 if _menu_point(op, 0, 255)[1] > 265 else 420
+    rows = ocr_rows(op, screen, _menu(op, Rect(left, 255, right, 865)))
+    text = without_prepare_shelf(op, screen, rows, ''.join(norm_text(row.data) for row in rows))
+    return any(word in text for word in (
+        '取消', '确认', '确定', '是否', '请输入', '命名', '改名', '覆盖', '保存',
+        '消耗', '购买', '扣除', '扣款', '支付', '花费', '付费', '收费', '出售', '兑换', '使用道具',
+        '耐久', '修理', '维修', '修复', '不足', '替换',
+    ))
+
+
+# 16:9 实录中连续向右两次，第三张卡从 x=1626 移到 x=321。
+# 左移再右移后同一张卡回到 x=843，不能由卡名或标题数字推算横移。
 _PRESET_CARD_X0: int = 60
-_PRESET_CARD_PITCH: int = 770
+_PRESET_CARD_PITCH: int = 783
+_PRESET_SHIFTED_X0: int = 321
 _PRESET_CARD_WIDTH: int = 750
 _PRESET_CARD_HEADER_Y: tuple[int, int] = (160, 261)
 _PRESET_CARD_MAX: int = 3
@@ -247,45 +399,78 @@ _PRESET_CARD_MAX: int = 3
 _PRESET_HEADER_NOISE: frozenset[str] = frozenset({'LS', 'X', '×', '详情', 'x'})
 
 
+def preset_shifted(op, screen) -> bool:
+    """横移后高亮带跨过原两卡之间的空隙，且两端不再有高亮。"""
+    if getattr(screen, 'shape', None) != (1080, 1920, 3):
+        return False
+
+    def lit(left, right):
+        rect = _menu(op, Rect(left, 150, right, 163))
+        return focus_mask(screen[rect.y1:rect.y2, rect.x1:rect.x2]).mean() >= _PRESET_FOCUS_MIN
+
+    return lit(805, 830) and lit(362, 1024) and not lit(100, 235) and not lit(1120, 1435)
+
+
 def preset_page(op, screen) -> tuple[int, int] | None:
     """预设面板标题括号里的两个数字；面板不在或读不出时返回 None。
 
     注意：``(2/5)`` 的含义没有实机证据——可能是当前页/总页数，也可能是
     已应用件数/总件数，**不能当作可翻页的依据**。预设面板的 LS 键帽旁是
-    铅笔图标（改名键），面板没有任何已核验的翻页手段。本函数只作原始读数，
-    目前没有生产调用方。
+    铅笔图标（改名键），面板没有任何已核验的翻页手段。本函数只作原始读数。
     """
-    for word in _words(op, screen, _menu(op, _PRESET_TITLE)):
-        match = re.fullmatch(r'预设组合[(（]([0-9]+)/([0-9]+)[)）]', word)
-        if match is not None:
-            return int(match[1]), int(match[2])
-    return None
+    titles = [match for word in _words(op, screen, _menu(op, _PRESET_TITLE))
+              if (match := re.fullmatch(r'预设组合[(（]([0-9]+)/([0-9]+)[)）]', word))]
+    return (int(titles[0][1]), int(titles[0][2])) if len(titles) == 1 else None
+
+
+def _preset_short_name(op, screen, left: int) -> str:
+    """整条卡头 OCR 易漏单数字。只在名称栏放大补读，避开详情和价值。"""
+    rect = _menu(op, Rect(left + 20, 180, left + 240, 238))
+    crop = screen[rect.y1:rect.y2, rect.x1:rect.x2]
+    if not crop.size or not crop.any():
+        return ''
+    enlarged = cv2.resize(crop, None, fx=3, fy=3)
+    height, width = enlarged.shape[:2]
+    rows = ocr_rows(op, enlarged, Rect(0, 0, width, height), threshold=.9)
+    if len(rows) != 1:
+        return ''
+    text = norm_text(rows[0].data)
+    return text if re.fullmatch(r'[0-9]', text) else ''
 
 
 def preset_cards(op, screen) -> list[tuple[str, str]]:
     """当前页每张可见预设卡的（显示名, 价值）；读不到的字段为空串。
 
     未改名的卡显示序号（`0`、`1`）或默认名 `未命名方案`，读到的就是这个显示文本；
-    价值是卡头右侧的金币数，只作核对旁证，不作选择依据。
+    价值是卡头右侧的金币数，换装后须与武备、装备、道具合计一致。
     """
+    shifted = preset_shifted(op, screen)
     cards = []
     y1, y2 = _PRESET_CARD_HEADER_Y
-    for index in range(_PRESET_CARD_MAX):
-        x1 = _PRESET_CARD_X0 + index * _PRESET_CARD_PITCH
-        if x1 >= 1920 - 100:
-            break
-        band = _menu(op, Rect(x1, y1, min(x1 + _PRESET_CARD_WIDTH, 1920), y2))
+    if shifted:
+        # 保留逻辑位置。上一张卡只剩右侧价格，用于和移动前的读数交叉核对。
+        previous = _words(op, screen, _menu(op, Rect(143, y1, 276, y2)))
+        price = previous[0] if len(previous) == 1 and re.fullmatch(r'[1-9][0-9]{2,5}', previous[0]) else ''
+        cards.extend([('', ''), ('', price)])
+    for x1, x2 in _preset_card_edges(shifted):
+        band = _menu(op, Rect(x1, y1, x2, y2))
         rows = [row for row in ocr_rows(op, screen, band) if row.data]
         texts = [(norm_text(row.data), row) for row in rows]
-        values = [(text, row) for text, row in texts if re.fullmatch(r'[0-9]{3,}', text)]
-        value = max(values, key=lambda item: item[1].center.x)[0] if values else ''
+        # 数字名称、金币数和「详情」不能相互代替。多段名称不截取其中一段猜测。
+        name_end, _ = _menu_point(op, x1 + 255, y1)
+        values = [text for text, row in texts if row.center.x >= band.center.x
+                  and re.fullmatch(r'0|[1-9][0-9]{2,}', text)]
+        value = values[0] if len(values) == 1 else ''
         names = [
-            (text, row) for text, row in texts
-            if text and text not in _PRESET_HEADER_NOISE and not re.fullmatch(r'[0-9]{3,}', text)
+            text for text, row in texts if row.center.x < name_end and text
+            and text not in _PRESET_HEADER_NOISE and not re.fullmatch(r'[0-9]{3,}', text)
         ]
-        name = min(names, key=lambda item: item[1].center.x)[0] if names else ''
-        if name or value:
-            cards.append((name, value))
+        name = names[0] if len(names) == 1 else ''
+        if not names and (value or x2 == 1920):
+            name = _preset_short_name(op, screen, x1)
+        # Keep one result per physical slot. Compacting unread cards shifts the
+        # indices consumed by match_preset_card and can select a different card.
+        cards.append((name, value))
     return cards
 
 
@@ -337,11 +522,11 @@ _PRESET_FOCUS_BAND_Y: tuple[int, int] = (150, 163)
 _PRESET_FOCUS_MIN: float = 0.2
 
 
-def _preset_card_edges() -> list[tuple[int, int]]:
+def _preset_card_edges(shifted: bool = False) -> list[tuple[int, int]]:
     """一页内各卡的 16:9 参考系 (左缘, 右缘)；与 preset_cards 同一套卡几何。"""
     edges = []
     for index in range(_PRESET_CARD_MAX):
-        x1 = _PRESET_CARD_X0 + index * _PRESET_CARD_PITCH
+        x1 = (_PRESET_SHIFTED_X0 if shifted else _PRESET_CARD_X0) + index * _PRESET_CARD_PITCH
         if x1 >= 1920 - 100:
             break
         edges.append((x1, min(x1 + _PRESET_CARD_WIDTH, 1920)))
@@ -354,12 +539,14 @@ def preset_focused_card(op, screen) -> int | None:
     证据：`p12-preset-panel` 实机帧第 0 卡卡头有横贯卡宽的黄色高亮带
     （y≈192-202 密度 0.59），其余卡同一位置为 0.00。
 
-    TODO(unverified): 高亮带随焦点移动的行为（是否立刻切换、是否有动画）
-    没有实机帧；只保证静态下唯一聚焦卡可读。
+    16:9 第三张横移到中央时仍返回原逻辑序号 2。
     """
+    if getattr(screen, 'shape', None) != (1080, 1920, 3):
+        return None
+    shifted = preset_shifted(op, screen)
     hits = []
     y1, y2 = _PRESET_FOCUS_BAND_Y
-    for index, (x1, x2) in enumerate(_preset_card_edges()):
+    for index, (x1, x2) in enumerate(_preset_card_edges(shifted)):
         xa, ya = _menu_point(op, x1 + 20, y1)
         xb, yb = _menu_point(op, x2 - 20, y2)
         band = screen[floor(ya):ceil(yb), floor(xa):ceil(xb)]
@@ -367,67 +554,278 @@ def preset_focused_card(op, screen) -> int | None:
             continue
         if float(focus_mask(band).mean()) >= _PRESET_FOCUS_MIN:
             hits.append(index)
-    return hits[0] if len(hits) == 1 else None
+    if len(hits) != 1:
+        return None
+    index = hits[0]
+    # 右侧半张空卡也有「覆盖预设」。只认焦点卡自己右下的「应用预设」和绿色 A 键帽。
+    left = (_PRESET_SHIFTED_X0 if shifted else _PRESET_CARD_X0) + index * _PRESET_CARD_PITCH
+    if left + 745 > 1920:
+        return None
+    action = _menu(op, Rect(left + 450, 850, left + 745, 950))
+    labels = _words(op, screen, action)
+    if labels.count('应用预设') != 1 or any('覆盖' in word or '改名' in word for word in labels):
+        return None
+    key = _menu(op, Rect(left + 470, 882, left + 528, 918))
+    glyph = screen[key.y1:key.y2, key.x1:key.x2]
+    if not glyph.size or cv2.countNonZero(cv2.inRange(glyph, (0, 130, 35), (90, 255, 180))) < 40:
+        return None
+    return index + 2 if shifted else index
+
+
+def preset_slot_centers(op, index: int):
+    """仅在目标卡完整显示时读取。武备在每个头像的右方。"""
+    from onedragon.base.geometry.point import Point
+    offset = _PRESET_SHIFTED_X0 - _PRESET_CARD_X0 if index == 2 else index * _PRESET_CARD_PITCH
+    centers = ((357, 412), (357, 568), (357, 725),
+               (505, 400), (607, 400), (709, 400),
+               (530, 613), (684, 613), (530, 742), (684, 742))
+    return tuple(Point(round(x), round(y)) for x, y in (
+        _menu_point(op, cx + offset, cy) for cx, cy in centers
+    ))
+
+
+def preset_item_quantity(op, screen, center) -> int | None:
+    """卡片道具格下方是单行数字，先裁出完整字符，避免取到其它格数量。"""
+    _, y = _menu_point(op, 960, 595)
+    y = center.y + round(y - 540)
+    crop = screen[y - 13:y + 13, center.x - 20:center.x + 20]
+    if crop.shape != (26, 40, 3):
+        return None
+    text = norm_text(op.ctx.ocr_service.ocr_matcher.run_ocr_single_line(crop))
+    return int(text) if re.fullmatch(r'[1-9][0-9]?', text) else None
+
+
+def prepare_preset_quantities(op, screen, occupied) -> tuple[int | None, ...]:
+    """备战页的道具名称和数量同一行。读取乘号后的数量，保留空槽位置。"""
+    counts = []
+    for active, (x, y) in zip(occupied, ((1546, 560), (1710, 560), (1546, 700), (1710, 700))):
+        if not active:
+            counts.append(None)
+            continue
+        words = _words(op, screen, _menu(op, Rect(x - 70, y - 17, x + 70, y + 17)))
+        match = re.fullmatch(r'[\u4e00-\u9fff]+[×xX]([1-9][0-9]?)', ''.join(words))
+        counts.append(int(match[1]) if match else None)
+    return tuple(counts)
+
+
+def prepare_preset_value(op, screen) -> int | None:
+    """三项分别为武备、装备、道具价值，均需唯一读到。"""
+    total = 0
+    for rect in (Rect(1285, 170, 1389, 225), Rect(1700, 170, 1816, 225), Rect(1700, 395, 1816, 451)):
+        amounts = [word for word in _words(op, screen, _menu(op, rect)) if re.fullmatch(r'0|[1-9][0-9]{2,5}', word)]
+        if len(amounts) != 1:
+            return None
+        total += int(amounts[0])
+    return total
+
+
+def _pad_input_allowed(op):
+    from zzz_od.application.bagel.defs import pad_driven
+    return (getattr(op, '_resume_check', False) is not True
+            and op.ctx.run_context.is_context_running and pad_driven(op.ctx))
 
 
 def open_presets(op, screen):
     """Held X opens the presets; a short X on a focused agent removes that agent, so leave the agent column first."""
+    from zzz_od.application.bagel.vision.screen import zero_containers
+
+    if getattr(screen, 'shape', None) != (1080, 1920, 3):
+        return op.round_retry('未取得预设画面，未操作', wait=.5)
+    if preset_dialog_visible(op, screen):
+        return op.round_fail('检测到预设操作提示，停止并保留现场')
     if preset_panel_visible(op, screen):
         return op.round_success('已打开预设组合')
     if not prepare_visible(op, screen):
         return op.round_retry('未核验备战页，未操作', wait=.5)
-    if '取消出战' in _words(op, screen, _menu(op, _PREPARE_AGENT_ACTION)):
-        return _step(op, '_bagel_preset_focus_steps', 'dpad_right', '手柄离开代理人槽')
-    if bump(op, '_bagel_preset_steps', 3):
-        return op.round_fail('长按 X 未打开预设组合')
+    if not zero_containers(prepare_containers(op, screen)):
+        return op.round_fail('打开预设前未能确认背包与安全箱为空，停止并保留现场')
+    # 焦点移动和长按都只发一次，避免在迟到的面板上补发 X（详情）或方向键。
+    if op.__dict__.get('_bagel_preset_steps', 0):
+        if bump(op, '_bagel_preset_steps', 3):
+            return op.round_fail('长按 X 未打开预设组合')
+        return op.round_wait('等待预设组合', wait=.8)
+    focus = _prepare_focus(op, screen)
+    agent = '取消出战' in _words(op, screen, _menu(op, _PREPARE_AGENT_ACTION))
+    if not _pad_input_allowed(op):
+        return op.round_fail('预设选择中断，停止并保留现场')
+    if focus is None:
+        return op.round_retry('未核验备战焦点，未操作', wait=.5)
+    in_agent_column = focus[0] < _menu_point(op, 1300, 0)[0]
+    if agent != in_agent_column:
+        return op.round_retry('备战焦点与按键提示不符，未操作', wait=.5)
+    if agent:
+        if bump(op, '_bagel_preset_focus_steps', 1):
+            return op.round_fail('未核验焦点离开代理人槽，停止并保留现场')
+        if not press(op.ctx, 'dpad_right'):
+            return op.round_fail('预设方向输入未确认送达，停止并保留现场')
+        return op.round_wait('手柄离开代理人槽', wait=.6)
+    op._bagel_preset_steps = 1
     if not press(op.ctx, 'x', 1.0):
-        return op.round_retry('手柄输入未送达', wait=.5)
+        return op.round_fail('打开预设输入未确认送达，停止并保留现场')
     return op.round_wait('等待预设组合', wait=.8)
 
 
-def _prepare_focus(op, screen):
+def _prepare_focus_boxes(op, screen):
     slots = _menu(op, _PREPARE_SLOTS)
     area = screen[slots.y1:slots.y2, slots.x1:slots.x2]
     _, _, stats, _ = cv2.connectedComponentsWithStats(focus_mask(area).astype('uint8'))
-    boxes = [(x + slots.x1, y + slots.y1, w, h) for x, y, w, h, _ in stats[1:] if w > 100 and h > 100]
+    return [(x + slots.x1, y + slots.y1, w, h) for x, y, w, h, _ in stats[1:] if w > 100 and h > 100]
+
+
+def _prepare_focus(op, screen):
+    boxes = _prepare_focus_boxes(op, screen)
     return boxes[0] if len(boxes) == 1 else None
 
 
+def prepare_unload_focus(op, screen):
+    """把四边黄框映射到已知槽位，框线脉动不影响连续帧比较。"""
+    return _prepare_slot_center(op, screen, _prepare_focus(op, screen))
+
+
+def _prepare_slot_center(op, screen, box):
+    from zzz_od.application.bagel.operation.clear_loadout import LOADOUT_CENTERS
+
+    if box is None:
+        return None
+    x, y, w, h = box
+    if not 110 <= h <= 180:
+        return None
+    mask = focus_mask(screen[y:y + h, x:x + w])
+    if mask.mean() > .5 or any(side.mean() < .35 for side in (mask[:7], mask[-7:], mask[:, :7], mask[:, -7:])):
+        return None
+    # 实帧的代理人槽宽 273–274，武备、装备、道具槽分别约 109、113、170。
+    if 255 <= w <= 290:
+        centers = ((1169, slot.y) for slot in LOADOUT_CENTERS[:3])
+    elif 150 <= w <= 185:
+        centers = (slot.tuple() for slot in LOADOUT_CENTERS[6:])
+    elif w <= 130:
+        centers = (slot.tuple() for slot in LOADOUT_CENTERS[:6])
+    else:
+        return None
+    for center in centers:
+        cx, cy = _menu_point(op, *center)
+        if abs(cx - (x + w / 2)) <= 18 and abs(cy - (y + h / 2)) <= 30:
+            return center
+    return None
+
+
+def unload_dialog_visible(op, screen):
+    # 备战页左侧的货架可出现「修复×3」；仅检查货架与右侧武备之间的弹窗区。
+    text = ''.join(_words(op, screen, _menu(op, Rect(840, 255, 1290, 870))))
+    return any(word in text for word in (
+        '取消', '确认', '确定', '是否', '不足', '消耗', '购买', '支付', '出售', '丢弃',
+        '替换', '修复', '修理', '耐久', '放入背包', '放入安全箱', '获取途径', '已满',
+    ))
+
+
+def prepare_storage_focus(op, screen, values):
+    """区分右侧槽位、右下容器总览与左侧背包。只有左侧焦点会显示长按 X。"""
+    from zzz_od.application.bagel.vision.screen import complete_containers
+
+    if (getattr(screen, 'shape', None) != (1080, 1920, 3) or _menu_point(op, 0, 0) != (0, 0)
+            or not complete_containers(values)
+            or not prepare_visible(op, screen) or unload_dialog_visible(op, screen)):
+        return None
+    boxes = _prepare_focus_boxes(op, screen)
+    mask = focus_mask(screen[78:780, 190:858]).astype('uint8')
+    stats = cv2.connectedComponentsWithStats(mask)[2]
+    grids = [(x, y) for x, y, w, h, area in stats[1:]
+             if 98 <= w <= 114 and 113 <= h <= 128 and 900 <= area <= 3200]
+    # 切换栏位时左右可能同时高亮，右侧多个框也不能当成左栏独占焦点。
+    if len(boxes) + len(grids) != 1:
+        return None
+    if boxes:
+        slot = _prepare_slot_center(op, screen, boxes[0])
+        if slot is not None:
+            return slot
+    # 16:9 原生备战页的左栏与右侧总览各有一组读数，遮挡时不能只用其中一组。
+    backpack = ''.join(_words(op, screen, Rect(190, 30, 490, 90)))
+    safe = ''.join(_words(op, screen, Rect(190, 780, 500, 840)))
+    if (not re.fullmatch(r'背包[（(]' + values['背包数量'] + r'[)）]', backpack)
+            or not re.fullmatch(r'国?安全箱[（(]' + values['安全箱数量'] + r'[)）]', safe)):
+        return None
+    labels = _words(op, screen, Rect(185, 980, 450, 1078))
+    footer = _words(op, screen, Rect(1260, 1000, 1915, 1075))
+    if '选择' not in footer or '返回' not in footer:
+        return None
+    if boxes:
+        x, y, w, h = boxes[0]
+        edges = focus_mask(screen[y:y + h, x:x + w])
+        if (labels == ['前往仓库'] and abs(x - 1449) <= 5 and abs(y - 741) <= 5
+                and abs(w - 368) <= 6 and abs(h - 101) <= 4 and edges.mean() < .4
+                and all(side.mean() > .35 for side in (edges[:7], edges[:, :7], edges[:, -7:]))):
+            return '总览'
+        return None
+    if (abs(grids[0][0] - 23) > 5 or abs(grids[0][1] - 11) > 5
+            or labels not in (['X', '前往仓库'], ['前往仓库'])):
+        return None
+    # 键鼠 B 和未选中时的相同文字均没有蓝色 X 和上方白色三角。
+    icon = screen[1008:1041, 204:234]
+    blue = (icon[:, :, 0] < 80) & (icon[:, :, 1] > 115) & (icon[:, :, 2] > 180)
+    marker = screen[994:1006, 205:231].min(axis=2) > 210
+    if 80 <= blue.sum() <= 220 and 30 <= marker.sum() <= 85:
+        return '背包'
+    return None
+
+
 def unload_slot(op, screen, center):
-    """Short X on the focused, occupied slot sends it to storage; Y on the same slot would sell it."""
+    """调用方已核对容器、弹窗与两帧稳定性。代理人上的 X 是取消出战。"""
+    from zzz_od.application.bagel.operation.transfer import carried_slot_state
+
     if not prepare_visible(op, screen):
         return op.round_retry('未核验备战页，未操作', wait=.5)
-    box = _prepare_focus(op, screen)
-    if box is None:
+    focus = prepare_unload_focus(op, screen)
+    if focus is None:
         return op.round_retry('未核验备战焦点，未操作', wait=.5)
-    x, y, w, h = box
-    cx, cy = _menu_point(op, center.x, center.y)
-    in_column, in_row = x <= cx <= x + w, y <= cy <= y + h
-    if not (in_column and in_row):
+    if focus != center.tuple():
         if bump(op, '_bagel_unload_focus_steps', 10):
             return op.round_fail('手柄焦点未能移到待卸槽位')
-        key = (('dpad_right' if cx > x else 'dpad_left') if not in_column
-               else ('dpad_down' if cy > y else 'dpad_up'))
+        # 装备三列、道具两列，按横轴优先会在两件道具间来回移动，无法到达中间装备。
+        dx, dy = center.x - focus[0], center.y - focus[1]
+        key = (('dpad_right' if dx > 0 else 'dpad_left') if focus[0] < 1300 or abs(dx) >= abs(dy)
+               else ('dpad_down' if dy > 0 else 'dpad_up'))
+        if op.pause_generation or not op.ctx.run_context.is_context_running:
+            return op.round_fail('卸装已暂停，请重新核对战备')
         if not press(op.ctx, key):
-            return op.round_retry('手柄输入未送达', wait=.5)
+            return op.round_fail('移动焦点输入未确认送达，停止并保留现场')
+        op._bagel_unload_origin = focus
         return op.round_wait('手柄移动备战焦点', wait=.6)
-    if '放入仓储枢纽' not in _words(op, screen, _menu(op, _PREPARE_UNLOAD)):
+    if focus[0] < 1300 or carried_slot_state(screen, center) is not True:
+        return op.round_fail('未核验焦点槽位有物品，未操作')
+    footer = ''.join(_words(op, screen, _menu(op, _PREPARE_UNLOAD)))
+    if not re.fullmatch('[Xx×]?放入仓储枢纽', footer):
         return op.round_fail('焦点槽位没有「放入仓储枢纽」，未操作')
+    if '取消出战' in _words(op, screen, _menu(op, _PREPARE_AGENT_ACTION)):
+        return op.round_fail('备战焦点与代理人按键提示冲突，未操作')
+    if op.pause_generation or not op.ctx.run_context.is_context_running:
+        return op.round_fail('卸装已暂停，请重新核对战备')
     if not press(op.ctx, 'x'):
-        return op.round_retry('手柄输入未送达', wait=.5)
+        return op.round_fail('卸装输入未确认送达，停止并保留现场')
     op.__dict__['_bagel_unload_focus_steps'] = 0
     return op.round_success('手柄请求卸下')
 
 
-def _step(op, counter, key, status):
-    if bump(op, counter, 6):
+def _step(op, counter, key, status, *, limit=6):
+    stamp = op.__dict__.get('_bagel_menu_input_frame')
+    current = op.last_screenshot_time
+    if (type(current) not in (float, int) or not isfinite(current)
+            or (stamp is not None and current <= stamp)):
+        return op.round_wait('等待贝果菜单刷新', wait=.4)
+    if bump(op, counter, limit):
         return op.round_fail(f'{status}未生效')
     if not press(op.ctx, key):
         return op.round_retry('手柄输入未送达', wait=.5)
+    op._bagel_menu_input_frame = current
     return op.round_wait(status, wait=.6)
 
 
 def open_map(op, screen):
+    switched = op.__dict__.get('_bagel_hub_pad_frame')
+    if switched is not None and op.last_screenshot_time <= switched:
+        return op.round_wait('等待哨站手柄焦点', wait=.4)
+    unlock = handle_map_unlock(op, screen)
+    if unlock is not None:
+        return unlock
     if map_selection(op, screen) is not None:
         return op.round_success('已到贝果选图')
     if not hub_visible(op, screen):
@@ -438,28 +836,63 @@ def open_map(op, screen):
     area = screen[_HUB_GO.y1:_HUB_GO.y2, _HUB_GO.x1:_HUB_GO.x2]
     _, _, stats, _ = cv2.connectedComponentsWithStats(focus_mask(area).astype('uint8'))
     if not any(275 < w < 400 and 95 < h < 160 and area > 1400 for _, _, w, h, area in stats[1:]):
+        # 插入手柄后哨站仍停留在键鼠界面。实测右键可唤出手柄焦点，只尝试一次。
+        if (switched is None and not op.__dict__.get('_bagel_hub_go')
+                and _words(op, screen, _menu(op, Rect(1240, 10, 1550, 90))) == ['哨站后勤']
+                and not _words(op, screen, _menu(op, Rect(1600, 994, 1910, 1075)))
+                and not map_obscured(op, screen)):
+            if not press(op.ctx, 'dpad_right'):
+                return op.round_retry('手柄输入未送达', wait=.5)
+            op._bagel_hub_pad_frame = op.last_screenshot_time
+            return op.round_wait('已切换手柄，等待核对前往空洞焦点', wait=.6)
         return op.round_retry('未核验「前往空洞」焦点，未操作', wait=.5)
     return _step(op, '_bagel_hub_go', 'a', '手柄打开贝果选图')
 
 
 def choose_map(op, screen):
+    if op.map_name not in _MAP_CARDS:
+        return op.round_fail(f'不支持选择地图 {op.map_name}')
     current = map_selection(op, screen)
     if current is None:
         return op.round_retry('未核验选中地图，未操作', wait=.5)
     if current[0] == op.map_name:
         return op.round_success(f'已核对{op.map_name}')
-    return _step(op, '_bagel_map_steps', 'dpad_down' if op.map_name == _MAPS[1] else 'dpad_up',
-                 f'手柄选择{op.map_name}')
+    down = _MAP_ORDER.index(current[0]) < _MAP_ORDER.index(op.map_name)
+    return _step(op, '_bagel_map_steps', 'dpad_down' if down else 'dpad_up', f'手柄选择{op.map_name}')
+
+
+def difficulty_lock_status(op, screen, current):
+    # Only the central panel describes the selected tier. Other tabs can show LOCKED.
+    order = tuple(_LEVELS.values())
+    if current[0] != op.map_name or order.index(current[1]) > order.index(op.difficulty):
+        return None
+    words = _words(op, screen, _MAP_LOCK)
+    reason = next((word for word in words if '首要委托' in word and '解锁' in word), None)
+    if not reason and not any(re.fullmatch(r'.?LOCKED', word, re.I) for word in words):
+        return None
+    status = f'{op.map_name}·{current[1]}未解锁'
+    if current[1] != op.difficulty:
+        status += f'，无法切换至{op.difficulty}'
+    return f'{status}：{reason}' if reason else status
 
 
 def choose_difficulty(op, screen):
+    from zzz_od.application.bagel.defs import DIFFICULTY_RECOMMENDED_VALUES
+
     current = map_selection(op, screen)
-    if current is None or current[0] != op.map_name:
+    if current is None or current[0] != op.map_name or op.map_name not in _MAP_CARDS:
         return op.round_retry('未核验选中地图与难度，未操作', wait=.5)
+    locked = difficulty_lock_status(op, screen, current)
+    if locked:
+        return op.round_fail(locked)
+    # 切换页签时等级和金额可能不同步。只与当前页签核对，目标难度可能还隔着一档。
+    # 简易、部分旧画面无推荐金额，仍可依等级选图；进局前再强制核验备战页的数字。
+    words = _words(op, screen, _menu(op, _MAP_VALUE))
+    if words:
+        value = _recommended_value(words, '推荐装备价值')
+        if value is None or value != DIFFICULTY_RECOMMENDED_VALUES.get(current[1]):
+            return op.round_retry(f'未核验{current[1]}推荐装备价值，未操作', wait=.5)
     if current[1] == op.difficulty:
-        for word in _words(op, screen, _MAP_LOCK):
-            if '首要委托' in word and '解锁' in word:
-                return op.round_fail(f'{op.map_name}·{op.difficulty}未解锁：{word}')
         if '前往备战' not in _words(op, screen, _MAP_READY):
             return op.round_retry('未核验「前往备战」，未操作', wait=.5)
         return op.round_success(f'已核对{op.map_name}·{op.difficulty}')
@@ -476,6 +909,14 @@ def open_prepare(op, screen):
     return _step(op, '_bagel_prepare_steps', 'a', '手柄打开贝果备战')
 
 
+def return_to_map(op, screen):
+    if map_selection(op, screen) is not None:
+        return op.round_success()
+    if not prepare_visible(op, screen):
+        return op.round_retry('等待备战返回选图', wait=.5)
+    return _step(op, '_bagel_prepare_back', 'b', '手柄从备战返回选图', limit=3)
+
+
 def confirm_focused_dialog(op, screen, status, retry_status='未核验贝果入场提示，未操作'):
     """Send A only when the confirm button, not cancel, is uniquely highlighted."""
     if ('取消' not in _words(op, screen, _ENTRY_CANCEL)
@@ -486,18 +927,86 @@ def confirm_focused_dialog(op, screen, status, retry_status='未核验贝果入�
     confirm = screen[_ENTRY_CONFIRM.y1:_ENTRY_CONFIRM.y2, _ENTRY_CONFIRM.x1:_ENTRY_CONFIRM.x2]
     if focus_mask(confirm).mean() < .35 or focus_mask(cancel).mean() >= .1:
         return op.round_retry('未核验入场确认焦点，未操作', wait=.25)
+    if not _pad_input_allowed(op):
+        return op.round_fail('手柄确认中断，停止并保留现场')
     if not press(op.ctx, 'a'):
+        if getattr(op, '_entry_use_pad', None) is True:
+            return op.round_fail('手柄入场确认未送达，停止并保留现场')
         return op.round_retry('手柄输入未送达', wait=.25)
     return op.round_success(status)
+
+
+def _prepare_start_key_visible(op, screen):
+    """手柄与键鼠共用备战文字，只有手柄的「前往空洞」左侧有三横线键帽。"""
+    if getattr(screen, 'shape', None) != (1080, 1920, 3):
+        return False
+    # 旧版和第四赛季的键帽横向相差 15 像素，16:10 实帧的中心上移至 y=883。
+    rect = _menu(op, Rect(1565, 909, 1619, 937))
+    part = screen[rect.y1:rect.y2, rect.x1:rect.x2]
+    mask = cv2.inRange(part, (165, 165, 165), (255, 255, 255))
+    stats = cv2.connectedComponentsWithStats(mask)[2]
+    lines = sorted((y + h / 2, x + w / 2) for x, y, w, h, area in stats[1:]
+                   if 16 <= w <= 21 and 1 <= h <= 4 and area >= 16)
+    if len(lines) != 3:
+        return False
+    (top, left), (middle, center), (bottom, right) = lines
+    return (4 <= middle - top <= 7 and 4 <= bottom - middle <= 7
+            and abs(middle - part.shape[0] / 2) <= 2
+            and max(abs(left - center), abs(right - center)) <= 1
+            and any(abs(center + rect.x1 - x) <= 2 for x in (1584, 1599)))
 
 
 def start_from_prepare(op, screen):
     """Start is the entry shortcut; X can cancel a selected agent instead."""
     if not prepare_visible(op, screen):
         return op.round_retry('未核验备战页，未操作', wait=.5)
+    value = prepare_recommended_value(op, screen)
+    if value is None:
+        return op.round_retry('未读清备战推荐价值，未操作', wait=.5)
+    if value != op.target_recommended_value:
+        return op.round_fail(f'备战推荐价值 {value} 与{op.difficulty}的 {op.target_recommended_value} 不符，停止入场')
+    if not _pad_input_allowed(op):
+        return op.round_fail('手柄入场中断，请重新核对选图与携带')
+    if not _prepare_start_key_visible(op, screen):
+        return op.round_retry('未识别手柄出发按键，未操作', wait=.5)
     if not press(op.ctx, 'start'):
-        return op.round_retry('手柄输入未送达', wait=.5)
+        return op.round_fail('手柄入场请求未送达，停止并保留现场')
     return op.round_success('手柄请求入场')
+
+
+def investment_controls(op, screen):
+    """仅接受录像中三处文字同时完整、唯一的投资页，不用模糊匹配授权点击。"""
+    controls = {}
+    for name, text in (('投资标题', '投资金额'), ('投资最小值', 'MIN'), ('零投资前往空洞', '前往空洞')):
+        area = op.ctx.screen_loader.get_area('贝果-入场确认', name)
+        if area is None:
+            return None
+        rows = ocr_rows(op, screen, area.pc_rect, crop_first=True)
+        if len(rows) != 1 or norm_text(rows[0].data) != text or not in_rect(rows[0].center, area.pc_rect):
+            return None
+        controls[name] = rows[0].center
+    return controls
+
+
+def run_map_visible(op, screen):
+    """手柄的图例在键鼠识别框左侧，16:10 的顶栏还会整体下移。"""
+    return (getattr(screen, 'shape', None) == (1080, 1920, 3)
+            and '图例' in _words(op, screen, _RUN_MAP_HEADER))
+
+
+def opening_map_back(op, screen):
+    """局中大地图和撤离过渡也有图例及任务页签，只有开局显示「即将开始」。"""
+    header = _words(op, screen, _RUN_MAP_HEADER)
+    timers = [match[1] for word in header if (match := re.fullmatch(r'即将开始00[:：]([0-5][0-9])', word))]
+    if header.count('图例') != 1 or len(timers) != 1 or int(timers[0]) <= 2:
+        return None
+    if _words(op, screen, _RUN_MAP_TABS) != ['任务', '愿望单']:
+        return None
+    back = _menu(op, _RUN_MAP_BACK)
+    arrow = screen[back.y1:back.y2, back.x1:back.x2]
+    # 键鼠两种画幅下红色箭头占约 20% 至 25%。箭头消失或整块变色时等待自动关图。
+    red = cv2.inRange(arrow, (90, 0, 0), (255, 75, 75))
+    return back.center if .12 <= cv2.countNonZero(red) / red.size <= .32 else None
 
 
 def field_visible(op, screen):
@@ -527,6 +1036,11 @@ def result_title(op, screen):
     """
     words = _words(op, screen, _RESULT_TITLE)
     titles = [title for title in _RESULT_TITLES if any(title in word for word in words)]
+    # 风蚀公路结算标题的末字母在窄框里持续误读为 U，扩框重读仍须完整命中 VICTORY。
+    if not titles and 'VICTORU' in words:
+        wide = _words(op, screen, _RESULT_TITLE_WIDE)
+        if any('VICTORY' in word for word in wide) and not any('DEFEAT' in word for word in wide):
+            titles = ['VICTORY']
     if len(titles) != 1 or '地图' not in _words(op, screen, _RESULT_MAP):
         return None
     return titles[0]
@@ -539,6 +1053,22 @@ def result_continue_visible(op, screen):
 def warehouse_visible(op, screen):
     return ('长按入库' in _words(op, screen, _WAREHOUSE_DEPOSIT)
             and '返回研究站' in _words(op, screen, _WAREHOUSE_RETURN))
+
+
+def prepare_warehouse_visible(op, screen):
+    """仅接受有长按 A 和普通返回的仓库。结算、筛选或确认页不沿用备战操作。"""
+    if (getattr(screen, 'shape', None) != (1080, 1920, 3) or _menu_point(op, 0, 0) != (0, 0)
+            or _words(op, screen, _WAREHOUSE_DEPOSIT) not in (['长按入库'], ['A', '长按入库'])):
+        return False
+    footer = _words(op, screen, Rect(1580, 980, 1915, 1065))
+    if footer not in (['返回'], ['B', '返回']) or not warehouse_capacity(op, screen):
+        return False
+    # 长按入库的 A 和白色长按标记沿用 16:9 结算仓库实帧，备战仓库仍待实测。
+    icon = screen[1008:1040, 204:234]
+    green = (icon[:, :, 0] < 100) & (icon[:, :, 1] > 135) & (icon[:, :, 2] < 185)
+    marker = screen[994:1008, 204:231].min(axis=2) > 205
+    return (80 <= green.sum() <= 220 and 30 <= marker.sum() <= 85
+            and not unload_dialog_visible(op, screen))
 
 
 def exit_from_pause(op, screen):

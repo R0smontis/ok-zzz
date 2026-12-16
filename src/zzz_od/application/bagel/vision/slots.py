@@ -17,6 +17,8 @@ from onedragon.utils import cv2_utils
 from ..defs import RESOURCE_ROOT
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from cv2.typing import MatLike
 
 # 古怪试炼的 1080p 标准图：结果卡片外框约 92x109，列距约 101、行距 121。
@@ -28,11 +30,16 @@ _RESULT_YS: tuple[int, ...] = (256, 377)
 # 即 256 减 11），「全部拾取」按钮在 y≈343；电子保险箱这类大容器有两排，
 # 按钮在 y≈501。排数由按钮位置判定，见 store 的 _result_rows。
 _RESULT_YS_BY_ROWS: dict[int, tuple[int, ...]] = {1: (256,), 2: _RESULT_YS}
+# 录像 B 的 1152×720 面板归一化后行距为 108px，单排与双排共用首行。
+_TALL_RESULT_XS = (1345, 1446, 1547, 1648, 1749)
+_TALL_RESULT_YS = (232, 340)
 _SAFE_XS: tuple[int, ...] = (259, 360, 461, 562, 663)
 _SAFE_Y: int = 898
 SAFE_SLOT_CENTERS: tuple[Point, ...] = tuple(Point(x, _SAFE_Y) for x in _SAFE_XS)
 # 仓库安全箱的位置与局内不同，启动转存、结算及空箱核验共用这一组。
 WAREHOUSE_SAFE_CENTERS: tuple[Point, ...] = tuple(Point(x, 897) for x in (267, 371, 475, 579, 683))
+# 16:10 画面内居中的 16:9 仓库有上下各 54 像素黑边，格心和格高均不同。
+_LETTERBOX_SAFE_CENTERS = tuple(Point(x, 859) for x in (259, 363, 467, 571, 675))
 # 卡片 90 宽、列间距 10，采样窗取半边 32（64x64）刚好落在卡片内部。
 _SLOT_HALF: int = 32
 # 实测：空槽灰度标准差 2.98–3.00，其中带时钟图标的闲置槽也只有 5.54；
@@ -70,11 +77,43 @@ _ITEM_MAX_CHANNEL: int = 240
 _LOADING_MAX_CHANNEL: int = 40
 
 
+def _tall_result_columns(bounds: Iterable[tuple[int, int, int, int]]) -> tuple[set[int], set[int]]:
+    """按 16:10 面板实测的外框尺寸、列距和行距去重。"""
+    columns: tuple[set[int], set[int]] = (set(), set())
+    for x, y, width, height in bounds:
+        if not (88 <= width <= 98 and 95 <= height <= 100):
+            continue
+        cx = 1290 + x + (width - 1) / 2
+        cy = 170 + y + (height - 1) / 2
+        for row, expected_y in enumerate(_TALL_RESULT_YS):
+            if abs(cy - expected_y) <= 2:
+                columns[row].update(col for col in _TALL_RESULT_XS if abs(cx - col) <= 3)
+    return columns
+
+
+def _compressed_result_columns(gray: MatLike) -> tuple[int, int]:
+    """录像 A 的 16:9 面板底边很暗，轮廓断开时逐格核对四边的明暗方向。"""
+    # 在 y=245/366 的两排上避开圆角，各取中间 61 像素。底边的灰度差可低至 4，
+    # 只有四边各自过半的像素都吻合才算一列，不能仅凭某一条亮线确认整排。
+    x = np.asarray(_RESULT_XS)[None, :, None] - 1290
+    y = np.asarray(_RESULT_YS)[:, None, None] - 11 - 170
+    line = np.arange(-30, 31)
+    pixels = gray.astype(np.int16)
+    edges = (
+        pixels[y - 52, x + line] - pixels[y - 55, x + line] >= 16,
+        pixels[y + 51, x + line] - pixels[y + 55, x + line] >= 4,
+        pixels[y + line, x - 42] - pixels[y + line, x - 48] >= 12,
+        pixels[y + line, x + 42] - pixels[y + line, x + 48] >= 12,
+    )
+    columns = np.all(np.count_nonzero(edges, axis=-1) > len(line) // 2, axis=0)
+    return int(columns[0].sum()), int(columns[1].sum())
+
+
 def locate_result_centers(screen: MatLike, rows: int = 2) -> tuple[Point, ...] | None:
     """在新赛季面板的有限范围内按外框确认格心。
 
-    每排至少三个不同列的完整外框须支持同一纵向偏移。只校正已知面板的
-    小幅上下位移，不搜索任意位置；旧赛季面板、遮挡或过渡不能回退到固定格心。
+    每排至少三个不同列的外框须支持同一纵向偏移。只校正已知面板的
+    小幅上下位移，或核对 16:10 版式的列距、行距和外框高度。
 
     Args:
         screen: 框架截图，RGB，须已缩放到 1080p。
@@ -85,17 +124,22 @@ def locate_result_centers(screen: MatLike, rows: int = 2) -> tuple[Point, ...] |
         return None
     gray = cv2.cvtColor(screen[170:445, 1290:1820], cv2.COLOR_RGB2GRAY)
     contours, _ = cv2.findContours(cv2.Canny(gray, 40, 100), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    bounds = list(map(cv2.boundingRect, contours))
+    tall_columns = _tall_result_columns(bounds)
     candidates: list[tuple[int, int, float, int]] = []
-    for contour in contours:
-        x, y, width, height = cv2.boundingRect(contour)
+    for x, y, width, height in bounds:
         if not (88 <= width <= 98 and 105 <= height <= 115):
             continue
         cx = 1290 + x + (width - 1) / 2
         cy = 170 + y + (height - 1) / 2
         column = min(range(5), key=lambda index: abs(cx - _RESULT_XS[index]))
+        if abs(cx - _RESULT_XS[column]) > 4:
+            continue
+        if rows == 1 and -16 <= cy - _RESULT_YS[1] <= 4:
+            return None
         row = min(range(len(ys)), key=lambda index: abs(cy - ys[index]))
         offset = cy - ys[row]
-        if abs(cx - _RESULT_XS[column]) <= 4 and -16 <= offset <= 4:
+        if -16 <= offset <= 4:
             candidates.append((row, column, offset, abs(width - 92) + abs(height - 109)))
     best: dict[tuple[int, int], tuple[float, int]] = {}
     best_rank: tuple[int, int] = (0, 0)
@@ -112,8 +156,26 @@ def locate_result_centers(screen: MatLike, rows: int = 2) -> tuple[Point, ...] |
         rank = (len(group), -sum(value[1] for value in group.values()))
         if rank > best_rank:
             best, best_rank = group, rank
-    if not best:
-        return None
+    # 压缩可能截断暗色外框。仅在两排都可见且其中一排已定位时补读另一排。
+    fewer, more = sorted(map(len, tall_columns))
+    if rows == 2 and not best and 0 < fewer < 3 <= more:
+        faint, _ = cv2.findContours(cv2.Canny(gray, 32, 80), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        for columns, extra in zip(tall_columns, _tall_result_columns(map(cv2.boundingRect, faint)), strict=True):
+            columns.update(extra)
+    if len(tall_columns[0]) >= 3:
+        # 重叠版式、按钮排数与外框不符或第二排只有局部可见，均等待新画面。
+        if best or (rows == 1 and tall_columns[1]) or (rows == 2 and len(tall_columns[1]) < 3):
+            return None
+        return tuple(Point(x, y) for y in _TALL_RESULT_YS[:rows] for x in _TALL_RESULT_XS)
+    if not best or rows == 1:
+        first, second = _compressed_result_columns(gray)
+        if rows == 1 and second:
+            return None
+        if not best:
+            # 单排没有第二排可交叉验证，需多一列外框，排除物品揭示时的闪光。
+            if (rows == 1 and first < 4) or (rows == 2 and min(first, second) < 3):
+                return None
+            return tuple(Point(x, y - 11) for y in ys for x in _RESULT_XS)
     observed = float(np.median([value[0] for value in best.values()]))
     # 压缩、抗锯齿或高亮会使轮廓跳动一像素；只接受已量测的两种排布。
     shift = min((-11, 0), key=lambda value: abs(value - observed))
@@ -149,6 +211,27 @@ def _safe_lock_template() -> MatLike | None:
     return gray
 
 
+def _warehouse_safe_centers(gray: MatLike) -> tuple[Point, ...] | None:
+    """只校正有上下黑边且实测外框一致的仓库，不按客户区宽高比猜位置。"""
+    # 过渡帧或夹具的黑底不算黑边，边界向内还须看到实际画面。
+    for outside, inside in ((gray[46:51], gray[57:62]), (gray[1029:1034], gray[1018:1023])):
+        if np.mean(outside > 12) > 0.05 or np.mean(inside > 12) < 0.10:
+            return WAREHOUSE_SAFE_CENTERS
+    edges = cv2.Canny(gray[790:930, 190:750], 40, 100)
+    contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    columns = set()
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if not (90 <= w <= 100 and 96 <= h <= 103):
+            continue
+        cx, cy = 190 + x + (w - 1) / 2, 790 + y + (h - 1) / 2
+        for point in _LETTERBOX_SAFE_CENTERS:
+            if abs(cx - point.x) <= 4 and abs(cy - point.y) <= 3:
+                columns.add(point.x)
+    # 黑边明确却无法定位时不能退回原高度，否则格子下边缘会把挂锁误判为物品。
+    return _LETTERBOX_SAFE_CENTERS if len(columns) >= 3 else None
+
+
 def inspect_safe_slots(
     screen: MatLike,
     centers: tuple[Point, ...] = SAFE_SLOT_CENTERS,
@@ -165,6 +248,10 @@ def inspect_safe_slots(
     if template is None:
         return None
     gray = cv2.cvtColor(screen, cv2.COLOR_RGB2GRAY)
+    if centers == WAREHOUSE_SAFE_CENTERS:
+        centers = _warehouse_safe_centers(gray)
+        if centers is None:
+            return None
     occupied: list[int] = []
     empty: list[int] = []
     locked: list[int] = []

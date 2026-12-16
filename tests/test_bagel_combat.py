@@ -13,16 +13,20 @@ from zzz_od.application.bagel.route import route_walker
 from zzz_od.application.bagel.route.input_worker import BagelInputWorker
 from zzz_od.application.bagel.route.route_model import BEACON, BagelRoute, BagelRoutePoint
 from zzz_od.application.bagel.route.route_walker import BagelRouteWalker
+from zzz_od.application.bagel.vision import timer
 
 
 @pytest.fixture
 def encounter(monkeypatch):
     battle = Mock()
-    battle.is_normal_attack_btn_available.side_effect = lambda frame: frame != 'menu'
+    battle.directional_ultimate = None
+    battle.match_boss_blocked_buttons.return_value = (False, False)
+    battle.is_normal_attack_btn_available.side_effect = lambda frame: frame in ('enemy', 'clear')
     state = SimpleNamespace(is_context_stop=False, is_context_running=True)
-    ctx = SimpleNamespace(auto_battle_context=battle, controller=None, run_context=state)
+    controller = SimpleNamespace(battle_action_guard=None)
+    ctx = SimpleNamespace(auto_battle_context=battle, controller=controller, run_context=state)
     monkeypatch.setattr(combat, 'detect_battle_presence', lambda frame, *_args, **_kwargs:
-                        '敌人血条' if frame == 'enemy' else None)
+                        {'enemy': '敌人血条', 'chain': '连携技'}.get(frame))
     return BagelCombatGuard(ctx, '全配队通用'), battle, state
 
 
@@ -37,6 +41,14 @@ def test_enemy_confirmation_rejects_stale_frames_and_expired_hits(encounter):
     assert guard.seen('enemy', 2.0)
 
 
+def test_lost_frame_with_reused_timestamp_cancels_enemy_confirmation(encounter):
+    guard, _, _ = encounter
+    assert not guard.seen('enemy', 1.0)
+    assert not guard.seen(None, 1.0)
+    assert not guard.seen('enemy', 1.1)
+    assert guard.seen('enemy', 1.2)
+
+
 def test_clear_requires_three_seconds_of_fresh_visible_attack_hud(encounter):
     guard, battle, _ = encounter
     frames = iter([(1.1, 'enemy'), (2.0, 'clear'), (2.0, 'clear'), (5.0, 'menu'),
@@ -49,7 +61,144 @@ def test_clear_requires_three_seconds_of_fresh_visible_attack_hud(encounter):
     op.screenshot = screenshot
     assert guard.fight(op, lambda: True) == 'cleared'
     assert op.last_screenshot_time == 8.1
+    battle.stop_auto_battle.assert_called()
+    battle.start_auto_battle.assert_called_once()
+
+
+@pytest.mark.parametrize('gap', [(2.5, None), (2.0, 'clear'), (1.8, 'enemy'), (5.2, 'clear')],
+                         ids=['missing', 'replayed', 'out-of-order', 'capture-gap'])
+def test_combat_lost_frames_cancel_actions_and_restart_clear_observation(encounter, gap, monkeypatch):
+    guard, battle, _ = encounter
+    monkeypatch.setattr(combat.time, 'sleep', lambda _: None)
+    frames = iter([(1.1, 'enemy'), (2.0, 'clear'), gap, (4.6, 'clear'), (5.5, 'clear'),
+                   (5.6, 'enemy'), (6.0, 'clear'), (7.5, 'clear'), (9.0, 'clear')])
+    op = SimpleNamespace(last_screenshot_time=1.0, bagel_result=lambda: None)
+
+    def screenshot():
+        op.last_screenshot_time, op.last_screenshot = next(frames)
+        if op.last_screenshot_time == 5.5:
+            battle.stop_auto_battle.assert_called_once()
+            battle.start_auto_battle.assert_called_once()
+
+    op.screenshot = screenshot
+    assert guard.fight(op, lambda: True) == 'cleared'
+    assert op.last_screenshot_time == 9.0
+    assert battle.start_auto_battle.call_count == 2
+    assert battle.stop_auto_battle.call_count == 2
+
+
+def test_combat_does_not_start_on_a_menu_or_empty_hud(encounter):
+    guard, battle, _ = encounter
+    frames = iter([(1.1, 'menu'), (1.2, 'clear'), (3.1, 'clear'), (4.2, 'clear')])
+    op = SimpleNamespace(last_screenshot_time=1.0, bagel_result=lambda: None)
+
+    def screenshot():
+        op.last_screenshot_time, op.last_screenshot = next(frames)
+
+    op.screenshot = screenshot
+    assert guard.fight(op, lambda: True) == 'cleared'
+    battle.start_auto_battle.assert_not_called()
+    battle.check_battle_state.assert_not_called()
+
+
+def test_active_engine_stops_before_menu_ocr_and_waits_for_new_enemy(encounter):
+    guard, battle, _ = encounter
+    controller = guard.ctx.controller
+    frames = iter([(1.1, 'enemy'), (1.3, 'clear'), (2.0, 'menu'), (2.1, 'clear'),
+                   (4.5, 'clear'), (4.6, 'enemy'), (5.0, 'clear'), (7.0, 'clear'), (8.0, 'clear')])
+    op = SimpleNamespace(last_screenshot_time=1.0)
+
+    def screenshot():
+        op.last_screenshot_time, op.last_screenshot = next(frames)
+
+    def result():
+        if 2.0 <= op.last_screenshot_time <= 4.6:
+            battle.stop_auto_battle.assert_called_once()
+            battle.start_auto_battle.assert_called_once()
+            assert not controller.battle_action_guard('normal_attack')
+            assert not controller.battle_action_guard('chain_left')
+
+    op.screenshot, op.bagel_result = screenshot, result
+    assert guard.fight(op, lambda: True) == 'cleared'
+    assert op.last_screenshot_time == 8.0
+    assert battle.start_auto_battle.call_count == battle.stop_auto_battle.call_count == 2
+    assert [c.args[1] for c in battle.check_battle_state.call_args_list] == [1.1, 1.3, 4.6, 5.0, 7.0]
+    assert controller.battle_action_guard is None
+
+
+def test_no_attack_hud_only_allows_actions_for_the_verified_battle_phase(encounter):
+    guard, battle, _ = encounter
+    controller = guard.ctx.controller
+    previous = controller.battle_action_guard = Mock(side_effect=lambda action: action != 'chain_cancel')
+    frames = iter([(1.1, 'enemy'), (1.2, 'chain'), (1.3, 'ultimate'), (1.4, 'boss'),
+                   (1.5, 'clear'), (3.0, 'clear'), (4.5, 'clear')])
+    op = SimpleNamespace(last_screenshot_time=1.0, bagel_result=lambda: None)
+    battle.match_boss_blocked_buttons.side_effect = lambda frame, stamp: (frame == 'boss', False)
+
+    def screenshot():
+        op.last_screenshot_time, op.last_screenshot = next(frames)
+        battle.directional_ultimate = (SimpleNamespace(active=True, observe=Mock(), allows=lambda name: name == 'move_s')
+                                       if op.last_screenshot == 'ultimate' else None)
+
+    def check(frame, stamp, **kwargs):
+        allowed = controller.battle_action_guard
+        assert kwargs['chain_ui_visible'] == (frame == 'chain')
+        assert not allowed('chain_cancel')  # 原守卫的限制仍然生效
+        assert allowed('normal_attack') == (frame in ('enemy', 'clear', 'boss'))
+        assert allowed('chain_left') == (frame in ('enemy', 'clear', 'chain'))
+        assert allowed('move_s') == (frame in ('enemy', 'clear', 'ultimate'))
+        if frame == 'boss':
+            assert kwargs['blocked_buttons'] == (True, False)
+        if frame == 'ultimate':
+            battle.directional_ultimate.observe.assert_called_once_with(frame, stamp, False, (1920, 1080))
+
+    op.screenshot = screenshot
+    battle.check_battle_state.side_effect = check
+    assert guard.fight(op, lambda: True) == 'cleared'
+    assert [c.args[0] for c in battle.check_battle_state.call_args_list] == [
+        'enemy', 'chain', 'ultimate', 'boss', 'clear', 'clear']
+    battle.start_auto_battle.assert_called_once()
     battle.stop_auto_battle.assert_called_once()
+    assert controller.battle_action_guard is previous
+
+
+def test_pause_and_resume_inside_capture_invalidates_the_frame_and_extends_budget(encounter, monkeypatch):
+    guard, battle, _ = encounter
+    clock = SimpleNamespace(now=10.0)
+    monkeypatch.setattr(combat, 'time', SimpleNamespace(monotonic=lambda: clock.now))
+    frames = iter([(10.1, 'enemy'), (11.0, 'clear'), (11.5, 'enemy'), (212.0, 'enemy'),
+                   (213.0, 'clear'), (214.5, 'clear'), (216.0, 'clear')])
+    op = SimpleNamespace(last_screenshot_time=10.0, bagel_result=lambda: None, pause_total_time=0.0)
+
+    def screenshot():
+        op.last_screenshot_time, op.last_screenshot = next(frames)
+        clock.now = op.last_screenshot_time
+        if clock.now == 11.5:
+            op.pause_total_time += 200.0
+            clock.now += 200.0
+
+    op.screenshot = screenshot
+    assert guard.fight(op, lambda: True) == 'cleared'
+    assert battle.start_auto_battle.call_count == 2
+    assert [c.args[1] for c in battle.check_battle_state.call_args_list] == [10.1, 11.0, 212.0, 213.0, 214.5]
+
+
+def test_combat_stop_while_analyzing_does_not_send_input(encounter, monkeypatch):
+    guard, battle, state = encounter
+    op = SimpleNamespace(last_screenshot_time=1.0, bagel_result=lambda: None)
+
+    def screenshot():
+        op.last_screenshot_time, op.last_screenshot = 1.1, 'enemy'
+
+    def detect(*args, **kwargs):
+        state.is_context_stop = True
+        return '敌人血条'
+
+    monkeypatch.setattr(combat, 'detect_battle_presence', detect)
+    op.screenshot = screenshot
+    assert guard.fight(op, lambda: True) == 'stopped'
+    battle.start_auto_battle.assert_not_called()
+    battle.check_battle_state.assert_not_called()
 
 
 def test_combat_pause_releases_before_waiting_and_cancellation_does_not_restart(encounter, monkeypatch):
@@ -87,6 +236,7 @@ def test_exception_during_battle_releases_inputs(encounter):
     with pytest.raises(RuntimeError, match='识别失败'):
         guard.fight(op, lambda: True)
     battle.stop_auto_battle.assert_called_once()
+    assert guard.ctx.controller.battle_action_guard is None
 
 
 def test_captured_frame_cannot_start_combat_after_focus_moves(encounter):
@@ -117,6 +267,25 @@ def test_result_page_ends_the_fight_with_its_outcome(encounter):
 
         op.screenshot = screenshot
         assert guard.fight(op, lambda: True) == outcome
+
+
+def test_combat_cannot_restart_the_timer_read_grace_period(encounter, monkeypatch):
+    guard, battle, _ = encounter
+    monkeypatch.setattr(timer, 'read_remaining_seconds', lambda *_: None)
+    budget = timer.ExtractionBudget(300, 120)
+    budget.observe(guard.ctx, 'enemy', 100)
+    op = SimpleNamespace(last_screenshot_time=129.9, bagel_result=lambda: None)
+    frames = iter([(129.9, 'enemy'), (130.0, 'enemy')])
+
+    def screenshot():
+        op.last_screenshot_time, op.last_screenshot = next(frames)
+
+    op.screenshot = screenshot
+    assert guard.fight(op, lambda: True, budget=budget) == 'time-low'
+    battle.start_auto_battle.assert_not_called()
+    battle.check_battle_state.assert_not_called()
+    battle.stop_auto_battle.assert_called_once_with()
+    assert guard.ctx.controller.battle_action_guard is None
 
 
 # ---------- combat 模式接线：walker 交权门与构造工厂 ----------
@@ -167,6 +336,77 @@ def _ready_for_fight(scene) -> None:
     scene.walker.combat = Mock()
     scene.walker.combat.seen.return_value = True
     scene.walker.point_started_at = 90.0
+
+
+def test_expired_extraction_budget_preempts_encounter_and_releases_navigation(walker_scene, monkeypatch):
+    walker, worker = walker_scene.walker, walker_scene.worker
+    _ready_for_fight(walker_scene)
+    walker.routes = [BagelRoute('r', '测试', 's', points=[BagelRoutePoint(0, 0, '测试层', BEACON)])]
+    walker.route_index = walker.cursor = 0
+    walker.budget = timer.ExtractionBudget(300, 120)
+    monkeypatch.setattr(timer, 'read_remaining_seconds', lambda *_: 420)
+    result = walker._move_toward()
+    assert result.is_fail and result.status == walker.STATUS_TIME_LOW
+    walker.combat.seen.assert_not_called()
+    walker.combat.fight.assert_not_called()
+    worker.submit_turn.assert_called_once_with(None)
+    worker.stop_forward.assert_called()
+    worker.stop_backward.assert_called()
+    worker.release_all.assert_called_once_with()
+
+
+@pytest.mark.parametrize('remaining, stamps', [
+    (421, [100.1, 100.99, 101.0]),  # 5 秒采样间隔内也要根据上一读数倒推。
+    (450, [100.1, 102.0, 104.5, 105.0]),  # 新读数把剩余时间提前到保护线。
+])
+def test_in_fight_budget_stops_inputs_before_processing_the_low_frame(
+    walker_scene, encounter, monkeypatch, remaining, stamps,
+):
+    from zzz_od.auto_battle.auto_battle_context import AutoBattleContext
+
+    walker, worker = walker_scene.walker, walker_scene.worker
+    guard, battle, _ = encounter
+    walker.combat = guard
+    walker.routes = [BagelRoute('r', '测试', 's', points=[BagelRoutePoint(0, 0, '测试层', 'box')])]
+    walker.route_index = walker.cursor = 0
+    walker.budget = timer.ExtractionBudget(300, 120)
+    walker.last_screenshot = 'enemy'
+    walker.bagel_result = lambda: None
+    assert not guard.seen('enemy', 99.9)
+    previous = guard.ctx.controller.battle_action_guard = Mock(return_value=True)
+    frames = iter(stamps)
+    monkeypatch.setattr(combat, 'time', SimpleNamespace(monotonic=lambda: 50000.0))
+    read = Mock(side_effect=[remaining, 420])
+    monkeypatch.setattr(timer, 'read_remaining_seconds', read)
+
+    def screenshot():
+        walker.last_screenshot_time = next(frames)
+        walker.last_screenshot = 'enemy'
+
+    def stop():
+        assert not guard.ctx.controller.battle_action_guard('normal_attack')
+        AutoBattleContext.stop_context(battle)
+
+    walker.screenshot = screenshot
+    # 运行真实停战和松键流程，最终按键方法仍是替身。
+    battle.ctx = guard.ctx
+    battle.stop_auto_battle.side_effect = lambda: AutoBattleContext.stop_auto_battle(battle)
+    battle.stop_context.side_effect = stop
+    battle._release_keys.side_effect = lambda: AutoBattleContext._release_keys(battle)
+    result = walker._move_toward()
+    assert result.is_fail and result.status == walker.STATUS_TIME_LOW
+    assert not walker._fighting and not walker._relocating_after_combat and walker.cursor == 0
+    assert walker.last_screenshot_time == stamps[-1]
+    assert [call.args[1] for call in battle.check_battle_state.call_args_list] == stamps[:-1]
+    assert read.call_count == (1 if remaining == 421 else 2)
+    battle.start_auto_battle.assert_called_once_with()
+    battle.stop_auto_battle.assert_called_once_with()
+    battle.auto_op.stop_running.assert_called_once_with()
+    for release in (battle.normal_attack, battle.move_w, battle.dodge, battle.chain_left):
+        release.assert_called_once_with(release=True)
+    assert guard.ctx.controller.battle_action_guard is previous
+    worker.release_all.assert_called_once_with()
+    worker.submit_turn.assert_called_once_with(None)
 
 
 def test_open_search_panel_vetoes_the_combat_handover(walker_scene):
@@ -395,11 +635,12 @@ def test_run_flow_constructs_the_guard_only_in_combat_mode(monkeypatch):
         builder.reset_mock()
         app.config = SimpleNamespace(
             is_combat=is_combat, is_keycard=False, keycard_room='', blueprint_priority=True,
-            uses_loadout=is_combat, run_difficulty='困难',
+            uses_loadout=is_combat, run_difficulty='困难', map='雅努斯幻境',
         )
         result = app.run_flow()
         assert result.is_success and result.status == '路线走完'
         assert captured, 'walker 未被构造'
+        assert captured[-1]['map_id'] == '雅努斯幻境'
         if is_combat:
             builder.assert_called_once_with(app.ctx)
             assert captured[-1]['combat'] is guard
@@ -464,6 +705,7 @@ def test_check_ready_rejects_combat_mode_when_template_missing(monkeypatch):
 
     app = bagel_app.BagelApp.__new__(bagel_app.BagelApp)
     app.ctx = Mock()
+    app.ctx.controller.background_mode = True
     app.config = config
     app._after_round_wait = Mock()
     result = app.check_ready()

@@ -15,7 +15,7 @@
 - 路线走完：原地判断现场有无交互物，没有就结束；由应用层走既有退出结算链。
 
 出生点不在已登记范围内、或出生点没有开启路线时，返回 ``STATUS_ANCHOR_MISS``，
-由应用层退出重开。
+由应用层根据是否携带预设决定停止或重开。
 
 导航与交互复用旧实现里与旧流程解耦的部分：分层定位、朝向识别、转向
 补偿、光圈解锁、逐件入箱、关闭面板。旧流程（flow.yml 步骤、写死的
@@ -81,6 +81,7 @@ from .route_model import (
     BagelRouteRef,
     BagelSpawnPoint,
     check_route_start,
+    check_run_points,
     map_id_of,
 )
 from .route_recorder import is_foreground
@@ -93,6 +94,7 @@ from .spawn import (
     SPAWN_HIT,
     SPAWN_MISS,
     BagelSpawnMatch,
+    fresh_spawn_frame,
     match_spawn,
 )
 from .tuning import InputTuning, tuning_for
@@ -519,7 +521,7 @@ def _closest_on_segment(
 class BagelRouteWalker(BagelOperation):
     """按打点顺序执行路线，箱类按类型交互。"""
 
-    STATUS_ANCHOR_MISS: str = '出生点没有可执行路线，退出重开'
+    STATUS_ANCHOR_MISS: str = '出生点没有可执行路线'
     STATUS_SPAWN_FAILED: str = '出生点识别失败'
     STATUS_CONFIG_INVALID: str = '路线配置无效'
     STATUS_NOT_FOREGROUND: str = '游戏不在前台，已停止'
@@ -535,7 +537,7 @@ class BagelRouteWalker(BagelOperation):
         organize_backpack: bool = False,
         map_layers: list[MapLocator] | None = None,
         *, skip_other_spawns: bool = False, combat: BagelCombatGuard | None = None,
-        budget: ExtractionBudget | None = None,
+        budget: ExtractionBudget | None = None, map_id: str | None = None,
     ) -> None:
         """加载出生点清单并准备定位。
 
@@ -553,6 +555,7 @@ class BagelRouteWalker(BagelOperation):
                 正式应用传入 True，路线试跑默认 False。
             map_layers: 调用方已加载的只读地图层，多局共用；None 表示本执行器自己加载。
                 每层约 6 MiB，23 层合计约 135 MiB，逐局加载会让内存随局数上涨。
+            map_id: 本局选定地图。首次定位就限定搜索范围，避免误选其他地图的出生点。
 
         Raises:
             ValueError: 出生点清单无法读取，或指定路线不存在、损坏、绑定的出生点未登记。
@@ -566,6 +569,7 @@ class BagelRouteWalker(BagelOperation):
         self.skip_other_spawns = skip_other_spawns
         self.combat = combat
         self._fighting = False
+        self._relocating_after_combat = False
         self.budget = budget
         self.skip_containers = False
         """本局是否已按时间预算把容器点全部当途径点跑过；开始后不再关掉。"""
@@ -573,7 +577,7 @@ class BagelRouteWalker(BagelOperation):
         try:
             self.spawns: list[BagelSpawnPoint] = self.store.load_spawns()
             self.trial_route: BagelRoute | None = (
-                None if route_ref is None else self.store.trial_route(route_ref)
+                None if route_ref is None else self.store.trial_route(route_ref, run_only=skip_other_spawns)
             )
             if self.trial_route is not None and self.trial_route.is_room_segment:
                 # 房间段没有出生点：把房间入口当作唯一的出生点来锚定起点。
@@ -592,12 +596,17 @@ class BagelRouteWalker(BagelOperation):
         """出生点识别的起始时刻。"""
         self.spawn_last_match: BagelSpawnMatch | None = None
         """上一帧的出生点匹配结论；定位失败时清空。"""
+        self.spawn_last_frame: float = float('-inf')
         self.spawn_streak: int = 0
         """连续得出相同出生点结论的新截图次数。"""
         self.blueprint_priority: bool = blueprint_priority
         self.locator: MultiMapLocator = MultiMapLocator(
             load_map_locators() if map_layers is None else map_layers,
         )
+        if map_id is not None:
+            if self.trial_route is not None and self.trial_route.map_id != map_id:
+                raise ValueError('指定路线与本局地图不一致，请重新选择')
+            self.locator.lock_map(map_id)
         self.route_index: int = 0
         self.cursor: int = 0
         self.current_kind: str | None = None
@@ -684,6 +693,8 @@ class BagelRouteWalker(BagelOperation):
         """最近一次入箱已定位的结果格心，用于跳过空箱全部拾取及轮询清空。"""
         self._pick_all_sent_at: float | None = None
         """本次「全部拾取」点按 F 的时刻（monotonic）；等待生效期间不为 None。"""
+        self._pick_all_frame: float = 0.0
+        self._pick_all_interrupted = False
         self._last_pick_all_at: float | None = None
         """最近一次「全部拾取」点按 F 的时刻，供容器内整理空包复核使用。"""
         self.card_probe_step: int | None = None
@@ -694,6 +705,7 @@ class BagelRouteWalker(BagelOperation):
         """本局是否已经刷开房卡门；刷开后门禁卡已用掉，结算时据此决定卡的去留。"""
         self.position: tuple[float, float] | None = None
         self.last_map_id: str | None = None
+        self._position_layer: str | None = None
         self.locate_misses: int = 0
         self.locate_miss_since: float | None = None
         """连续定位失败的起始时刻，恢复定位后清空。"""
@@ -786,7 +798,7 @@ class BagelRouteWalker(BagelOperation):
             'total': len(route.points) if route is not None else 0,
             'points': [(point.kind, (point.x, point.y)) for point in route.points]
                       if route is not None else [],
-            'layer': route.points[0].layer if route is not None and route.points else '',
+            'layer': self._position_layer or '',
             'position': self.position,
             'map_id': self.last_map_id,
             'distance': distance,
@@ -902,7 +914,15 @@ class BagelRouteWalker(BagelOperation):
         if result is None:
             return None
         locator, _score, center = result
+        point = self._current_point()
+        if point is not None and locator.name != point.layer:
+            # 跨层路段仍需沿前一层走到楼梯。其余楼层不应改变坐标或锁定后续追踪。
+            previous = self._previous_point()
+            if previous is None or previous.layer != locator.name or previous.kind == ELEVATOR:
+                self.locator.reset_tracking()
+                return None
         self.last_map_id = locator.map_id
+        self._position_layer = locator.name
         self.position = (float(center[0]), float(center[1]))
         return self.position
 
@@ -935,12 +955,15 @@ class BagelRouteWalker(BagelOperation):
             reason = '定位失败' if self.spawn_last_match is None else self.spawn_last_match.describe()
             log.warning('贝果出生点识别：%.0f 秒内没有稳定结论（%s）', SPAWN_OBSERVE_SECONDS, reason)
             return self.round_fail(self.STATUS_SPAWN_FAILED, data=reason)
+        if not fresh_spawn_frame(self.last_screenshot_time, self.spawn_last_frame):
+            return self.round_wait('等待新的出生点画面', wait=0.2)
+        self.spawn_last_frame = self.last_screenshot_time
         position = self.locate()
-        if position is None:
+        if position is None or self.locator.current is None:
             self.spawn_last_match = None
             self.spawn_streak = 0
             return self.round_wait('定位失败，等下一帧', wait=0.2)
-        match = match_spawn(self.spawns, self.last_map_id or '', position)
+        match = match_spawn(self.spawns, self.locator.current.name, position)
         self.spawn_streak = self.spawn_streak + 1 if match.same_as(self.spawn_last_match) else 1
         self.spawn_last_match = match
         if match.kind == SPAWN_AMBIGUOUS or self.spawn_streak < SPAWN_CONFIRM_FRAMES:
@@ -1010,6 +1033,9 @@ class BagelRouteWalker(BagelOperation):
                 log.info('贝果出生点识别：%s 没有开启的路线', spawn.name)
                 return self.round_fail(self.STATUS_ANCHOR_MISS)
         problem = check_route_start(route, spawn)
+        # 启动后可能重新编辑或切换路线，按本局实际读到的快照复核撤离点。
+        if self.budget is not None and problem is None:
+            problem = check_run_points(route, require_extract=True)
         if problem is not None:
             return self.round_fail(self.STATUS_CONFIG_INVALID, data=f'路线「{route.name}」{problem}')
         if route.points[-1].kind == EXTRACT:
@@ -1054,6 +1080,9 @@ class BagelRouteWalker(BagelOperation):
             return recovered
         self._release_forward()
         self.input_worker.submit_turn(None)
+        # 撤离与战斗路线已复核末点为锚点，到点后交给 BagelExtract 核验并长按。
+        if self.budget is not None:
+            return self.round_success('现场无交互物')
         now = time.monotonic()
         if self.target_wait_since is None:
             self.target_wait_since = now
@@ -2044,6 +2073,8 @@ class BagelRouteWalker(BagelOperation):
         result = op.execute()
         self._adopt_screenshot(op)
         self._pick_all_sent_at = None
+        self._pick_all_interrupted = False
+        self._last_pick_all_at = None
         if result.success:
             self._last_result_centers = op.result_centers
             return self.round_success('已入箱')
@@ -2055,14 +2086,27 @@ class BagelRouteWalker(BagelOperation):
     def pick_all_rest(self) -> OperationRoundResult:
         """用新截图确认搜查面板有剩余物品且可拾取，点按 F 并轮询结果格清空。"""
         now = time.monotonic()
+        if self._pick_all_interrupted:
+            # 暂停会清空输入队列。等松键和新帧后重新检查容器，不能沿用暂停前的超时。
+            if not self.input_worker.instant_idle or not self.last_screenshot_time > self._pick_all_frame:
+                return self.round_retry('等待恢复后的搜查画面', wait=0.2)
+            self._pick_all_interrupted = False
         if self._pick_all_sent_at is not None:
             elapsed = now - self._pick_all_sent_at
-            if elapsed >= PICK_ALL_MAX_WAIT:
-                self._pick_all_sent_at = None
-                return self.round_success('已点按全部拾取')
-            if self.input_worker.instant_idle and self._result_slots_empty():
+            if not self.input_worker.instant_idle:
+                if elapsed >= PICK_ALL_MAX_WAIT:
+                    self.input_worker.release_all()
+                    self._pick_all_sent_at = None
+                    return self._fail_after_survey('全部拾取按键未及时释放')
+                return self.round_wait('等待全部拾取松键', wait=PICK_ALL_POLL_SECONDS)
+            if self.last_screenshot_time > self._pick_all_frame and self._result_slots_empty():
                 self._pick_all_sent_at = None
                 return self.round_success('全部拾取已清空')
+            if elapsed >= PICK_ALL_MAX_WAIT:
+                self._pick_all_sent_at = None
+                if not self.last_screenshot_time > self._pick_all_frame:
+                    return self._fail_after_survey('全部拾取后画面未刷新')
+                return self.round_success('已点按全部拾取')
             return self.round_wait('等待全部拾取生效', wait=PICK_ALL_POLL_SECONDS)
         if self._result_slots_empty():
             log.info('贝果拾取：结果区已清空，跳过「全部拾取」')
@@ -2076,6 +2120,7 @@ class BagelRouteWalker(BagelOperation):
         self.input_worker.tap_interact(seconds)
         self.pickup_presses += 1
         self._pick_all_sent_at = now
+        self._pick_all_frame = self.last_screenshot_time
         self._last_pick_all_at = now
         if pad_driven(self.ctx):
             log.info('贝果拾取：入箱后长按 A（%.1f 秒）「全部拾取」', seconds)
@@ -2131,6 +2176,7 @@ class BagelRouteWalker(BagelOperation):
         return self.round_fail(self.STATUS_FAIL_SURVEY)
 
     @node_from(from_name='收集入箱', success=False, status=STATUS_FAIL_SURVEY)
+    @node_from(from_name='拾取剩余', success=False, status=STATUS_FAIL_SURVEY)
     @node_from(from_name='关闭面板', success=False, status=STATUS_FAIL_SURVEY)
     @operation_node(name='失败前补读收益')
     def read_survey_before_fail(self) -> OperationRoundResult:
@@ -2223,11 +2269,14 @@ class BagelRouteWalker(BagelOperation):
         self._fighting = True
         started = time.monotonic()
         try:
-            outcome = combat.fight(self, self._game_in_foreground)
+            outcome = combat.fight(self, self._game_in_foreground, budget=self.budget)
         finally:
             self._fighting = False
         if outcome in ('defeated', 'extracted'):
             return self.round_fail(self.STATUS_EXTRACTED if outcome == 'extracted' else self.STATUS_DEFEATED)
+        if outcome == 'time-low':
+            # 路线交权前已释放，战斗守卫也已停止并松键，不再启动重定位或续走。
+            return self.round_fail(self.STATUS_TIME_LOW)
         if outcome == 'stopped':
             return self.round_fail('人工结束')
         if outcome == 'window-lost':
@@ -2240,7 +2289,13 @@ class BagelRouteWalker(BagelOperation):
             self.locator.lock_map(current_map)
         if self.point_started_at is not None:
             self.point_started_at += time.monotonic() - started
+        # 战斗可能把角色带离原处。快轮依赖上次完整导航的位置，必须先重新定位。
+        self._end_pickup_fast('战斗结束')
+        self._relocating_after_combat = True
+        self.last_position = None
         self.position = None
+        self._position_layer = None
+        self.locate_misses = 0
         self.locate_miss_since = None
         self.angle_miss_since = None
         self._reset_point_state()
@@ -2252,19 +2307,27 @@ class BagelRouteWalker(BagelOperation):
         point = self._current_point()
         if point is None:
             return self.round_success('路线走完')
-        encounter = self._check_encounter()
-        if encounter is not None:
-            return encounter
         budget = self._check_budget()
         if budget is not None:
             return budget
+        encounter = self._check_encounter()
+        if encounter is not None:
+            return encounter
         point = self._current_point()
         timeout = self._check_timeout(point)
         if timeout is not None:
             return timeout
-        fast = self._pickup_fast_round(point)
-        if fast is not None:
-            return fast
+        # 战斗末帧和输入前的旧画面均不可用于更新位置或判稳拾取。
+        if self.last_input_frame is not None and self.last_screenshot_time <= self.last_input_frame:
+            return self.round_wait('等待动作后的新截图', wait=0.05)
+        # 撤离点在导航快照中已转换为途径点。接近它时不再把交互键交给拾取流程。
+        approaching_extract = self.budget is not None and self.cursor == len(self.routes[self.route_index].points) - 1
+        previous = self._previous_point()
+        changing_floor = previous is not None and previous.layer != point.layer
+        if not approaching_extract and not changing_floor:
+            fast = self._pickup_fast_round(point)
+            if fast is not None:
+                return fast
         hud = self._check_hud()
         if hud is not None:
             return hud
@@ -2288,7 +2351,8 @@ class BagelRouteWalker(BagelOperation):
             stray = self._handle_stray_unlock(point)
             if stray is not None:
                 return stray
-            if self.last_position is None:
+            # 脱战后旧坐标已清空，仍须按连续丢失计时，避免起步重试次数提前耗尽。
+            if self.last_position is None and not self._relocating_after_combat:
                 return self.round_retry('起步定位失败，重试', wait=0.3)
             if self.locate_miss_since is None:
                 self.locate_miss_since = time.monotonic()
@@ -2300,8 +2364,20 @@ class BagelRouteWalker(BagelOperation):
             )
         self.locate_misses = 0
         self.locate_miss_since = None
+        self._relocating_after_combat = False
         self.last_position = position
         distance = hypot(point.x - position[0], point.y - position[1])
+        if changing_floor and self._position_layer != point.layer:
+            # 两层可以同时有相同的坐标和交互提示。跨层前只接近目标，不推进或按交互。
+            if self.retreat_point is not None:
+                return self._retreat(position)
+            if distance <= ARRIVE_RADIUS:
+                self._release_forward()
+                self.input_worker.submit_turn(None)
+                return self.round_wait('等待确认目标楼层', wait=0.1)
+            if distance <= BEACON_SLOW_RADIUS:
+                return self._slow_step(point, position)
+            return self._cruise(point, position)
         if (
             point.kind == 'electronic_safe'
             and map_id_of(point.layer) == MAP_JANUS
@@ -2314,14 +2390,13 @@ class BagelRouteWalker(BagelOperation):
                 '贝果电子保险箱进入短步阶段：距离 %.1fpx，半径 %.0fpx，按压 %.2fs',
                 distance, ELECTRONIC_SMALL_STEP_RADIUS, self.tuning.small_step_press,
             )
-        if self.last_input_frame is not None and self.last_screenshot_time <= self.last_input_frame:
-            return self.round_wait('等待动作后的新截图', wait=0.05)
         # 边走边捡：只投递点按，不停车也不结束本轮，到点判定照常做。
         if self.opening_blocking_door:
             door = self._open_blocking_door()
             if door is not None:
                 return door
-        self._try_pickup(moving=True)
+        if not approaching_extract:
+            self._try_pickup(moving=True)
         if self.retreat_point is not None:
             return self._retreat(position)
         if distance <= SPRINT_DISTANCE and self.sprinting:
@@ -2330,6 +2405,12 @@ class BagelRouteWalker(BagelOperation):
             # 途径点是纯路点：3px 内算到点，10px 内慢步逼近。
             if distance <= ARRIVE_RADIUS:
                 self._release_forward()
+                if approaching_extract:
+                    # 运动中的一帧可能只经过锚点，须在松键停稳后重新确认距离。
+                    self.input_worker.submit_turn(None)
+                    ready = self._prepare_forward_step()
+                    if ready is not None:
+                        return ready
                 log.info(
                     '贝果到点：第 %s 点判定距离 %.2fpx（判据 %.0fpx，位置 %s）',
                     self.cursor + 1, distance, ARRIVE_RADIUS, position,
@@ -2414,7 +2495,7 @@ class BagelRouteWalker(BagelOperation):
         """当前状态能不能走拾取快轮，见 ``_pickup_fast_round``。"""
         if (self.retreat_point is not None or self.opening_blocking_door
                 or self.card_probe_step is not None or self.last_position is None
-                or self.pickup_failures >= PICKUP_FAIL_LIMIT):
+                or self.locate_miss_since is not None or self.pickup_failures >= PICKUP_FAIL_LIMIT):
             return False
         if point.kind != BEACON:
             return True
@@ -2952,6 +3033,9 @@ class BagelRouteWalker(BagelOperation):
 
     def _open_blocking_door(self) -> OperationRoundResult | None:
         """受阻时选中门再点按；门消失或用完次数后恢复导航。"""
+        point = self._current_point()
+        if point is not None and self._position_layer is not None and self._position_layer != point.layer:
+            return None
         if self.blocked_door_taps >= BLOCKED_DOOR_TAP_LIMIT or not any(
             row.kind == 'door' for row in self._prompts().rows
         ):
@@ -3264,6 +3348,10 @@ class BagelRouteWalker(BagelOperation):
             self.card_held = False
         self.mechanical_hold_until = None
         self.pickup_fast_since = None
+        if self._pick_all_sent_at is not None or self._pick_all_interrupted:
+            self._pick_all_interrupted = True
+            self._pick_all_sent_at = None
+            self._pick_all_frame = max(self._pick_all_frame, self.last_screenshot_time)
         self._flush_decision_log()
         if self._fighting and self.combat is not None:
             self.combat.battle.stop_auto_battle()
@@ -3272,7 +3360,7 @@ class BagelRouteWalker(BagelOperation):
         super().handle_pause()
 
     def is_failure_scene(self, result: OperationResult) -> bool:
-        """出生点没有可执行路线是正常的退出重开，撤离结算与时间不足退出也不是失败，都不存图不报错。"""
+        """出生点未命中、已撤离和时间不足由应用层分别处理，不在路线层重复存图。"""
         return (super().is_failure_scene(result)
                 and result.status not in (self.STATUS_ANCHOR_MISS, self.STATUS_EXTRACTED,
                                           self.STATUS_TIME_LOW))

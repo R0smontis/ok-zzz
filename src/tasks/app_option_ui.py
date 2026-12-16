@@ -48,9 +48,8 @@ OPTION_LABELS = {
     'mode': '运行模式', 'map': '地图', 'difficulty': '难度',
     'max_success_rounds': '成功局数上限', 'max_consecutive_failures': '连续失败上限',
     'blueprint_priority': '图纸优先', 'auto_clean_warehouse': '自动出售',
-    'sell_interval': '出售间隔局数', 'clean_mode': '出售规则',
+    'sell_interval': '出售间隔局数', 'clean_mode': '出售规则', 'clean_steps': '出售步骤',
     'keycard_room': '房卡房间', 'keycard_reserve': '房卡保留数',
-    'loadout_preset': '预设组合',
     'auto_buy_keycard': '自动购买房卡', 'buy_keycard_count': '每次购买房卡数',
     'route_override': '指定路线',
     'loadout_preset': '预设组合名称',
@@ -69,7 +68,7 @@ def choice_schema(options, labels=None):
             'option_labels': labels or {}, 'localized_choices': True}
 
 
-def option_schema(app_id, key):
+def option_schema(app_id, key, *, config=None):
     """从实际游戏数据建立选项，区分枚举名、显示名称和存储值。"""
     if key == 'route_list':
         import yaml
@@ -102,30 +101,38 @@ def option_schema(app_id, key):
         return schema
     if app_id == 'bagel':
         from zzz_od.application.bagel import bagel_config as bagel
+        if key == 'difficulty':
+            from zzz_od.application.bagel.defs import DIFFICULTIES, MODE_DIFFICULTIES
+            mode = (config or {}).get('mode')
+            return choice_schema(MODE_DIFFICULTIES.get(mode, DIFFICULTIES))
         enum = {'mode': bagel.BagelMode, 'clean_mode': bagel.BagelCleanMode}.get(key)
         if enum is not None:
             return choice_schema([member.value.value for member in enum],
                                  {member.value.value: member.value.label for member in enum})
-        if key == 'route_override':
+        if key in ('route_override', 'keycard_room'):
+            from zzz_od.application.bagel.defs import LOADOUT_MODES
+            from zzz_od.application.bagel.route.route_model import check_route_start, check_run_points
             from zzz_od.application.bagel.route.route_store import BagelRouteConfigError, BagelRouteStore
+            map_name = (config or {}).get('map')
+            require_extract = (config or {}).get('mode') in LOADOUT_MODES
+            empty = '未选择' if key == 'keycard_room' else '按出生点开启路线'
+            labels = {'': empty}
             try:
-                routes, _ = BagelRouteStore(None).load_routes()
+                store = BagelRouteStore(None)
+                if key == 'keycard_room':
+                    labels.update({room.room_id: room.name for room in store.load_rooms()
+                                   if not map_name or room.map_id == map_name})
+                else:
+                    spawns = {s.spawn_id: s for s in store.load_spawns() if not map_name or s.map_id == map_name}
+                    routes, _ = store.load_routes()
+                    for route in routes:
+                        spawn = spawns.get(route.spawn_id)
+                        if (route.keycard is None and spawn and not check_route_start(route, spawn)
+                                and not check_run_points(route, require_extract=require_extract)):
+                            labels[str(route.ref)] = route.name
             except (OSError, BagelRouteConfigError):
-                routes = ()
-            labels = {str(route.ref): route.name for route in routes if route.keycard is None}
-            return choice_schema(['', *labels], {'': '按出生点开启路线', **labels})
-        if key == 'keycard_room':
-            import yaml
-            from pathlib import Path
-            from onedragon.utils import os_utils
-            path = Path(os_utils.get_path_under_work_dir('assets', 'game_data', 'bagel')) / 'keycard_rooms.yml'
-            try:
-                rooms = yaml.safe_load(path.read_text(encoding='utf-8')).get('rooms', [])
-            except (OSError, AttributeError, yaml.YAMLError):
-                rooms = []
-            labels = {room['id']: room['name'] for room in rooms
-                      if isinstance(room, dict) and isinstance(room.get('id'), str) and isinstance(room.get('name'), str)}
-            return choice_schema(['', *labels], {'': '未选择', **labels})
+                pass  # 启动检查会报告清单读取错误，设置页保留旧值。
+            return choice_schema(labels, labels)
     if key in ('agent_name_1', 'agent_name_2', 'matrix_agent_1', 'matrix_agent_2', 'matrix_agent_3'):
         from zzz_od.game_data.agent import AgentEnum
         matrix = key.startswith('matrix_')
@@ -230,18 +237,32 @@ def configure_app_options(task):
         elif key == 'matrix_team_mode':
             task.config_description[key] = '仅矩阵行动生效；按角色一、二、三的顺序组成主战队伍'
     if task.app_id == 'bagel' and 'record_keys_text' in task.config_type:
-        # 录制按键绑定：专用逐键控件直接读写应用配置，文本域换成控件后不再当 JSON 编。
+        from zzz_od.application.bagel import defs
+        task.config_type['mode']['sub_configs'] = {
+            defs.MODE_RUN: ['difficulty', 'route_override'],
+            defs.MODE_RECORD: ['difficulty', 'record_keys_text', 'record_overlay_show'],
+            defs.MODE_KEYCARD: ['keycard_room', 'keycard_reserve', 'auto_buy_keycard'],
+            **{mode: ['difficulty', 'loadout_preset', 'route_override'] for mode in defs.LOADOUT_MODES},
+        }
+        task.config_type['auto_buy_keycard'] = {'sub_configs': {True: ['buy_keycard_count']}}
+        task.config_type['auto_clean_warehouse'] = {'sub_configs': {True: ['sell_interval', 'clean_mode']}}
+        task.config_type['clean_mode']['sub_configs'] = {'custom': ['clean_steps']}
+        task.config_type['clean_steps'] = {'type': 'bagel_clean_steps'}
         task.config_type['record_keys_text'] = {'type': 'bagel_record_keys'}
         try:
-            import json as _json
-            app_config = task.ctx.run_context.get_config('bagel', instance_idx=task.ctx.current_instance_idx)
-            task.config['record_keys_text'] = _json.dumps(
-                app_config.record_keys, ensure_ascii=False, sort_keys=True)
-        except Exception:
-            pass
-        # 悬浮窗几何没有界面控件：拖面板自动记忆，需要复位时删掉配置里的 x/y/w/h。
-        task.config_description['record_overlay_show'] = OPTION_DESCRIPTIONS.get('record_overlay_show', '')
-        task.config_description['record_keys_text'] = OPTION_DESCRIPTIONS.get('record_keys_text', '')
+            ctx = task.ctx
+        except (AttributeError, RuntimeError):
+            ctx = None
+        if ctx is not None and getattr(ctx, 'run_context', None) is not None:
+            engine = ctx.run_context.get_config('bagel', instance_idx=ctx.current_instance_idx)
+            if isinstance(getattr(engine, 'data', None), dict):
+                import json
+                task.config['clean_steps'] = json.dumps(engine.data.get('clean_steps', []), ensure_ascii=False)
+            for key in ('record_keys_text', 'record_overlay_show'):
+                if hasattr(engine, key):
+                    task.config[key] = getattr(engine, key)
+        for key in task._option_keys:
+            task.config_description[key] = ''
     if task.app_id == 'lost_void':
         task.config_description['extra_task'] = '完成悬赏委托：按画面当前目标判断，满额后领取并结束；需要继续刷本可选“完成周计划次数”'
     if task.app_id in PLAN_LIST_APPS:

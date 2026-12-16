@@ -8,43 +8,50 @@
 
 - 锚点提示行：``长按 LT / A [锚点图标] 撤离锚点·<地点>``——手柄模式长按 A，
   键鼠模式长按 F（``video-pad-controls.md`` 场景 4，`cn_extract_prompt.jpg`）。
-- 长按完成后出现 ``锚点激活倒计时：3``（副标题 ``倒计时结束后可通过锚点撤离``），
+- 长按完成后出现 ``锚点激活倒计时：3`` 或 ``撤离倒计时: 3``（手柄录像），
   倒计时不需再操作；提示→结算全程约 4-7 秒（436 两局：7s / 4s）。
 - 随后黑屏过场进 ``VICTORY`` 结算页；结算路由（标题识别、已撤离状态）已实现并实测。
 
 **未核验部分（全部有保守护栏）**：
 
-- 长按的确切时长没有实测帧：录像只见到提示出现时进度环已填充约 30%（1 fps 抽样），
-  无法分辨按压过程。实现为按住后逐帧观察：倒计时标题出现立刻松手；
-  超过 ``EXTRACT_HOLD_SECONDS``（4 秒，保守偏长）仍没出现也松手并按超时重试一次，
-  再失败则报错，由调用方回退暂停退出。
-  TODO(unverified): 见 docs/bagel-handoff.md 已知问题「extract 缺的四类帧」。
+- 键鼠录像的进度环在倒计时出现时消失，手柄实际按压时长仍待实测。
+  按住后逐帧观察，倒计时标题或副标题出现立刻松手；
+  超过 ``EXTRACT_HOLD_SECONDS``（4 秒，保守偏长）仍没出现也松手，
+  新画面仍为同一锚点时重试一次。遇到转场黑屏只等待结算。
 - 提示行的识别：锚点提示与普通容器提示共用交互提示区，文字含 ``撤离锚点``。
-  OCR 在 640 宽帧会把 ``锚`` 读成 ``锁/错``，匹配用 LCS 而不是全字匹配。
-- 撤离失败的回退：长按超时或倒计时卡住时，本操作报错；
-  调用方（app 层）回退到普通的暂停退出（``BagelExit``，只保留安全箱）。
+  仅兼容录像中已观察到的 OCR 混淆。多行提示需要核验高亮所在行。
 """
 from __future__ import annotations
 
+import re
 import time
+from math import isfinite
 from typing import TYPE_CHECKING
 
+from onedragon.base.matcher.ocr.ocr_utils import merge_ocr_lines
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
-from onedragon.utils import str_utils
 from onedragon.utils.i18_utils import gt
 from onedragon.utils.log_utils import log
 
 from ..defs import EXTRACT_HOLD_SECONDS, pad_driven
+from ..vision.prompt_list import ANCHOR_LABEL_PATTERN, is_anchor_text, prompt_highlights
 from .operation import BagelOperation
 
 if TYPE_CHECKING:
+    from onedragon.base.operation.operation_base import OperationResult
     from onedragon.base.operation.operation_round_result import OperationRoundResult
     from zzz_od.context.zzz_context import ZContext
 
 
-_ANCHOR_OCR_CONFUSIONS: tuple[str, ...] = ('锁', '错')
-"""已观察到的低分辨率 OCR 字形混淆；锚点短语的其他字符必须完整匹配。"""
+_ANCHOR_OCR_CONFUSIONS: tuple[str, ...] = ('锁', '错', '铺', '销')
+_UNSAFE_PROMPTS = ('付费', '收费', '支付', '消耗', '花费', '扣除', '扣款', '扣费', '购买', '兑换',
+                   '交费', '缴费', '费用', '车票', '票价', '门禁卡', '使用道具', '需要', '不足',
+                   '已关闭', '不可用', '未开放', '未解锁', '已锁定', '已失效', '不可撤离', '无法撤离')
+# 录像里的键鼠行只识别到锚点名称，手柄行还可能读出「长按 LT / A」。
+_ANCHOR_LABEL = re.compile(
+    rf'(?:长按)?(?:LT/A|LT|A|F)?(?:\[图标\])?{ANCHOR_LABEL_PATTERN}(?:·([一-鿿]+))?'
+)
 #: 倒计时出现后等结算的上限（秒）：录像提示→结算全程 4-7 秒，留足余量。
 _COUNTDOWN_TIMEOUT: float = 20.0
 
@@ -58,21 +65,54 @@ def _prompt_rows(ctx, screen):
     return rows if isinstance(rows, (list, tuple)) else []
 
 
-def anchor_prompt_visible(ctx, screen) -> bool:
-    """交互提示区有没有撤离锚点行。
+def _anchor_prompt_state(ctx, screen) -> tuple[str, str | None]:
+    """共用交互区里可能还有拾取和门禁提示，不能对着未选中的锚点长按。"""
+    center = None
+    if screen is not None:
+        geometry = getattr(ctx.controller, 'frame_geometry', None)
+        centers, _ = prompt_highlights(screen, geometry)
+        # 多行高亮和两种版式冲突都不能退回单行 OCR，长按过程中也要立即松手。
+        if len(centers) > 1:
+            return 'ambiguous', None
+        if centers:
+            center = centers[0]
+    rows = _prompt_rows(ctx, screen)
+    if not rows:
+        return 'missing', None
+    if any(not isinstance(row.data, str) or not row.data.strip() for row in rows):
+        return 'ambiguous', None
+    # 分框或换行可能拆开「付费」「消耗」等词。拼接只用于否决，不能跨框拼出可按的锚点。
+    if len(rows) > 1 and any(getattr(row, 'center', None) is None for row in rows):
+        return 'ambiguous', None
+    lines = merge_ocr_lines(list(rows), distance=12)
+    text = ''.join(''.join(line.data.split()) for line in lines)
+    if any(word in text for word in _UNSAFE_PROMPTS):
+        return 'unsafe', None
+    matches = [row for row in rows if is_anchor_text(''.join(row.data.split()))]
+    # OCR 也可能将两个撤离选项并入同一框，单框本身不能证明目标唯一。
+    if len(matches) != 1 or len(re.findall('撤[离商]', text)) > 1:
+        return 'ambiguous', None
+    target = getattr(matches[0], 'center', None)
+    if center is None:
+        if len(rows) != 1:
+            return 'ambiguous', None
+        label = text
+    else:
+        # 与 PromptFrame.text_at 保持同一行高。同一行拆出的金额或限制不能忽略。
+        if target is None or abs(target.y - center) > 31:
+            return 'ambiguous', None
+        label = ''.join(''.join(line.data.split()) for line in lines if abs(line.center.y - center) <= 31)
+    if gt('撤离锚点', 'game') == '撤离锚点':
+        match = _ANCHOR_LABEL.fullmatch(label)
+        if not match:
+            return 'ambiguous', None
+        # OCR 误字、键帽状态可以变化，但地点必须一致。
+        return 'ready', match[1] or ''
+    return 'ready', label
 
-    只读 OCR 文字，不依赖图标模板——锚点图标没有模板（未采样），
-    而文字 ``撤离锚点·<地点>`` 在两段录像里都稳定出现。
-    """
-    target = gt('撤离锚点', 'game').replace(' ', '')
-    variants = [target]
-    if '锚' in target:
-        variants.extend(target.replace('锚', confused) for confused in _ANCHOR_OCR_CONFUSIONS)
-    for row in _prompt_rows(ctx, screen):
-        text = str(row.data).replace(' ', '')
-        if any(str_utils.find_by_lcs(variant, text, 1.0) for variant in variants):
-            return True
-    return False
+
+def anchor_prompt_visible(ctx, screen) -> bool:
+    return _anchor_prompt_state(ctx, screen)[0] == 'ready'
 
 
 def countdown_visible(ctx, screen) -> bool:
@@ -80,19 +120,34 @@ def countdown_visible(ctx, screen) -> bool:
 
     证据：``锚点激活倒计时：N``（原生帧 829,193,244,29）+
     副标题 ``倒计时结束后可通过锚点撤离``（826,231,252,22）。
-    640 宽帧会把「锚」读成「锁/错」，用 LCS 匹配。
+    仅接受完整短语和已知的「锚」字混淆，避免通用倒计时触发松键。
     """
     from onedragon.base.geometry.rectangle import Rect
     rows = ctx.ocr_service.get_ocr_result_list(
         image=screen, rect=Rect(700, 150, 1220, 300),
     ) or []
-    title = gt('锚点激活倒计时', 'game')
-    subtitle = gt('倒计时结束后可通过锚点撤离', 'game')
+    title = ''.join(gt('锚点激活倒计时', 'game').split())
+    subtitle = ''.join(gt('倒计时结束后可通过锚点撤离', 'game').split())
+    pad_title = ''.join(gt('撤离倒计时', 'game').split())
+    # 避免「倒计时：30」被拆成「倒计时：3」和「0」时只读第一框。
+    if len(rows) > 1 and all(getattr(row, 'center', None) is not None for row in rows):
+        rows = merge_ocr_lines(list(rows), distance=12)
+    reread = False
     for row in rows:
-        text = str(row.data).replace(' ', '')
-        if (str_utils.find_by_lcs(title, text, 0.6)
-                or str_utils.find_by_lcs(subtitle, text, 0.6)):
+        text = ''.join(str(row.data).split())
+        # 手柄录像 V1 及 436 第 1266 秒的 OCR。标题必须附带完整秒数。
+        if re.fullmatch(rf'(?:{re.escape(pad_title)}|锁点激酒倒计时)[:：]?[0-3]', text):
             return True
+        for confused in _ANCHOR_OCR_CONFUSIONS:
+            text = text.replace(confused, '锚')
+        if re.fullmatch(rf'{re.escape(title)}[:：]?[0-3]', text) or text == subtitle:
+            return True
+        # 第 37953、37954 帧淡入时，宽框把「可」读成「司」。窄框须读到完整副标题。
+        if text == '倒计时结束后司通过锚点撤离':
+            reread = True
+    if reread and screen is not None:
+        rows = ctx.ocr_service.get_ocr_result_list(image=screen, rect=Rect(790, 175, 1130, 270)) or []
+        return any(''.join(str(row.data).split()) == subtitle for row in rows)
     return False
 
 
@@ -100,42 +155,130 @@ class BagelExtract(BagelOperation):
     """在撤离点按住交互键激活锚点，倒计时出现即松手，等 VICTORY 结算。
 
     调用方（app 层）负责：走到撤离点（walker 已把角色带到末点 3px 内）、
-    出发前把高价物放进安全箱、失败时回退到暂停退出。
+    出发前把高价物放进安全箱、处理失败结果。
     """
 
     STATUS_HOLD_TIMEOUT: str = '撤离长按超时'
     STATUS_COUNTDOWN_TIMEOUT: str = '撤离倒计时超时'
+    STATUS_PROMPT_MISS: str = '未核验撤离锚点提示，未操作'
+    STATUS_UNSAFE_ANCHOR: str = '撤离锚点不可用或涉及消耗'
+    STATUS_FRAME_LOST: str = '撤离画面不可用'
+    STATUS_TRANSITION: str = '撤离转场，等待核实结算'
 
     def __init__(self, ctx: ZContext) -> None:
         """创建有界撤离流程。"""
         super().__init__(ctx, op_name='贝果-撤离锚点', timeout_seconds=60)
         self._hold_started: float | None = None
         self._hold_retried: bool = False
+        self._anchor_target: str | None = None
+        self._held_key: str | None = None
+        self._held_device = None
         self._countdown_since: float | None = None
+        self._first_pause_start_time: float | None = None
+        self._pause_generation = 0
+        self._frame_stamp: float | None = None
 
     def handle_init(self) -> None:
         """重跑时清零长按与倒计时状态。"""
         super().handle_init()
         self._hold_started = None
         self._hold_retried = False
+        self._anchor_target = None
+        self._held_key = None
+        self._held_device = None
         self._countdown_since = None
+        self._first_pause_start_time = None
+        self._pause_generation = 0
+        self._frame_stamp = None
+
+    def _fresh_frame(self) -> bool:
+        stamp = self.last_screenshot_time
+        if (getattr(self.last_screenshot, 'shape', None) != (1080, 1920, 3)
+                or type(stamp) not in (float, int) or not isfinite(stamp) or stamp <= 0
+                or (self._frame_stamp is not None and stamp <= self._frame_stamp)):
+            self._end_hold()
+            return False
+        self._frame_stamp = stamp
+        return True
+
+    def _end_hold(self) -> None:
+        if self._hold_started is not None:
+            self._hold_started = None
+            self._release_interact()
+
+    def after_operation_done(self, result: OperationResult) -> None:
+        # 人工停止、节点超时或截图异常时，框架可能不再进入 hold_anchor。
+        try:
+            self._end_hold()
+        except Exception:
+            log.error('释放撤离交互键失败', exc_info=True)
+        finally:
+            super().after_operation_done(result)
+
+    def handle_pause(self) -> None:
+        # 框架可能在本轮结束时再次暂停，保留首次起点以完整扣除暂停时间。
+        if self._first_pause_start_time is None:
+            self._first_pause_start_time = self.pause_start_time
+            self._pause_generation += 1
+        else:
+            self.pause_start_time = self._first_pause_start_time
+        self._end_hold()
+        super().handle_pause()
+
+    def handle_resume(self) -> None:
+        self._first_pause_start_time = None
+        super().handle_resume()
 
     def _press_interact_hold(self) -> bool:
         """按住交互键不松（手柄 A / 键盘 F），返回是否送达。"""
+        controller = self.ctx.controller
         if pad_driven(self.ctx):
             from src.controls import gamepad
-            # press_time=None：按住不放，倒计时出现或超时再显式松开。
-            return bool(gamepad.press(self.ctx, 'a', None))
-        self.ctx.controller.interact(press=True)
+            key = gamepad.pad_key(self.ctx, 'a')
+        else:
+            key = controller.action_keys['interact']
+        # interact() 不返回拒绝投递的结果。固定本次按键和设备，避免松手时重读配置。
+        device = controller.btn_controller
+        if not key or controller.btn_press(key, press_time=None) is False:
+            return False
+        self._held_device = device
+        self._held_key = key
         return True
 
     def _release_interact(self) -> None:
-        """松开交互键。"""
-        if pad_driven(self.ctx):
-            from src.controls import gamepad
-            self.ctx.controller.btn_release(gamepad.pad_key(self.ctx, 'a'))
+        """按下后切换手柄类型或前后台时，松开原来的键。"""
+        key, device = self._held_key, self._held_device
+        self._held_key = self._held_device = None
+        if key is None:
+            return
+        if device is self.ctx.controller.btn_controller:
+            self.ctx.controller.btn_release(key)
         else:
-            self.ctx.controller.interact(release=True)
+            device.release(key)
+
+    def _interrupted(self, generation: int) -> OperationRoundResult | None:
+        """截图和 OCR 期间可能收到暂停或结束，事件回调也可能晚于运行状态。"""
+        run = self.ctx.run_context
+        if run.is_context_stop is True:
+            self._end_hold()
+            return self.round_fail('人工结束')
+        if (generation != self._pause_generation or self._first_pause_start_time is not None
+                or run.is_context_pause is True):
+            self._end_hold()
+            return self.round_wait('等待重新核验撤离画面', wait=0.3)
+        return None
+
+    def _check_result(self, generation: int, success_status: str) -> OperationRoundResult | None:
+        title = self.bagel_result()
+        interrupted = self._interrupted(generation)
+        if interrupted is not None or title is None:
+            return interrupted
+        self._end_hold()
+        if title == 'VICTORY':
+            return self.round_success(success_status)
+        if title == 'DEFEAT':
+            return self.round_fail(self.STATUS_DEFEATED, data=f'撤离后出现 {title} 结算')
+        return self.round_fail(f'撤离后出现 {title} 结算，按失败处理')
 
     @operation_node(name='长按撤离锚点', is_start_node=True, timeout_seconds=20)
     def hold_anchor(self) -> OperationRoundResult:
@@ -143,58 +286,69 @@ class BagelExtract(BagelOperation):
 
         结算页随时可能直接出现（超时结束的 VICTORY 没有锚点过程）。
         """
-        title = self.bagel_result()
-        if title is not None:
-            if self._hold_started is not None:
-                self._release_interact()
-            if title == 'VICTORY':
-                return self.round_success('已到贝果结算')
-            if title == 'DEFEAT':
-                return self.round_fail(self.STATUS_DEFEATED, data=f'撤离后出现 {title} 结算')
-            return self.round_fail(f'撤离后出现 {title} 结算，按失败处理')
+        generation = self._pause_generation
+        if not self._fresh_frame():
+            return self.round_fail(self.STATUS_FRAME_LOST)
+        result = self._check_result(generation, '已到贝果结算')
+        if result is not None:
+            return result
         if countdown_visible(self.ctx, self.last_screenshot):
-            if self._hold_started is not None:
-                self._release_interact()
+            self._end_hold()
+            interrupted = self._interrupted(generation)
+            if interrupted is not None:
+                return interrupted
             return self.round_success('倒计时已出现')
+        prompt, target = _anchor_prompt_state(self.ctx, self.last_screenshot)
+        interrupted = self._interrupted(generation)
+        if interrupted is not None:
+            return interrupted
+        if self._anchor_target is not None and prompt == 'missing' and self.last_screenshot[::8, ::8].mean() < 3:
+            # 录像 B 在 1265.3 秒出现倒计时、1266.5 秒就已黑屏。慢帧可能漏掉整段倒计时。
+            # 黑屏只允许松手并等待，仍须在后续新帧读到结算标题和地图才能认定结果。
+            self._end_hold()
+            return self.round_success(self.STATUS_TRANSITION)
+        # 长按进度环和转场会短时遮住提示。若仍有 OCR 行但目标变了，立即松手。
+        if (prompt == 'unsafe' or (self._hold_started is not None and prompt == 'ambiguous')
+                or (target is not None and self._anchor_target is not None and target != self._anchor_target)):
+            self._end_hold()
+            return self.round_fail(self.STATUS_UNSAFE_ANCHOR)
         now = time.monotonic()
         if self._hold_started is not None:
             if now - self._hold_started < EXTRACT_HOLD_SECONDS:
                 return self.round_wait('长按撤离锚点中', wait=0.3)
-            # 按满时长倒计时仍未出现：松手。重试一次，再失败报错由调用方回退。
-            self._release_interact()
-            self._hold_started = None
+            # 按满时长倒计时仍未出现时先松手。重新核对后只重试一次，仍失败则保留现场。
+            self._end_hold()
             if self._hold_retried:
                 return self.round_fail(self.STATUS_HOLD_TIMEOUT)
             self._hold_retried = True
             log.info('贝果撤离：长按 %.1f 秒倒计时未出现，松手后重试一次', EXTRACT_HOLD_SECONDS)
             return self.round_wait('长按超时，松手后重试', wait=0.5)
-        if not anchor_prompt_visible(self.ctx, self.last_screenshot):
-            return self.round_retry('未核验撤离锚点提示，未操作', wait=0.5)
-        # TODO(unverified): 长按时长与进度环行为无实测帧；倒计时标题出现即松手，
-        # 按满 EXTRACT_HOLD_SECONDS 仍没出现按超时处理。
-        if pad_driven(self.ctx):
-            log.info('贝果撤离：核验到锚点提示，长按 A（上限 %.1f 秒，未核验时长）', EXTRACT_HOLD_SECONDS)
-        else:
-            log.info('贝果撤离：核验到锚点提示，长按 F（上限 %.1f 秒，未核验时长）', EXTRACT_HOLD_SECONDS)
+        if prompt != 'ready':
+            return self.round_retry(self.STATUS_PROMPT_MISS, wait=0.5)
         if not self._press_interact_hold():
-            return self.round_retry('手柄输入未送达', wait=0.5)
+            return self.round_retry('撤离交互输入未送达', wait=0.5)
+        self._anchor_target = target
         self._hold_started = now
+        interrupted = self._interrupted(generation)
+        if interrupted is not None:
+            return interrupted
+        log.info('贝果撤离：核验到锚点提示，长按 %s（上限 %.1f 秒）', self._held_key, EXTRACT_HOLD_SECONDS)
         return self.round_wait('已按住撤离锚点，等待倒计时', wait=0.5)
 
+    @node_from(from_name='长按撤离锚点', status=STATUS_TRANSITION)
     @node_from(from_name='长按撤离锚点', status='倒计时已出现')
     @operation_node(name='等待撤离倒计时', timeout_seconds=25)
     def wait_countdown(self) -> OperationRoundResult:
         """倒计时期间不需再操作；VICTORY 结算出现即成功。"""
-        title = self.bagel_result()
-        if title is not None:
-            if title == 'VICTORY':
-                log.info('贝果撤离：VICTORY 结算页出现，撤离成功')
-                return self.round_success('撤离成功')
-            if title == 'DEFEAT':
-                return self.round_fail(self.STATUS_DEFEATED, data=f'撤离后出现 {title} 结算')
-            return self.round_fail(f'撤离后出现 {title} 结算，按失败处理')
+        generation = self._pause_generation
+        if not self._fresh_frame():
+            return self.round_fail(self.STATUS_FRAME_LOST)
+        result = self._check_result(generation, '撤离成功')
+        if result is not None:
+            return result
+        now = self.operation_usage_time
         if self._countdown_since is None:
-            self._countdown_since = time.monotonic()
-        if time.monotonic() - self._countdown_since >= _COUNTDOWN_TIMEOUT:
+            self._countdown_since = now
+        if now - self._countdown_since >= _COUNTDOWN_TIMEOUT:
             return self.round_fail(self.STATUS_COUNTDOWN_TIMEOUT)
         return self.round_wait('等待撤离倒计时结束', wait=0.5)

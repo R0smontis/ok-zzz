@@ -6,7 +6,7 @@ area_list:
 - area_name: 放入仓库
   pc_rect:
   - 190
-  - 990
+  - 938
   - 445
   - 1060
   id_mark: true
@@ -15,7 +15,7 @@ area_list:
 - area_name: 返回研究站
   pc_rect:
   - 1600
-  - 991
+  - 938
   - 1855
   - 1060
   text: 返回研究站
@@ -37,9 +37,9 @@ area_list:
 - area_name: 仓库数量
   pc_rect:
   - 1090
-  - 210
+  - 195
   - 1280
-  - 265
+  - 294
   lcs_percent: 0.9
 - area_name: 筛选-全部
   pc_rect:

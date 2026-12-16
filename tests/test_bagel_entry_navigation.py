@@ -72,9 +72,11 @@ def test_hub_focus_and_map_selection_required_before_preparation():
     _show(op, 'hub')
     assert op.open_map().result == R.WAIT
     _show(op, 'map-outskirts')
+    op.last_screenshot_time += 1
     assert op.open_map().is_success
     assert op.choose_map().result == R.WAIT
     _show(op, 'map-normal')
+    op.last_screenshot_time += 1
     assert op.choose_map().is_success
     assert op.choose_difficulty().is_success
     assert op.open_prepare().result == R.WAIT
@@ -106,6 +108,54 @@ def test_preparation_capacity_zero_does_not_override_occupied_equipment():
     op.ctx.controller.btn_press.assert_not_called()
 
 
+def test_preset_entry_requires_new_frames_and_verified_equipment():
+    op = _operation('常规')
+    op.loadout_preset = '跑刀套'
+    _show(op, 'prepare')
+    assert op.verify_zero_loadout().status == '选择预设'
+    assert op.confirm_entry().is_fail
+    op._loadout = Mock()
+    op._loadout.step.side_effect = [None, 'done']
+    for stamp in (10, 10, 9):
+        op.last_screenshot_time = stamp
+        assert op.choose_loadout().result == R.WAIT
+    assert op._loadout.step.call_count == 1
+    op.last_screenshot_time = 11
+    assert op.choose_loadout().is_success
+    assert op.verify_preset_loadout().result == R.WAIT
+    assert op.confirm_entry().is_fail
+    op.ctx.controller.btn_press.assert_not_called()
+    op.last_screenshot_time = 12
+    assert op.verify_preset_loadout().is_success
+    assert op.zero_checked
+    op._bagel_preset_steps = 3
+    op._bagel_preset_focus_steps = 6
+    op.handle_init()
+    assert op._bagel_preset_steps == op._bagel_preset_focus_steps == 0
+    assert op._preset_frame_time is None and not op.zero_checked
+
+
+def test_pause_invalidates_pending_preparation_actions(monkeypatch):
+    op = _operation('常规')
+    _show(op, 'map-normal')
+    op.loadout_preset = '跑刀套'
+    op.allow_clear_loadout = True
+    op._loadout = Mock()
+    monkeypatch.setattr(enter, 'BagelPickKeycard', Mock())
+    monkeypatch.setattr(enter, 'BagelClearLoadout', Mock())
+    op.handle_pause()
+    assert op.open_prepare().status == '重新核对选图'
+    assert op.choose_loadout().is_fail
+    assert op.pick_card().is_fail
+    assert op.clear_starting_loadout().is_fail
+    op._loadout.step.assert_not_called()
+    enter.BagelPickKeycard.assert_not_called()
+    enter.BagelClearLoadout.assert_not_called()
+    op.ctx.controller.btn_press.assert_not_called()
+    assert op.choose_difficulty().is_success
+    assert op.open_prepare().result == R.WAIT
+
+
 @pytest.mark.parametrize('stop_before_entry', [True, False])
 def test_only_entry_confirmation_node_can_send_first_input(monkeypatch, stop_before_entry):
     op = _operation('常规')
@@ -114,7 +164,12 @@ def test_only_entry_confirmation_node_can_send_first_input(monkeypatch, stop_bef
     op.ctx.run_context.is_context_stop = False
     op.ctx.run_context.is_context_pause = False
     op.ctx.dismiss_info_popup = None
-    op.screenshot = lambda: None
+
+    def screenshot():
+        op.last_screenshot_time += 0.2
+        return op.last_screenshot
+
+    op.screenshot = screenshot
     op.after_operation_done = Mock()
     init = op._init_network
 
@@ -156,6 +211,46 @@ def test_nonzero_preparation_warning_is_not_auto_confirmed():
     op.ctx.controller.btn_press.assert_not_called()
 
 
+@pytest.mark.parametrize('value,done,allowed', [
+    ('1500', True, True), ('1500', False, False), ('', True, False), ('6600', True, False),
+])
+def test_regular_preset_warning_checks_applied_card(value, done, allowed):
+    op = _operation('常规')
+    op.operation_start_time = time() - 2
+    op.pause_total_time = 0
+    op.zero_checked = True
+    op._entry_clicked_at = 1
+    op.loadout_preset = '低价套'
+    op._loadout_done = done
+    op._loadout = SimpleNamespace(applied_value=value)
+    _show(op, 'p9-entry-start')
+    result = op.confirm_entry()
+    if allowed:
+        assert result.result == R.WAIT and result.status == '预设低于推荐价值'
+        assert op.confirm_entry().result == R.WAIT
+        op.ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=.12)
+    else:
+        assert result.is_fail
+        op.ctx.controller.btn_press.assert_not_called()
+
+
+def test_preset_warning_through_real_ocr(real_ocr):
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+
+    op = _operation('常规')
+    op.operation_start_time = time() - 2
+    op.pause_total_time = 0
+    op.zero_checked = True
+    op._entry_clicked_at = 1
+    op.loadout_preset = '低价套'
+    op._loadout_done = True
+    op._loadout = SimpleNamespace(applied_value='1500')
+    _show(op, 'p9-entry-start')
+    op.ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    assert op.confirm_entry().status == '预设低于推荐价值'
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=.12)
+
+
 def test_regular_entry_confirms_sampled_warning_once():
     op = _operation('常规')
     op.operation_start_time = time() - 2
@@ -167,6 +262,8 @@ def test_regular_entry_confirms_sampled_warning_once():
     assert op.confirm_entry().result == R.WAIT
     op.ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=.12)
     _show(op, 'p1-run-hud')
+    assert op.confirm_entry().status == '等待局内新画面'
+    op.last_screenshot_time += 1
     assert op.confirm_entry().status == '已进入雅努斯幻境常规'
     op.ctx.controller.click.assert_not_called()
 
@@ -244,6 +341,7 @@ def test_empty_warehouse_returns_without_deposit_or_sale():
     deposit._after_round_wait = Mock()
     deposit.round_by_find_area = Mock(return_value=deposit.round_retry())
     _show(deposit, 'p9-run-warehouse')
+    deposit.last_screenshot_time = 1
     result = deposit.prepare_and_click()
     assert result.is_success and result.status == deposit.STATUS_EMPTY
     assert deposit.warehouse_before == 26
@@ -290,7 +388,7 @@ def test_preset_panel_page_and_card_headers_from_the_fixture_rows():
 
 
 def test_preset_cards_through_the_real_ocr(real_ocr):
-    """真后端真裁带：键帽行被滤掉，价值与默认名仍在；单数字序号允许读不出。"""
+    """真后端读取三张卡，单数字名称不能被键帽或价值取代。"""
     from onedragon.base.matcher.ocr.ocr_service import OcrService
     from src.navigation.bagel import preset_cards
     ctx = _operation('常规').ctx
@@ -298,10 +396,7 @@ def test_preset_cards_through_the_real_ocr(real_ocr):
     op = _exit(ctx)
     screen = cv2.cvtColor(cv2.imread(str(FIXTURES / 'p12-preset-panel.png')), cv2.COLOR_BGR2RGB)
     cards = preset_cards(op, screen)
-    by_value = {value: name for name, value in cards}
-    assert by_value['6600'] != '详情'  # 噪声行不能进名称
-    assert '29500' in by_value
-    assert any(name == '未命名方案' for name, _value in cards)
+    assert cards == [('0', '6600'), ('1', '29500'), ('未命名方案', '')]
 
 
 def test_match_preset_card_threshold_uniqueness_and_normalization():
@@ -338,13 +433,18 @@ def test_pad_unloads_only_the_focused_occupied_slot_with_x():
 
     def rounds(name, node, count):
         _show(op, name)
-        return [node() for _ in range(count)][-1]
+        for _ in range(count):
+            op.last_screenshot_time += 1
+            result = node()
+        return result
 
     assert rounds('p12-prepare-item-focus', op.inspect_loadout, 2).status == '背包安全箱已空'
     assert rounds('p12-prepare-item-focus', op.unload_next, 2).result == R.WAIT
     press.assert_called_once_with('xbox_dpad_up', press_time=.12)
     assert not op.pending
     press.reset_mock()
+    assert op.unload_next().result == R.WAIT
+    press.assert_not_called()
     assert rounds('p12-tactical-focus', op.unload_next, 2).result == R.WAIT
     press.assert_called_once_with('xbox_x', press_time=.12)
     assert op.pending
@@ -353,6 +453,22 @@ def test_pad_unloads_only_the_focused_occupied_slot_with_x():
     assert result.is_success and result.data == {'moved': 1}
     press.assert_not_called()
     ctx.controller.click.assert_not_called()
+
+
+def test_transfer_requires_two_distinct_frames_after_pause():
+    from zzz_od.application.bagel.operation.store_carried import BagelStoreCarried
+    op = BagelStoreCarried(_operation('常规').ctx)
+    op.handle_init()
+    for stamp, expected in [(10, False), (10, False), (9, False), (11, True)]:
+        op.last_screenshot_time = stamp
+        assert op.stable_slots((1, 2)) is expected
+    op.handle_pause()
+    op.handle_resume()
+    for stamp, expected in [(11, False), (12, False), (13, True)]:
+        op.last_screenshot_time = stamp
+        assert op.stable_slots((1, 2)) is expected
+    op.last_screenshot_time = 14
+    assert not op.stable_slots((0, 2))
 
 
 def _exit(ctx):
@@ -479,7 +595,7 @@ def test_extraction_routes_to_the_success_exit_and_keeps_the_failure_counters(mo
     monkeypatch.setattr(bagel_app, 'release_flow_inputs', Mock())
     result = app.exit_after_success()
     assert result.is_success
-    exit_game.assert_called_once_with(ctx)
+    exit_game.assert_called_once_with(ctx, settlement_only=True)
     exit_game.return_value.execute.assert_called_once()
     organised.assert_not_called()
     assert app.consecutive_failures == 2 and app.route_failures == {'custom:a': 1}
@@ -550,7 +666,7 @@ def test_unsupported_spawn_retries_stop_after_four_safe_returns(monkeypatch):
 
     config = SimpleNamespace(
         is_record=False, is_combat=False, is_keycard=False,
-        blueprint_priority=True, uses_loadout=False,
+        blueprint_priority=True, uses_loadout=False, map='雅努斯幻境',
     )
     app = bagel_app.BagelApp(_operation('常规').ctx, config, None)
     app._map_layers = []
@@ -605,6 +721,30 @@ def real_ocr():
     except Exception as error:  # noqa: BLE001 - any backend failure means "cannot run here"
         pytest.skip(f'仓库 OCR 后端不可用：{error!r}')
     return matcher
+
+
+def test_compendium_target_tab_moves_one_step_with_real_ocr(real_ocr):
+    """只保留快捷手册五个页签；切换请求不能被当成已经打开作战页。"""
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+    from onedragon.base.screen.screen_loader import ScreenContext
+    from zzz_od.application.bagel.operation.open_compendium import BagelOpenCompendium, count_compendium_tabs
+
+    ctx = _operation('常规').ctx
+    ctx.controller.frame_geometry = {'source': [1920, 1080]}
+    ctx.screen_loader = ScreenContext()
+    ctx.screen_loader.reload()
+    ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    op = BagelOpenCompendium(ctx)
+    op._after_round_wait = Mock()
+    crop = cv2.imread(str(FIXTURES / 'compendium-target-tabs.png'))
+    op.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
+    op.last_screenshot[105:235, 690:1660] = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+    assert count_compendium_tabs(op._ocr_area('TAB列表')) == 5
+    result = op.open_combat()
+    assert result.result == R.WAIT and '目标 → 作战' in result.status
+    ctx.controller.btn_press.assert_called_once()
+    assert ctx.controller.btn_press.call_args.args[0] == 'xbox_rb'
+    ctx.controller.click.assert_not_called()
 
 
 def test_pad_pause_exit_reads_the_exit_row_through_the_real_ocr(real_ocr):
@@ -726,7 +866,7 @@ def test_time_low_routes_to_the_success_exit_without_organising_or_counting_a_fa
     monkeypatch.setattr(bagel_app, 'release_flow_inputs', Mock())
     result = app.exit_after_success()
     assert result.is_success
-    exit_game.assert_called_once_with(ctx)
+    exit_game.assert_called_once_with(ctx, settlement_only=False)
     exit_game.return_value.execute.assert_called_once()
     organised.assert_not_called()
     assert app.consecutive_failures == 2 and app.route_failures == {'custom:a': 1}
@@ -883,6 +1023,22 @@ def test_pad_store_to_safe_navigates_the_grid_first(monkeypatch):
     assert script.pressed == ['dpad_right', 'dpad_right', 'r_thumb', 'dpad_down', 'a']
 
 
+def test_pad_partial_last_row_uses_actual_columns(monkeypatch):
+    from onedragon.base.geometry.point import Point
+    from zzz_od.application.bagel.vision import pad_transfer
+
+    monkeypatch.setattr(pad_transfer.time, 'sleep', lambda *_: None)
+    centers = tuple(Point(x, 256) for x in (1353, 1453, 1554, 1655, 1756)) + (Point(1353, 377),)
+    script = _PadScript([
+        _pad_frame(grid_focus_index=0), _pad_frame(grid_focus_index=5),
+        _pad_frame(button_focus=(868, 779)),
+    ], _ocr_rows(('放入安全箱', 868, 779)))
+    sent, _ = pad_transfer.pad_store_to_safe(
+        script.ctx(), centers[5], centers, 2, screenshot=script.screenshot, press=script.press,
+    )
+    assert sent and script.pressed == ['dpad_down', 'r_thumb', 'a']
+
+
 def test_pad_store_to_safe_never_presses_a_when_focus_unverified(monkeypatch):
     """护栏：RS 后焦点不在装备/导航后焦点不在放入安全箱——都绝不按 A。"""
     from zzz_od.application.bagel.vision import pad_transfer
@@ -976,13 +1132,13 @@ def test_pad_store_to_safe_direction_comes_from_layout(monkeypatch):
 
 
 def test_store_pad_transfer_dispatch(monkeypatch):
-    """store 层分发：后台 FILL 走手柄导航；force_drag/前台仍拖拽；导航中止回退拖拽。
+    """后台 FILL 走手柄导航；焦点未核实时停止，后台禁止强制拖拽。
 
     SWAP 不再走手柄导航（2026-11-29 probe 实锤安全箱满时按 A 是空操作），
     对换候选在挑选节点就被诚实跳过，见 test_store_swap_skipped_in_pad_mode。"""
     from zzz_od.application.bagel.operation import store as store_mod
     from zzz_od.application.bagel.operation.store import BagelStoreSafe
-    from zzz_od.application.bagel.vision.item_vision import ACTION_FILL, ACTION_SWAP
+    from zzz_od.application.bagel.vision.item_vision import ACTION_FILL, ACTION_STACK, ACTION_SWAP
     from onedragon.base.geometry.point import Point
     ctx = Mock()
     ctx.controller.background_mode = True
@@ -1005,25 +1161,27 @@ def test_store_pad_transfer_dispatch(monkeypatch):
     assert pad_calls == [(source, 2)]
     ctx.controller.drag_to.assert_not_called()
 
-    # 导航中止 → 回退拖拽兜底
+    assert op._drag_item(source, destination, kind=ACTION_STACK) is True
+    assert pad_calls == [(source, 2)] * 2
+    # 导航中止后绝不猜测鼠标目标。
     monkeypatch.setattr(store_mod, 'pad_store_to_safe', lambda *a, **k: (False, None))
-    op._drag_item(source, destination, kind=ACTION_FILL)
-    assert ctx.controller.drag_to.call_count == 1
+    assert op._drag_item(source, destination, kind=ACTION_FILL) is False
+    assert ctx.controller.drag_to.call_count == 0
 
     # SWAP 不走手柄导航（安全箱满时「放入安全箱」按 A 是空操作，2026-11-29 probe 实锤），
-    # 对换在挑选节点已被跳过根本到不了这里；万一到达也只能回退拖拽
+    # 意外到达分发层也不回退拖拽
     ctx.controller.drag_to.reset_mock()
     pad_calls.clear()
     monkeypatch.setattr(store_mod, 'pad_store_to_safe', fake_pad)
     op._drag_item(source, destination, kind=ACTION_SWAP)
     assert pad_calls == []
-    assert ctx.controller.drag_to.call_count == 1
+    assert ctx.controller.drag_to.call_count == 0
     ctx.controller.drag_to.reset_mock()
     pad_calls.clear()
     # force_drag 不走手柄导航
     op._drag_item(destination, source, kind=ACTION_FILL, force_drag=True)
     assert pad_calls == []
-    assert ctx.controller.drag_to.call_count == 1
+    assert ctx.controller.drag_to.call_count == 0
 
     # 前台键鼠：直接拖拽
     ctx2 = Mock()
@@ -1206,6 +1364,22 @@ def test_late_panel_incident_frame_passes_occlusion_gates_through_the_real_ocr(r
     assert not op._has('全部拾取_单行') and not op._has('全部拾取_双行')
 
 
+def test_backpack_excludes_event_inventory(real_ocr):
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+    from zzz_od.application.bagel.operation.organize_backpack import BagelOrganizeBackpack
+
+    ctx = Mock()
+    ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    ctx.screen_loader.get_area.return_value.rect = Rect(200, 35, 720, 800)
+    op = BagelOrganizeBackpack(ctx)
+    op.last_screenshot = cv2.cvtColor(cv2.imread(str(FIXTURES / 'p16-btn-focus-backpack.png')), cv2.COLOR_BGR2RGB)
+    op._backpack_open = lambda: True
+    assert op.locate_grid().is_success
+    assert len(op._centers) == 15
+    assert abs(op._centers[-1].y - 543) < 10
+    assert all(mark.index < 15 for mark in op._backpack_marks())
+
+
 def test_pad_transfer_vision_on_probe_frames(real_ocr):
     """真后端真夹具：probe 突破帧 OCR 出容器/背包/不可装备三版布局，方向判定与实测一致。"""
     from onedragon.base.matcher.ocr.ocr_service import OcrService
@@ -1367,8 +1541,12 @@ def test_pad_entry_reconfirms_after_the_first_press_is_eaten(monkeypatch):
     assert result.status == '等待入场确认切换'
     assert len(confirms) == 1
 
-    # 超过 3 秒且未补按过：必须再次调用 confirm_focused_dialog
+    # 超过 3 秒但画面未刷新，不能对旧提示补按。
     at(13.5)
+    assert op.confirm_entry().status == '等待入场提示新画面'
+    assert len(confirms) == 1
+    assert not op._warning_reclicked
+    op.last_screenshot_time += 1
     result = op.confirm_entry()
     assert len(confirms) == 2, '手柄模式按 A 被吃后没有补确认'
     assert op._warning_reclicked
@@ -1422,7 +1600,13 @@ def test_close_search_presses_pad_b_in_pad_mode_and_clicks_in_keyboard_mode(monk
     ctx2.controller.btn_press.assert_not_called()
 
 
-def test_pad_deposit_long_presses_a_when_safe_box_has_items(monkeypatch):
+@pytest.fixture
+def empty_warehouse_backpack(monkeypatch):
+    from zzz_od.application.bagel.operation import deposit
+    monkeypatch.setattr(deposit, 'read_carried_backpack', lambda *_: (0, 15))
+
+
+def test_pad_deposit_long_presses_a_when_safe_box_has_items(monkeypatch, empty_warehouse_backpack):
     """2026-11-27 结算仓库帧实证：「长按入库」带 A 键帽和 ▲ 长按标记——手柄入库=长按 A 0.9s。
 
     probe 7 时该路径是硬失败「尚未核验」；probe 8 因此卡死零携带入场（安全箱残留 1 件）。
@@ -1431,11 +1615,12 @@ def test_pad_deposit_long_presses_a_when_safe_box_has_items(monkeypatch):
     ctx = _operation('常规').ctx
     deposit = BagelDeposit(ctx)
     deposit._after_round_wait = Mock()
+    deposit.last_screenshot_time = 1
     deposit.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
     # 仓库就绪、安全箱 1 件、仓库基线 27/70
     monkeypatch.setattr(deposit, '_warehouse_ready', lambda: True)
     monkeypatch.setattr(deposit, '_safe_count', lambda: 1)
-    monkeypatch.setattr(deposit, '_warehouse_count', lambda: 27)
+    monkeypatch.setattr(deposit, '_warehouse_pair', lambda: (27, 70))
     monkeypatch.setattr(deposit, '_close_mimic_notice', lambda: None)
     result = deposit.prepare_and_click()
     assert result.is_success and result.status == '放入仓库'
@@ -1448,25 +1633,28 @@ def test_pad_deposit_long_presses_a_when_safe_box_has_items(monkeypatch):
     monkeypatch.setattr(deposit, '_safe_count', lambda: 0)
     deposit2 = BagelDeposit(ctx)
     deposit2._after_round_wait = Mock()
+    deposit2.last_screenshot_time = 1
     deposit2.last_screenshot = deposit.last_screenshot
     monkeypatch.setattr(deposit2, '_warehouse_ready', lambda: True)
     monkeypatch.setattr(deposit2, '_safe_count', lambda: 0)
-    monkeypatch.setattr(deposit2, '_warehouse_count', lambda: 27)
+    monkeypatch.setattr(deposit2, '_warehouse_pair', lambda: (27, 70))
     monkeypatch.setattr(deposit2, '_close_mimic_notice', lambda: None)
     result2 = deposit2.prepare_and_click()
     assert result2.status == BagelDeposit.STATUS_EMPTY
     ctx.controller.btn_press.assert_not_called()
 
 
-def test_pad_deposit_represses_when_items_remain(monkeypatch):
+def test_pad_deposit_represses_when_items_remain(monkeypatch, empty_warehouse_backpack):
     """入库后安全箱仍有占用：手柄模式重按长按 A，不用鼠标点击。"""
     from zzz_od.application.bagel.operation.deposit import DEPOSIT_PAD_HOLD_SECONDS, BagelDeposit
     ctx = _operation('常规').ctx
     deposit = BagelDeposit(ctx)
     deposit._after_round_wait = Mock()
+    deposit.last_screenshot_time = 1
     deposit.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
     deposit.safe_before = 1
-    deposit.warehouse_before = 27
+    deposit.backpack_before = (0, 15)
+    deposit.warehouse_before, deposit._capacity_before = 27, 70
     monkeypatch.setattr(deposit, '_warehouse_ready', lambda: True)
     monkeypatch.setattr(deposit, '_safe_count', lambda: 1)
     monkeypatch.setattr(deposit, '_warehouse_pair', lambda: (27, 70))
@@ -1475,6 +1663,98 @@ def test_pad_deposit_represses_when_items_remain(monkeypatch):
     assert result.result == R.RETRY
     ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=DEPOSIT_PAD_HOLD_SECONDS)
     assert not ctx.controller.click.called
+
+
+def test_deposit_rejects_capacity_change_and_resets_remaining_confirmation(empty_warehouse_backpack):
+    op = BagelDeposit(_operation('常规').ctx, return_on_remaining=True)
+    op._after_round_wait = Mock()
+    op._close_mimic_notice = Mock(return_value=None)
+    op._warehouse_ready = Mock(return_value=True)
+    op._safe_count = Mock(side_effect=[1, 1, 1])
+    op._warehouse_pair = Mock(side_effect=[(27, 70), (70, 80), (70, 70)])
+    op.last_screenshot_time = 1
+    assert op.prepare_and_click().is_success
+    op.last_screenshot_time = 2
+    assert op.confirm_cleared().result == R.RETRY
+    assert op._full_waits == 0
+    op.last_screenshot_time = 3
+    assert op.confirm_cleared().result == R.WAIT
+    assert op._full_waits == 1
+
+
+def test_deposit_confirmation_restarts_after_pause(empty_warehouse_backpack):
+    op = BagelDeposit(_operation('常规').ctx, return_on_remaining=True)
+    op.backpack_before = (0, 15)
+    op.safe_before, op.warehouse_before, op._capacity_before = 1, 70, 70
+    op._after_round_wait = Mock()
+    op._close_mimic_notice = Mock(return_value=None)
+    op._warehouse_ready = Mock(return_value=True)
+    op._safe_count = Mock(return_value=1)
+    op._warehouse_pair = Mock(return_value=(70, 70))
+    op.last_screenshot_time = 1
+    assert op.confirm_cleared().result == R.WAIT
+    op.handle_pause()
+    op.handle_resume()
+    op.last_screenshot_time = 2
+    assert op.confirm_cleared().result == R.WAIT
+    assert op._full_waits == 1
+
+
+@pytest.mark.parametrize('pair, remaining, expected', [
+    (None, 1, R.RETRY), ((26, 70), 1, R.FAIL), ((27, 70), 2, R.FAIL),
+    ((27, 70), 0, R.SUCCESS), ((28, 70), 0, R.SUCCESS),
+])
+def test_deposit_requires_new_frame_and_consistent_counts(pair, remaining, expected, empty_warehouse_backpack):
+    op = BagelDeposit(_operation('常规').ctx)
+    op._after_round_wait = Mock()
+    op._close_mimic_notice = Mock(return_value=None)
+    op._warehouse_ready = Mock(return_value=True)
+    op._warehouse_pair = Mock(side_effect=[(27, 70), pair])
+    op._safe_count = Mock(side_effect=[1, remaining])
+    op.last_screenshot_time = 10
+    assert op.prepare_and_click().is_success
+    assert op.confirm_cleared().result == R.WAIT
+    op.last_screenshot_time = 9
+    assert op.confirm_cleared().result == R.WAIT
+    op.last_screenshot_time = 11
+    result = op.confirm_cleared()
+    assert result.result == expected
+    if expected == R.SUCCESS:
+        assert result.status == op.STATUS_DONE and result.data['moved'] == 1
+    op.ctx.controller.btn_press.assert_called_once()
+    assert op._warehouse_pair.call_count == 2
+
+
+def test_deposit_repeated_frame_does_not_confirm_remaining(empty_warehouse_backpack):
+    op = BagelDeposit(_operation('常规').ctx, return_on_remaining=True)
+    op.backpack_before = (0, 15)
+    op._after_round_wait = Mock()
+    op._close_mimic_notice = Mock(return_value=None)
+    op._warehouse_ready = Mock(return_value=True)
+    op._warehouse_pair = Mock(return_value=(70, 70))
+    op._safe_count = Mock(return_value=1)
+    op.safe_before, op.warehouse_before, op._capacity_before = 1, 70, 70
+    op.last_screenshot_time = 1
+    for _ in range(op.REMAINING_CONFIRM_FRAMES + 1):
+        assert op.confirm_cleared().result == R.WAIT
+    assert op._full_waits == 1
+    for frame in range(2, op.REMAINING_CONFIRM_FRAMES + 1):
+        op.last_screenshot_time = frame
+        result = op.confirm_cleared()
+    assert result.status == op.STATUS_FULL
+    op.ctx.controller.btn_press.assert_not_called()
+
+
+def test_pad_settle_uses_same_capacity_before_skipping_sale_and_returning():
+    from zzz_od.application.bagel.operation.settle import BagelSettleWarehouse
+    op = BagelSettleWarehouse(_operation('常规').ctx, auto_clean=True, sell_due=False)
+    op._after_round_wait = Mock()
+    op.deposit_status = BagelDeposit.STATUS_DONE
+    _show(op, 'p9-run-warehouse')
+    assert op.clean_after_deposit().status == BagelDeposit.STATUS_DONE
+    assert op.verify_warehouse_capacity().status == BagelDeposit.STATUS_DONE
+    op.ctx.controller.btn_press.assert_not_called()
+    op.ctx.controller.click.assert_not_called()
 
 
 def test_organize_pad_transfer_uses_focus_navigation(monkeypatch):
@@ -1503,10 +1783,10 @@ def test_organize_pad_transfer_uses_focus_navigation(monkeypatch):
     assert rows == 1
     ctx.controller.drag_to.assert_not_called()
 
-    # 焦点路径中止 → 回退拖拽（画面核对兜底，与容器面板同一策略）
+    # 焦点路径中止后不发未经确认的鼠标拖拽。
     monkeypatch.setattr('zzz_od.application.bagel.vision.pad_transfer.pad_store_to_safe', lambda *a, **k: (False, None))
     op._drag(1, 0)
-    assert ctx.controller.drag_to.call_count == 1
+    assert ctx.controller.drag_to.call_count == 0
 
     # 前台键鼠：直接拖拽，不走焦点路径
     ctx2 = Mock()
@@ -1533,3 +1813,155 @@ def test_settlement_warehouse_deposit_frame_passes_gates_through_the_real_ocr(re
     assert warehouse_visible(op, screen)
     capacity = warehouse_capacity(op, screen)
     assert capacity is not None and '27' in capacity and '70' in capacity
+
+
+@pytest.mark.parametrize('case', ['stale', 'missing', 'double_focus', 'duplicate_label', 'valid'])
+def test_pad_transfer_requires_fresh_unambiguous_target(monkeypatch, case):
+    from zzz_od.application.bagel.vision import pad_transfer as pad
+    monkeypatch.setattr(pad, 'STEP_WAIT_SECONDS', 0)
+    target = Point(1353, 256)
+    frame = _pad_frame(button_focus=(868, 779))
+    rows = _ocr_rows(('丢弃', 1070, 779), ('放入安全箱', 868, 779))
+    if case == 'double_focus':
+        frame = np.maximum(frame, _pad_frame(button_focus=(1070, 779)))
+    if case == 'duplicate_label':
+        rows.extend(_ocr_rows(('放入安全箱', 868, 718)))
+    script = _PadScript([], rows)
+    ctx = script.ctx()
+    ctx.controller.screenshot.side_effect = [
+        (2., _pad_frame(grid_focus_index=0)),
+        (2. if case == 'stale' else 3., None if case == 'missing' else frame),
+    ]
+    sent, _ = pad.pad_store_to_safe(ctx, target, (target,), 1,
+                                   screenshot=pad.transfer_screenshot(ctx, 1.), press=script.press)
+    assert sent == (case == 'valid')
+    assert script.pressed == (['r_thumb', 'a'] if sent else ['r_thumb'])
+
+
+@pytest.mark.parametrize('backpack', [True, False])
+@pytest.mark.parametrize('interrupt', ['pause_resume', 'stop'])
+def test_pad_transfer_discards_interrupted_navigation(monkeypatch, backpack, interrupt):
+    from src.controls import gamepad
+    from zzz_od.application.bagel.operation import store
+    from zzz_od.application.bagel.operation.organize_backpack import BagelOrganizeBackpack
+    from zzz_od.application.bagel.vision import pad_transfer
+
+    ctx = _operation('常规').ctx
+    ctx.run_context.is_context_running = True
+    op = BagelOrganizeBackpack(ctx) if backpack else store.BagelStoreSafe(ctx)
+    target = Point(259, 300)
+    op._centers = op._result_centers = (target,)
+    op._result_rows = lambda: 1
+    send = Mock(return_value=True)
+    monkeypatch.setattr(gamepad, 'press', send)
+
+    def navigate(*args, screenshot, press):
+        assert press('r_thumb')
+        if interrupt == 'stop':
+            ctx.run_context.is_context_running = False
+        else:
+            op.handle_pause()
+            op.handle_resume()
+        return press('a'), None
+
+    monkeypatch.setattr(pad_transfer if backpack else store, 'pad_store_to_safe', navigate)
+    sent = op._pad_store(0) if backpack else op._pad_store_to_safe(target)
+    assert not sent
+    send.assert_called_once_with(ctx, 'r_thumb')
+
+
+@pytest.mark.parametrize('confirmed', [True, False])
+def test_store_cleanup_preserves_previous_ledger_entry(confirmed):
+    from zzz_od.application.bagel.operation.store import BagelStoreSafe
+    from zzz_od.application.bagel.stats import BagelSafeLedger
+
+    ledger = BagelSafeLedger()
+    ledger.start_transfer(0, ('贵重物品', 'A'))
+    op = BagelStoreSafe(Mock(), ledger=ledger)
+    ledger.start_transfer(1, ('蓝图', 'S'))
+    op._ledger_pending = True
+    if confirmed:
+        op._confirm_ledger_transfer(2)
+    op._clear_pending()
+    op._clear_pending()
+    ledger.confirm_transfer()
+    assert ledger.slot_items[0] == ('贵重物品', 'A', None)
+    assert (2 in ledger.slot_items) == confirmed
+    assert 1 not in ledger.slot_items
+
+
+@pytest.mark.parametrize('defeated', [True, False])
+def test_settlement_during_final_organize_skips_anchor(monkeypatch, defeated):
+    from onedragon.base.operation.operation_base import OperationResult
+    from onedragon.base.operation.operation_round_result import OperationRoundResult
+    from zzz_od.application.bagel import bagel_app
+    from zzz_od.application.bagel.operation import extract
+    from zzz_od.application.bagel.operation.operation import BagelOperation
+    from zzz_od.application.bagel.route.route_walker import BagelRouteWalker
+
+    ctx = _operation('常规').ctx
+    config = SimpleNamespace(is_record=False, blueprint_priority=True, uses_loadout=True)
+    app = bagel_app.BagelApp(ctx, config, None)
+    app._after_round_wait = Mock()
+    app._previous_round_result = OperationRoundResult(R.SUCCESS, status=BagelRouteWalker.STATUS_DONE)
+    app._round_needs_organize = True
+    app._record_round_income = Mock()
+    status = BagelOperation.STATUS_DEFEATED if defeated else BagelOperation.STATUS_EXTRACTED
+    organizer = Mock()
+    organizer.return_value.execute.return_value = OperationResult(False, status, data='结算')
+    monkeypatch.setattr(bagel_app, 'BagelOrganizeBackpack', organizer)
+    monkeypatch.setattr(bagel_app, 'release_flow_inputs', Mock())
+    monkeypatch.setattr(extract, 'BagelExtract', Mock())
+    exit_game = Mock()
+    exit_game.return_value.execute.return_value = OperationResult(True, '已继续结算')
+    monkeypatch.setattr(bagel_app, 'BagelExit', exit_game)
+    result = app.exit_after_success()
+    extract.BagelExtract.assert_not_called()
+    if defeated:
+        assert result.is_fail and result.status == status and result.data == '结算'
+        exit_game.assert_not_called()
+    else:
+        assert result.is_success
+        app._record_round_income.assert_called_once_with(read_hud=False)
+        exit_game.return_value.execute.assert_called_once()
+
+
+def test_keyboard_settlement_recognizes_victory_and_preserves_legacy_defeat():
+    op = _exit(_operation('常规').ctx)
+    op.ctx.controller.background_mode = False
+    _rows(op, _victory_rows())
+    assert op.bagel_result() == 'VICTORY'
+    _rows(op, [row for row in _victory_rows() if row['text'] != '地图'])
+    assert op.bagel_result() is None
+    op.round_by_find_area.return_value = op.round_success()
+    assert op.bagel_result() == 'DEFEAT'
+
+@pytest.mark.parametrize('case, expected', [
+    ('deposit', R.WAIT), ('full', R.FAIL), ('return_failed', R.FAIL), ('sale', R.FAIL),
+    ('unknown', R.RETRY), ('leftover', R.FAIL), ('kept_card', R.SUCCESS), ('extra', R.FAIL),
+])
+def test_pad_starting_warehouse_recovery(monkeypatch, case, expected):
+    ctx = _operation('常规').ctx
+    startup = case in ('deposit', 'full', 'return_failed', 'sale', 'unknown')
+    op = BagelEnter(ctx, allow_clear_loadout=startup, recovery_auto_clean=True,
+                    carry_card=not startup, card_in_safe=case in ('kept_card', 'extra'))
+    op._after_round_wait = Mock()
+    _show(op, 'p9-run-warehouse-169')
+    occupied = {'unknown': None, 'extra': (0, 1), 'sale': ()}.get(case, (0,))
+    monkeypatch.setattr(enter, 'safe_occupied_indices', lambda screen: occupied)
+    monkeypatch.setattr(enter, 'warehouse_sale_state', lambda *_: '取消出售' if case == 'sale' else None)
+    store, back = Mock(), Mock()
+    store.return_value.execute.return_value = SimpleNamespace(success=case != 'full', status='满仓', data=None)
+    back.return_value.execute.return_value = SimpleNamespace(success=case != 'return_failed', status='返回失败', data=None)
+    monkeypatch.setattr(enter, 'BagelSettleWarehouse', store)
+    monkeypatch.setattr(enter, 'BagelReturn', back)
+    assert op.handle_starting_warehouse().is_success == (case != 'sale')
+    store.assert_not_called()
+    assert op.open_hub().result == expected
+    if case in ('deposit', 'full', 'return_failed'):
+        store.assert_called_once_with(ctx, auto_clean=False, sell_due=False)
+        store.return_value.execute.assert_called_once_with()
+    else:
+        store.assert_not_called()
+    assert back.return_value.execute.call_count == int(case in ('deposit', 'return_failed'))
+    assert ctx.controller.btn_press.call_args_list == ([call('xbox_start', press_time=.12)] if case == 'kept_card' else [])

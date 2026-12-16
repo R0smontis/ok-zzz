@@ -1,0 +1,62 @@
+{
+ "version": 3,
+ "route_id": "风蚀公路_高-旅馆外箱",
+ "name": "风蚀公路_高-旅馆外箱",
+ "spawn_id": "windworn_highway_high",
+ "points": [
+  {
+   "x": 35,
+   "y": 520,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 60,
+   "y": 525,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 38,
+   "y": 468,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 145,
+   "y": 519,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 183,
+   "y": 458,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 168,
+   "y": 371,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 149,
+   "y": 375,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 144,
+   "y": 381,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 137,
+   "y": 380,
+   "layer": "城郊幻境/Custom3",
+   "kind": "electronic_safe"
+  }
+ ]
+}

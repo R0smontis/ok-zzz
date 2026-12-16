@@ -74,6 +74,7 @@ def unsupported_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(route_walker, 'BagelRouteStore', store)
     monkeypatch.setattr(route_walker, 'load_map_locators', Mock(side_effect=AssertionError('应复用调用方的地图')))
     monkeypatch.setattr(BagelRouteWalker, 'locate', lambda self: (0.0, 0.0))
+    monkeypatch.setattr(route_walker.MultiMapLocator, 'current', property(lambda self: self.locators[0]))
     monkeypatch.setattr(BagelOperation, '_after_round_wait', lambda self, wait=None, wait_round_time=None: None)
     monkeypatch.setattr(bagel_operation, 'register_release_at_exit', lambda ctx: None)
 

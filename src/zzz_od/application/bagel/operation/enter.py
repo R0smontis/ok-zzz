@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import re
+from math import isfinite
 from typing import TYPE_CHECKING
 
+from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.utils.log_utils import log
@@ -18,8 +20,8 @@ from ..defs import (
     DEFAULT_CLEAN_FILTER_GROUPS,
     DEFAULT_DIFFICULTY,
     DIFFICULTY_HAZARD,
-    DIFFICULTY_NORMAL,
     DIFFICULTY_RECOMMENDED_VALUES,
+    MAPS,
     MAP_JANUS,
     MAP_OUTSKIRTS,
     RECOMMENDED_VALUE,
@@ -37,17 +39,19 @@ from ..vision.screen import (
     warehouse_sale_state,
     zero_containers,
 )
+from ..vision.slots import safe_occupied_indices
 from .clear_loadout import LOADOUT_CENTERS, BagelClearLoadout
 from .exit import BagelExit
 from .go_back import BagelReturn
 from .open_compendium import BagelOpenCompendium
-from .operation import BagelOperation, execute_foreign_operation, press_back
+from .operation import BagelOperation, execute_foreign_operation
 from .pick_keycard import BagelPickKeycard
 from .settle import BagelSettleWarehouse
 from .store_carried import read_carried_backpack
 from .transfer import carried_slot_state
 
 if TYPE_CHECKING:
+    from .loadout import BagelChooseLoadout
     from onedragon.base.operation.operation_round_result import OperationRoundResult
     from zzz_od.context.zzz_context import ZContext
 
@@ -55,6 +59,21 @@ if TYPE_CHECKING:
 _ENTRY_RECLICK_SECONDS: float = 3
 #: 同一入场提示点击后仍未消失、零投资点击后投资页仍未消失的等待上限。
 _ENTRY_DIALOG_TIMEOUT_SECONDS: float = 15
+# 覆盖普通确认、单按钮提示和助战物资引导的按钮行，避开备战页底部的「取消出战」。
+_ENTRY_DIALOG_BUTTONS = Rect(675, 585, 1265, 870)
+_RESOURCE_ACTIONS = ('消耗', '购买', '扣除', '扣款', '支付', '花费', '出售', '付费', '收费', '兑换', '使用道具',
+                     '修理', '维修', '耐久', '不足')
+_RESOURCE_WORDS = _RESOURCE_ACTIONS + ('修复', '投资')
+_DIALOG_WORDS = ('取消', '确认', '确定', '是否')
+_VALUE_WARNING = re.compile(
+    r'当前装备价值为(0|[1-9][0-9]{0,5})[，,]?未达到推荐价值([0-9]+)[，,]?'
+    r'[将將]会面临极大挑战[，,]?是否继续前往[？?]?'
+)
+# 入场前能读到提示片段就要拦截。请求入场后，只有完整的出战问句才能授权按确认。
+_DEPLOY_WARNING = re.compile(
+    r'(?:(?:当前)?(?:代理人)?队伍未满编|存在未装备武备的代理人|未装备武备|'
+    r'未穿戴队伍装备(?:[（(][異异昇]体刃、抗蚀器[）)])?)[，,]?是否直接出战[？?]?'
+)
 
 
 class BagelEnter(BagelOperation):
@@ -72,7 +91,7 @@ class BagelEnter(BagelOperation):
         recovery_filter_groups: tuple[tuple[str, ...], ...] | None = None,
         difficulty: str = DEFAULT_DIFFICULTY, map_name: str = MAP_JANUS, carry_card: bool = False,
         card_room_name: str | None = None, card_template: str | None = None, card_reserve: int = 0,
-        loadout_preset: str | None = None,
+        loadout_preset: str | None = None, card_in_safe: bool = False,
     ) -> None:
         """正式应用首次入场允许清空并重建快捷手册入口；独立工具默认复用现有贝果页。
 
@@ -83,6 +102,7 @@ class BagelEnter(BagelOperation):
             card_room_name: 开房卡房间显示名称，挑卡时与门禁卡浮窗标题比对。
             card_template: 该房间门禁卡的图标模板，挑卡时给候选格排序。
             card_reserve: 保留张数，挑卡前清点仓库，不多于这个数就不挑。
+            card_in_safe: 上局已留卡或已在仓库挑卡，允许带一格物资离开结算页。
             loadout_preset: 撤离模式：要应用的预设组合显示名；非 None 时跳过零携带核对，
                 改为在备战页选择预设。用户必须先把预设改成唯一名字。
         """
@@ -97,14 +117,17 @@ class BagelEnter(BagelOperation):
         self.map_name: str = map_name
         self.other_map: str = MAP_OUTSKIRTS if map_name == MAP_JANUS else MAP_JANUS
         self.carry_card: bool = carry_card
+        self.card_in_safe = carry_card and card_in_safe
         self.target_recommended_value: str = DIFFICULTY_RECOMMENDED_VALUES.get(difficulty, RECOMMENDED_VALUE)
         """目标难度的推荐价值；两张地图共用同一张表。"""
         self.loadout_preset: str | None = loadout_preset
         """撤离模式要应用的预设名；None 表示零携带核对（跑刀/开房卡）。"""
-        self._loadout: object | None = None
+        self._loadout: BagelChooseLoadout | None = None
         """撤离模式的预设选择推进器（BagelChooseLoadout）；进场核对时创建。"""
         self._loadout_done: bool = False
         """撤离模式预设是否已应用并核验。"""
+        self._preset_frame_time: float | None = None
+        self._preset_slot_states: tuple[bool, ...] = ()
         self.need_investment: bool = (self.difficulty == DIFFICULTY_HAZARD)
         self.recovery_auto_clean: bool = recovery_auto_clean
         self.recovery_filter_groups: tuple[tuple[str, ...], ...] = (
@@ -121,8 +144,15 @@ class BagelEnter(BagelOperation):
         self.investment_confirmed: bool = False
         self.investment_retries: int = 0
         self._investment_clicked_at: float = 0
+        self._investment_frame_time: float | None = None
+        self._zero_investment_at: float | None = None
         self._entry_clicked_at: float | None = None
+        self._entry_use_pad: bool | None = None
+        self._entry_frame_time: float | None = None
         self._entry_reclicked: bool = False
+        self._opening_map_seen: bool = False
+        self._opening_map_frame_time: float | None = None
+        self._opening_map_clicked: bool = False
         self._pending_warning: str | None = None
         self._warning_started_at: float = 0
         self._warning_reclicked: bool = False
@@ -137,8 +167,15 @@ class BagelEnter(BagelOperation):
         self.investment_confirmed = False
         self.investment_retries = 0
         self._investment_clicked_at = 0
+        self._investment_frame_time = None
+        self._zero_investment_at = None
         self._entry_clicked_at = None
+        self._entry_use_pad = None
+        self._entry_frame_time = None
         self._entry_reclicked = False
+        self._opening_map_seen = False
+        self._opening_map_frame_time = None
+        self._opening_map_clicked = False
         self.clear_attempted = False
         self.loadout_misses = 0
         self._pending_warning = None
@@ -147,14 +184,21 @@ class BagelEnter(BagelOperation):
         self._resume_check = False
         self.card_picked = False
         self._bagel_hub_go = 0
+        self._bagel_hub_pad_frame = None
+        self._bagel_menu_input_frame = None
         self._bagel_guide_started = False
         self._bagel_intro_presses = 0
         self._bagel_intro_pressed_at = -100
+        self._bagel_unlock_frame = None
         self._bagel_map_steps = 0
         self._bagel_difficulty_steps = 0
         self._bagel_prepare_steps = 0
         self._bagel_prepare_back = 0
         self._bagel_prepare_guide_actions: set[str] = set()
+        self._bagel_preset_steps = 0
+        self._bagel_preset_focus_steps = 0
+        self._preset_frame_time = None
+        self._preset_slot_states = ()
         self._loadout = None
         self._loadout_done = False
 
@@ -165,7 +209,7 @@ class BagelEnter(BagelOperation):
         expected = self.target_recommended_value
         if selected == self.map_name and value == expected:
             return 'ok'
-        if selected == self.other_map:
+        if selected in (self.other_map, '黑水基地'):
             return 'wrong'
         if selected == self.map_name and value.isdecimal() and value != expected:
             return 'wrong'
@@ -176,6 +220,18 @@ class BagelEnter(BagelOperation):
         super().handle_pause()
         self._resume_check = True
         self.zero_checked = False
+        self._zero_investment_at = None
+
+    def _fresh_frame(self, previous: float | None) -> bool:
+        """仅用完整、时间有效且晚于上次核验或操作的画面。"""
+        stamp = self.last_screenshot_time
+        return (getattr(self.last_screenshot, 'shape', None) == (1080, 1920, 3)
+                and type(stamp) in (float, int) and isfinite(stamp)
+                and stamp > 0 and (previous is None or stamp > previous))
+
+    def _input_active(self, use_pad: bool | None) -> bool:
+        return (not self._resume_check and self.ctx.run_context.is_context_running
+                and pad_driven(self.ctx) == use_pad)
 
     def _ordinary_warehouse(self) -> str | None:
         """普通仓库是其他应用的局部画面，按标题限定识别。"""
@@ -194,38 +250,28 @@ class BagelEnter(BagelOperation):
 
     @operation_node(name='恢复启动贝果局', is_start_node=True, timeout_seconds=150)
     def recover_start(self) -> OperationRoundResult:
-        """只在首次入场恢复遗留局，按当前画面正常退出。"""
+        """仅恢复已经结算的遗留局，无法核对来源和携带的进行中对局交给用户。"""
+        from src.navigation.bagel import run_map_visible
+
         if not self.allow_clear_loadout:
             return self.round_success()
-        if (self.is_bagel_result() or self._has('提示', '贝果-退出确认')
-                or self._has('标题', '贝果-拟态单质提示')):
-            return self._exit_starting_game()
-        if self._has('大地图图例'):
-            result = self.round_by_click_area('贝果-局内', '大地图返回')
-            if not result.is_success:
-                return result
-            return self.round_wait('等待关闭大地图后恢复局内画面', wait=0.5)
-        if self._has('搜查安全箱') and any(self._has(name) for name in ('搜查容器标题', '电子保险箱标题')):
-            press_back(self.ctx)
-            return self.round_retry('关闭贝果搜查面板，等待恢复局内画面', wait=0.5)
-        if self.in_run_hud():
-            if pad_driven(self.ctx):
-                return self._exit_starting_game()
-            timer = read_area(self.ctx, self.last_screenshot, '贝果-局内', '计时')
-            # 七段数字截图中冒号可被 OCR 读成 1；与普通攻击共同识别局内画面。
-            if re.fullmatch(r'\d{1,2}[:：1]\d{2}(?:[.:：]\d{1,2})?', timer.replace(' ', '')) is None:
-                return self.round_fail(f'当前战斗画面不能确认为贝果（计时：{timer}），停止并保留现场')
-            return self._exit_starting_game()
-        return self.round_success()
-
-    def _exit_starting_game(self) -> OperationRoundResult:
-        """复用正常退出，子操作结束后的新截图交给下一节点处理仓库。"""
-        log.info('贝果启动恢复：正常退出遗留局，仅保留安全箱，不续原路线')
-        result = BagelExit(self.ctx).execute()
-        self.screenshot()
-        if not result.success:
+        if self.is_bagel_result() or self._has('标题', '贝果-拟态单质提示'):
+            result = BagelExit(self.ctx, settlement_only=True).execute()
+            self.screenshot()
             return self.round_by_op_result(result)
-        log.info('贝果启动恢复：已到结算仓库，转存不计成功、出售间隔或失败重试')
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import exit_prompt_visible, pause_visible
+            at_menu = exit_prompt_visible(self, self.last_screenshot) or pause_visible(self, self.last_screenshot)
+        else:
+            at_menu = self._has('按钮-退出战斗', '战斗-菜单')
+        searching = self._has('搜查安全箱') and any(
+            self._has(name) for name in ('搜查容器标题', '电子保险箱标题', '全部拾取_单行', '全部拾取_双行')
+        )
+        if (at_menu or self._has('提示', '贝果-退出确认') or self._has('大地图图例')
+                or run_map_visible(self, self.last_screenshot) or searching or self.in_run_hud()):
+            return self.round_fail('当前对局尚未结算，请手动处理后重新启动')
+        if self._has('投资标题', '贝果-入场确认'):
+            return self.round_fail('启动时已在投资页，请先返回选图')
         return self.round_success()
 
     @node_from(from_name='恢复启动贝果局')
@@ -235,14 +281,22 @@ class BagelEnter(BagelOperation):
         sale_state = warehouse_sale_state(self.ctx, self.last_screenshot)
         if sale_state is not None:
             return self.round_fail(f'检测到仓库出售状态（{sale_state}），停止并保留现场')
+        if pad_driven(self.ctx):
+            from src.navigation.bagel import warehouse_visible
+            if warehouse_visible(self, self.last_screenshot):
+                # 交给下一节点用手柄处理，避免误走备战仓库清空流程。
+                return self.round_success()
         if not self.round_by_find_area(self.last_screenshot, '贝果-仓库', '放入仓库').is_success:
             return self.round_success()
+        settlement = self.round_by_find_area(self.last_screenshot, '贝果-仓库', '返回研究站').is_success
         if not self.allow_clear_loadout:
+            if settlement and not pad_driven(self.ctx):
+                # 后续入场只在下一节点按新画面核验背包和留卡，不再自动清空。
+                return self.round_success()
             return self.round_fail('本次入场不允许清空仓库遗留物资')
         if (read_carried_backpack(self.ctx, self.last_screenshot) is None
                 or parse_capacity_pair(read_area(self.ctx, self.last_screenshot, '贝果-仓库', '仓库数量')) is None):
             return self.round_retry('无法核对启动仓库数量', wait=0.5)
-        settlement = self.round_by_find_area(self.last_screenshot, '贝果-仓库', '返回研究站').is_success
         stored = BagelSettleWarehouse(
             self.ctx, self.recovery_auto_clean,
             filter_groups=self.recovery_filter_groups,
@@ -285,7 +339,8 @@ class BagelEnter(BagelOperation):
         """首次重建快捷手册入口；后续各局复用已打开的贝果页面。"""
         if pad_driven(self.ctx):
             from src.navigation.bagel import (
-                handle_entry_overlay, handle_prepare_guide, map_selection, prepare_visible, warehouse_visible,
+                difficulty_lock_status, handle_entry_overlay, handle_prepare_guide, map_selection,
+                prepare_visible, warehouse_visible,
             )
             overlay = handle_prepare_guide(self, self.last_screenshot)
             if overlay is None:
@@ -293,15 +348,45 @@ class BagelEnter(BagelOperation):
             if overlay is not None:
                 return overlay
             at_prepare = prepare_visible(self, self.last_screenshot)
-            at_map = map_selection(self, self.last_screenshot) is not None
+            selection = map_selection(self, self.last_screenshot)
+            at_map = selection is not None
+            if at_map and self.prepare_shortcut_entry:
+                locked = difficulty_lock_status(self, self.last_screenshot, selection)
+                if locked:
+                    return self.round_fail(locked)
             at_warehouse = warehouse_visible(self, self.last_screenshot)
         else:
+            from src.navigation.bagel import handle_map_unlock
+            overlay = handle_map_unlock(self, self.last_screenshot)
+            if overlay is not None:
+                return overlay
             at_prepare = self._has('预设组合', '贝果-备战')
             at_map = self._has('前往备战', '贝果-选图')
-            at_warehouse = all(self._has(area, '贝果-仓库') for area in ('放入仓库', '返回研究站'))
+            at_warehouse = self._has('放入仓库', '贝果-仓库')
+            if at_warehouse != self._has('返回研究站', '贝果-仓库'):
+                return self.round_retry('结算仓库按钮识别不全，等待重新核对', wait=0.5)
         if at_warehouse:
-            # 启动恢复把遗留局退到了结算仓库；空安全箱不转存，这里自己按 Start 返回入口，
-            # 不能交给通用返回大世界：那张页面没有 B 动作，只会连按 B 直到超时。
+            if warehouse_sale_state(self.ctx, self.last_screenshot) is not None:
+                return self.round_fail('仓库正在出售，停止并保留现场')
+            occupied = safe_occupied_indices(self.last_screenshot)
+            if occupied is None:
+                return self.round_retry('无法核对结算仓库安全箱', wait=0.5)
+            backpack = read_carried_backpack(self.ctx, self.last_screenshot)
+            if backpack is None:
+                return self.round_retry('无法核对结算仓库背包', wait=0.5)
+            if pad_driven(self.ctx) and (occupied or backpack[0]) and self.allow_clear_loadout:
+                # 手柄结算页只支持长按入库，不能走备战仓库的鼠标转存或出售。
+                stored = BagelSettleWarehouse(self.ctx, auto_clean=False, sell_due=False).execute()
+                if not stored.success:
+                    return self.round_by_op_result(stored)
+                returned = BagelReturn(self.ctx).execute()
+                if not returned.success:
+                    return self.round_by_op_result(returned)
+                return self.round_wait('已完成启动入仓，重新核对入口', wait=0.5)
+            if backpack[0]:
+                return self.round_fail('结算仓库背包仍有物资，禁止开始新局')
+            if len(occupied) > int(self.card_in_safe):
+                return self.round_fail('结算仓库安全箱仍有物资，禁止开始新局')
             if pad_driven(self.ctx):
                 from src.navigation.bagel import return_from_warehouse
                 return return_from_warehouse(self, self.last_screenshot)
@@ -371,6 +456,10 @@ class BagelEnter(BagelOperation):
         if pad_driven(self.ctx):
             from src.navigation.bagel import open_map
             return open_map(self, self.last_screenshot)
+        from src.navigation.bagel import handle_map_unlock
+        overlay = handle_map_unlock(self, self.last_screenshot)
+        if overlay is not None:
+            return overlay
         if self.round_by_find_area(self.last_screenshot, '贝果-选图', '前往备战').is_success:
             return self.round_success()
         if not self._at_main_page():
@@ -387,16 +476,8 @@ class BagelEnter(BagelOperation):
     def return_to_map(self) -> OperationRoundResult:
         """直接从备战启动时先返回选图，不能沿用未经核对的地图和难度。"""
         if pad_driven(self.ctx):
-            from src.navigation.bagel import map_selection, prepare_visible
-            from src.navigation.common import bump
-            if map_selection(self, self.last_screenshot) is not None:
-                return self.round_success()
-            if not prepare_visible(self, self.last_screenshot):
-                return self.round_retry('等待备战返回选图', wait=0.5)
-            if bump(self, '_bagel_prepare_back', 3):
-                return self.round_fail('手柄从备战返回选图未生效')
-            press_back(self.ctx)
-            return self.round_wait('手柄返回选图，等待实际画面', wait=0.6)
+            from src.navigation.bagel import return_to_map
+            return return_to_map(self, self.last_screenshot)
         if self.round_by_find_area(self.last_screenshot, '贝果-选图', '前往备战').is_success:
             return self.round_success()
         if not self.round_by_find_area(self.last_screenshot, '贝果-备战', '预设组合').is_success:
@@ -411,14 +492,27 @@ class BagelEnter(BagelOperation):
     @operation_node(name='选择地图', timeout_seconds=15)
     def choose_map(self) -> OperationRoundResult:
         """每局读取实际选中地图；已正确则免点击，读数不明不操作。"""
+        if self.map_name not in MAPS:
+            return self.round_fail(f'不支持选择地图 {self.map_name}')
         if pad_driven(self.ctx):
             from src.navigation.bagel import choose_map
             return choose_map(self, self.last_screenshot)
+        from src.navigation.bagel import map_card_center, map_obscured
+        if map_obscured(self, self.last_screenshot):
+            return self.round_wait('等待选图提示关闭', wait=.4)
         selected = read_area(self.ctx, self.last_screenshot, '贝果-选图', '选中地图')
         if selected == self.map_name:
             return self.round_success(f'已核对{self.map_name}')
-        if self.node_clicked or selected != self.other_map:
+        if self.node_clicked or selected not in (self.other_map, '黑水基地'):
             return self.round_wait('等待核对选中地图', wait=0.25)
+        card = map_card_center(self, self.last_screenshot)
+        if card is not None:
+            if not self.ctx.controller.click(card):
+                return self.round_retry('地图选择未送达', wait=.4)
+            self.node_clicked = True
+            return self.round_wait(f'等待{self.map_name}选择生效', wait=.4)
+        if selected == '黑水基地':
+            return self.round_wait('等待核对地图列表', wait=.4)
         result = self.round_by_find_and_click_area(
             self.last_screenshot, '贝果-选图', '雅努斯' if self.map_name == MAP_JANUS else MAP_OUTSKIRTS,
             pre_delay=0.15, retry_wait=0.25,
@@ -437,6 +531,9 @@ class BagelEnter(BagelOperation):
             if result.is_success:
                 self._resume_check = False
             return result
+        from src.navigation.bagel import map_obscured
+        if map_obscured(self, self.last_screenshot):
+            return self.round_wait('等待选图提示关闭', wait=.4)
         if self._map_state() == 'ok':
             self._resume_check = False
             return self.round_success()
@@ -455,8 +552,8 @@ class BagelEnter(BagelOperation):
     @operation_node(name='打开备战', timeout_seconds=20)
     def open_prepare(self) -> OperationRoundResult:
         """地图和难度确认之后才打开备战。"""
-        if self.round_by_find_area(self.last_screenshot, '贝果-备战', '预设组合').is_success:
-            return self.round_success()
+        if self._resume_check:
+            return self.round_success('重新核对选图')
         if pad_driven(self.ctx):
             from src.navigation.bagel import handle_prepare_guide, open_prepare, prepare_visible
             guide = handle_prepare_guide(self, self.last_screenshot)
@@ -465,8 +562,13 @@ class BagelEnter(BagelOperation):
             if prepare_visible(self, self.last_screenshot):
                 return self.round_success()
             return open_prepare(self, self.last_screenshot)
+        if self.round_by_find_area(self.last_screenshot, '贝果-备战', '预设组合').is_success:
+            return self.round_success()
+        from src.navigation.bagel import map_obscured
+        if map_obscured(self, self.last_screenshot):
+            return self.round_wait('等待选图提示关闭', wait=.4)
         state = self._map_state()
-        if self._resume_check or state == 'wrong':
+        if state == 'wrong':
             return self.round_success('重新核对选图')
         if state != 'ok':
             return self.round_wait('等待重新核对地图和难度', wait=0.25)
@@ -481,21 +583,22 @@ class BagelEnter(BagelOperation):
     @operation_node(name='核对零携带', timeout_seconds=15)
     def verify_zero_loadout(self) -> OperationRoundResult:
         """未知先重读；首次非零转入清空，其余入场继续拒绝残留。"""
+        self.zero_checked = False
         if self._resume_check:
             return self.round_success('重新核对选图')
-        if pad_driven(self.ctx):
-            from src.navigation.bagel import handle_prepare_guide, prepare_containers, prepare_visible
+        use_pad = pad_driven(self.ctx)
+        if use_pad:
+            from src.navigation.bagel import handle_prepare_guide, prepare_visible
             guide = handle_prepare_guide(self, self.last_screenshot)
             if guide is not None:
                 return guide
             if not prepare_visible(self, self.last_screenshot):
                 return self.round_retry('未识别备战页', wait=1)
-            values = prepare_containers(self, self.last_screenshot)
-        else:
-            if not self.round_by_find_area(self.last_screenshot, '贝果-备战', '预设组合').is_success:
-                return self.round_retry('未识别备战页', wait=1)
-            values = read_containers(self.ctx, self.last_screenshot)
-        states = [carried_slot_state(self.last_screenshot, center) for center in LOADOUT_CENTERS]
+        elif not self.round_by_find_area(self.last_screenshot, '贝果-备战', '预设组合').is_success:
+            return self.round_retry('未识别备战页', wait=1)
+        values, states = self._read_carry(use_pad)
+        if not self._input_active(use_pad):
+            return self.round_fail('携带核对中断，请重新核对选图与携带')
         if not complete_containers(values) or None in states:
             self.loadout_misses += 1
             if self.loadout_misses < 5:
@@ -503,8 +606,9 @@ class BagelEnter(BagelOperation):
             return self.round_fail(f'无法完整识别携带，停止并保留现场 {values}，槽位 {states}')
         self.loadout_misses = 0
         carrying = not zero_containers(values) or any(states)
-        if carrying and self.allow_clear_loadout and not self.clear_attempted and not self.card_picked:
-            # 首次入场两种模式一样：先清空全部携带。开房卡随后安全箱为空，再挑卡。
+        if (carrying and self.loadout_preset is None and self.allow_clear_loadout
+                and not self.clear_attempted and not self.card_picked):
+            # 只为跑刀和开房卡卸装。预设直接换装，容器有物资时留在备战页。
             # 挑过卡后安全箱里的就是挑中的卡，不能再清空，否则会清空、挑卡循环。
             return self.round_success('需要清空启动战备')
         if self.carry_card:
@@ -522,12 +626,21 @@ class BagelEnter(BagelOperation):
                     f'撤离模式要求背包和安全箱为空（预设不换容器内容物），'
                     f'请先清空；容器 {values}'
                 )
-            self.zero_checked = True
             return self.round_success('选择预设')
         elif carrying:
             return self.round_fail(f'无法确认零携带，请先清空武备、装备、道具、背包和安全箱；容器 {values}，槽位 {states}')
+        if not self._fresh_frame(None):
+            return self.round_wait('等待备战新画面', wait=0.25)
+        self._entry_frame_time = self.last_screenshot_time
+        self._entry_use_pad = use_pad
         self.zero_checked = True
         return self.round_success()
+
+    def _read_carry(self, use_pad: bool) -> tuple[dict[str, str], list[bool | None]]:
+        from src.navigation.bagel import prepare_containers
+        values = (prepare_containers(self, self.last_screenshot) if use_pad
+                  else read_containers(self.ctx, self.last_screenshot))
+        return values, [carried_slot_state(self.last_screenshot, center) for center in LOADOUT_CENTERS]
 
     def _card_loadout_problem(self, values: dict[str, str], states: list[bool | None]) -> str | None:
         """开房卡携带核对：背包与装备槽为空，安全箱正好 1 件。不满足时返回停止原因。
@@ -554,42 +667,56 @@ class BagelEnter(BagelOperation):
         """撤离模式：在备战页打开预设面板，按名称唯一命中并按 A 应用。
 
         逐帧驱动 ``BagelChooseLoadout.step``；每一步输入前都重新核验当前画面。
-        应用成功（面板关闭）后重新核对携带：装备槽应该被预设占上。
+        返回备战页后需在新画面复核装备图标、道具数量与总价。
         """
+        from .loadout import BagelChooseLoadout
+        self.zero_checked = False
+        if not self._input_active(True):
+            return self.round_fail('预设选择中断，请重新核对选图与携带')
         if self.loadout_preset is None:
             return self.round_fail('撤离模式未配置预设组合名称')
         if self._loadout_done:
             return self.round_success()
+        if not self._fresh_frame(self._preset_frame_time):
+            return self.round_wait('等待预设新画面', wait=0.4)
+        self._preset_frame_time = self.last_screenshot_time
         if self._loadout is None:
-            from .loadout import BagelChooseLoadout
             self._loadout = BagelChooseLoadout(self.ctx, self.loadout_preset)
         outcome = self._loadout.step(self, self.last_screenshot)
+        if not self._input_active(True):
+            return self.round_fail('预设选择中断，请重新核对选图与携带')
         if outcome is None:
             return self.round_wait('预设选择进行中', wait=0.4)
         if outcome == 'done':
             self._loadout_done = True
-            log.info('贝果撤离：预设「%s」已应用', self.loadout_preset)
+            log.info('贝果撤离：已返回备战页，待核实预设「%s」', self.loadout_preset)
             return self.round_success()
         return self.round_fail(f'预设选择失败：{outcome}')
 
     @node_from(from_name='选择预设组合')
     @operation_node(name='核对预设携带', timeout_seconds=15)
     def verify_preset_loadout(self) -> OperationRoundResult:
-        """应用预设后核对：至少一个装备槽被占上，背包与安全箱仍为空。
+        """应用后逐格核对预设，背包与安全箱仍须为空。
 
-        耐久数值没有可靠的 OCR 区域（备战页不显示耐久条），不在这里核对；
-        耐久不足的入场提示由确认入场的弹窗链处理（未知弹窗一律停止保留现场）。
+        预设卡不显示耐久，备战页能读到时比较换装后与出发前两次读数。
         """
-        if pad_driven(self.ctx):
-            from src.navigation.bagel import prepare_containers, prepare_visible
-            if not prepare_visible(self, self.last_screenshot):
-                return self.round_retry('未识别备战页', wait=1)
-            values = prepare_containers(self, self.last_screenshot)
-        else:
-            if not self.round_by_find_area(self.last_screenshot, '贝果-备战', '预设组合').is_success:
-                return self.round_retry('未识别备战页', wait=1)
-            values = read_containers(self.ctx, self.last_screenshot)
-        states = [carried_slot_state(self.last_screenshot, center) for center in LOADOUT_CENTERS]
+        self.zero_checked = False
+        return self._verify_preset_frame()
+
+    def _verify_preset_frame(self) -> OperationRoundResult:
+        """换装完成后和实际发出入场请求前，各自核验一张独立的备战画面。"""
+        from src.navigation.bagel import prepare_visible, preset_dialog_visible
+
+        if not self._input_active(True) or not self._loadout_done or self._loadout is None:
+            return self.round_fail('预设应用未核实，请重新核对选图与携带')
+        if self._preset_frame_time is None or not self._fresh_frame(self._preset_frame_time):
+            return self.round_wait('等待换装后的新画面', wait=0.4)
+        self._preset_frame_time = self.last_screenshot_time
+        if preset_dialog_visible(self, self.last_screenshot):
+            return self.round_fail('换装后出现操作提示，停止并保留现场')
+        if not prepare_visible(self, self.last_screenshot):
+            return self.round_retry('未识别备战页', wait=1)
+        values, states = self._read_carry(True)
         if not complete_containers(values) or None in states:
             self.loadout_misses += 1
             if self.loadout_misses < 5:
@@ -600,6 +727,16 @@ class BagelEnter(BagelOperation):
             return self.round_fail(f'应用预设后背包或安全箱出现物资，停止并保留现场；容器 {values}')
         if not any(states):
             return self.round_fail('应用预设后装备槽仍全空，预设可能未生效，停止并保留现场')
+        if not self._loadout.matches_equipment(self.last_screenshot, states):
+            return self.round_fail('换装后槽位或图标与目标预设不符，停止并保留现场')
+        if not self._loadout.matches_readings(self, self.last_screenshot):
+            if getattr(self._loadout, 'durability_mismatch', False) is True:
+                return self.round_fail('装备耐久为零或换装后发生变化，请核对战备')
+            return self.round_fail('换装后无法核实目标预设的道具数量或装备总价，停止并保留现场')
+        if not self._input_active(True):
+            return self.round_fail('预设核对中断，请重新核对选图与携带')
+        self._preset_slot_states = tuple(states)
+        self.zero_checked = True
         log.info('贝果撤离：预设携带核对通过，装备槽占用 %s，容器 %s', states, values)
         return self.round_success()
 
@@ -607,6 +744,8 @@ class BagelEnter(BagelOperation):
     @operation_node(name='挑选门禁卡', screenshot_before_round=False)
     def pick_card(self) -> OperationRoundResult:
         """安全箱为空时从备战进仓库挑 1 张目标房间的卡，回到备战后重新核对携带。"""
+        if self._resume_check:
+            return self.round_fail('挑卡前已暂停，请重新核对选图与携带')
         self.card_picked = True
         operation = BagelPickKeycard(
             self.ctx, self.card_room_name or '', self.card_template, from_prepare=True,
@@ -622,6 +761,10 @@ class BagelEnter(BagelOperation):
     @operation_node(name='清空启动战备', screenshot_before_round=False)
     def clear_starting_loadout(self) -> OperationRoundResult:
         """清空成功后重新截图核对携带，不能直接设置已核验或跳过投资。"""
+        if self._resume_check:
+            return self.round_fail('清空战备前已暂停，请重新核对选图与携带')
+        if self.loadout_preset is not None:
+            return self.round_fail('预设模式禁止清空启动战备')
         if not self.allow_clear_loadout or self.clear_attempted:
             return self.round_fail('本次入场不允许再次清空战备')
         self.clear_attempted = True
@@ -634,67 +777,97 @@ class BagelEnter(BagelOperation):
     @operation_node(name='确认入场并等待加载', timeout_seconds=90, node_max_retry_times=3)
     def confirm_entry(self) -> OperationRoundResult:
         """零携带核验后处理装备与未满编提示，未知弹窗保留现场。"""
+        from src.navigation.bagel import opening_map_back, run_map_visible
+
         if self._resume_check:
             return self.round_fail('入场暂停后需重新核对选图与携带，请从入口重新运行')
         if not self.zero_checked:
             return self.round_fail('尚未核对携带，禁止确认入场')
-        pad_regular = pad_driven(self.ctx) and self.difficulty == DIFFICULTY_NORMAL
+        if self.last_screenshot is None:
+            self._zero_investment_at = None
+            return self.round_retry('未取得入场画面，等待重新核对', wait=0.5)
+        if self._entry_use_pad is None:
+            self._entry_use_pad = pad_driven(self.ctx)
+        use_pad = self._entry_use_pad
+        if (self.loadout_preset is not None and not use_pad) or not self._input_active(use_pad):
+            return self.round_fail('入场控制模式已改变或操作中断，请重新核对选图与携带')
         if self._entry_clicked_at is None:
-            result = self._request_entry(pad_regular)
+            result = self._request_entry(use_pad)
             if not result.is_success:
                 return result
             self._entry_clicked_at = self.operation_usage_time
+            self._entry_frame_time = self.last_screenshot_time
             return self.round_wait('等待入场提示', wait=1)
-        if (not self.need_investment or self.investment_confirmed) and self.is_bagel_result():
+        if self.is_bagel_result():
             # 入场加载期间已经死亡也属于本局，让正式任务的出生检查进入失败结算。
-            return self.round_success(f'已进入{self.map_name}{self.difficulty}')
-        # 开局会自动弹出局内大地图；识别后主动关闭，不空等约 30 秒自动关掉。
-        if self.round_by_find_area(self.last_screenshot, '贝果-局内', '大地图图例').is_success:
-            result = self.round_by_click_area('贝果-局内', '大地图返回')
-            if result.is_success:
-                return self.round_wait('关闭开局大地图', wait=1)
-            return self.round_retry('已识别开局大地图但未能关闭', wait=1)
-        if self.in_run_hud():
-            if self.need_investment and not self.investment_confirmed:
+            return self._complete_entry()
+        if run_map_visible(self, self.last_screenshot) or self._has('大地图图例'):
+            if self.need_investment and (not self.investment_confirmed or self._investment_frame_time is None):
                 return self.round_fail(f'未核对{self.difficulty}零投资，停止并保留现场')
-            return self.round_success(f'已进入{self.map_name}{self.difficulty}')
+            previous = self._investment_frame_time if self.need_investment else self._entry_frame_time
+            if not self._fresh_frame(self._opening_map_frame_time or previous):
+                return self.round_wait('等待大地图新画面', wait=.5)
+            # 地图过渡可能漏读图例。出现地图后只能等局内 HUD 或结算，禁止再补点入场。
+            self._opening_map_seen = True
+            self._opening_map_frame_time = self.last_screenshot_time
+            # 手柄实帧未露出返回键提示，保留倒计时自动关图，避免混入鼠标输入。
+            if not use_pad and not self._opening_map_clicked:
+                back = opening_map_back(self, self.last_screenshot)
+                if back is not None:
+                    if (self._has('确认', '贝果-入场确认') or self._has_entry_dialog()
+                            or not self.zero_checked or not self._input_active(False)):
+                        return self.round_fail('开局大地图状态已改变，停止并保留现场')
+                    self._opening_map_clicked = True
+                    if self.ctx.controller.click(back):
+                        return self.round_wait('关闭开局大地图', wait=1)
+            return self.round_wait('等待大地图关闭', wait=1)
+        if self.in_run_hud():
+            return self._complete_entry()
+        if self._opening_map_seen:
+            return self.round_wait('等待进入局内', wait=.5)
+        text = self._entry_warning_text(use_pad)
+        if any(word in text for word in _RESOURCE_WORDS):
+            return self.round_fail('入场提示涉及资源操作，停止并保留现场')
         if self.round_by_find_area(self.last_screenshot, '贝果-入场确认', '投资标题').is_success:
+            if not self.need_investment:
+                return self.round_fail('当前难度不应出现投资页，停止并保留现场')
+            if any(word in text for word in _DIALOG_WORDS) or self._has('确认', '贝果-入场确认'):
+                return self.round_fail('投资页存在其他确认提示，停止并保留现场')
             self._pending_warning = None
-            if self.investment_confirmed:
-                # 慢机开始加载时画面可能停住，投资页残留不代表点击无效；只等待，不重复点击。
-                if self.operation_usage_time - self._investment_clicked_at >= _ENTRY_DIALOG_TIMEOUT_SECONDS:
-                    return self.round_fail('零投资入场未生效，停止并保留现场')
-                return self.round_wait('等待零投资入场', wait=0.5)
-            amount = read_coin_value(self.ctx, self.last_screenshot, '贝果-入场确认', '投资金额')
-            if amount != '0':
-                # WAIT 会重置框架重试次数，单独限次以防 MIN 无效时反复点击。
-                if self.investment_retries >= 3:
-                    return self.round_fail('无法确认零投资，停止并保留现场')
-                self.investment_retries += 1
-                valid_amount = re.fullmatch(r'[0-9]+(?:\.[0-9]+)?[KM]|[0-9]+', amount) is not None
-                if not valid_amount or float(amount.rstrip('KM')) <= 0:
-                    return self.round_retry('投资金额识别不明，重新核对', wait=1)
-                result = self.round_by_find_and_click_area(
-                    self.last_screenshot, '贝果-入场确认', '投资最小值', retry_wait=1,
-                )
-                if result.is_success:
-                    return self.round_wait('已点击 MIN，等待重新核对投资金额', wait=1)
-                return result
-            result = self.round_by_find_and_click_area(
-                self.last_screenshot, '贝果-入场确认', '零投资前往空洞',
-            )
-            if result.is_success:
-                self.investment_confirmed = True
-                self._investment_clicked_at = self.operation_usage_time
-                return self.round_wait('等待零投资入场', wait=1)
-            return result
-        text = read_entry_warning_text(self.ctx, self.last_screenshot)
+            return self._confirm_zero_investment()
+        self._zero_investment_at = None
+        if self._investment_frame_time is not None:
+            # 暂时漏读投资标题不能回到备战补点，也不能接受新的确认弹窗。
+            if self._has('确认', '贝果-入场确认'):
+                return self.round_fail('投资后出现未知确认，停止并保留现场')
+            return self.round_wait('等待核对投资或入场结果', wait=0.5)
         warning = entry_warning(text, self.target_recommended_value)
-        if pad_regular and warning == '零装备价值':
-            compact = re.sub(r'\s', '', text)
-            if (re.search(r'当前装备价值为0(?![0-9])', compact) is None
-                    or re.search(r'未达到推荐价值12000(?![0-9])', compact) is None):
-                return self.round_fail('未核对常规零战备价值，停止并保留现场')
+        if warning == '零装备价值' or '装备价值' in text or '推荐价值' in text:
+            match = _VALUE_WARNING.fullmatch(text)
+            recommended = self.target_recommended_value
+            if self.loadout_preset is not None:
+                value = self._loadout.applied_value if self._loadout_done and self._loadout else ''
+                if (not match or match.groups() != (value, recommended)
+                        or not 0 < int(value) < int(recommended)):
+                    return self.round_fail('入场装备价值与预设或推荐价值不符，停止并保留现场')
+                warning = '预设低于推荐价值'
+            elif self.carry_card:
+                if not match or match[2] != recommended or int(match[1]) >= int(recommended):
+                    return self.round_fail('入场推荐价值与目标难度不符，停止并保留现场')
+                warning = '门禁卡低于推荐价值'
+            elif not match or match.groups() != ('0', recommended):
+                return self.round_fail(f'未核对{self.difficulty}零战备价值，停止并保留现场')
+            else:
+                warning = '零装备价值'
+        elif warning is not None and not _DEPLOY_WARNING.fullmatch(text):
+            return self.round_fail('未核对完整出战提示，停止并保留现场')
+        if self.loadout_preset is not None and warning in ('未装备武备', '未穿戴队伍装备'):
+            # 前三格为代理人武备，队伍装备提示只涉及第 4、5 格，不含背包。
+            states = self._preset_slot_states
+            relevant = states[:3] if warning == '未装备武备' else states[3:5]
+            if not self._loadout_done or len(states) != len(LOADOUT_CENTERS) or all(relevant):
+                self.zero_checked = False
+                return self.round_fail(f'出战提示「{warning}」与预设核对结果不符，已停止入场')
         if warning is not None:
             if warning == self._pending_warning:
                 elapsed = self.operation_usage_time - self._warning_started_at
@@ -708,7 +881,14 @@ class BagelEnter(BagelOperation):
                     return self.round_wait('等待入场确认切换', wait=0.25)
             elif warning in self.confirmed_warnings:
                 return self.round_fail('已处理的入场提示再次出现，停止并保留现场')
-            if pad_regular:
+            # 动画可能吃掉首次确认。补按和处理下一个提示都先等上次输入后的新画面。
+            if self._entry_frame_time is not None and not self._fresh_frame(self._entry_frame_time):
+                return self.round_wait('等待入场提示新画面', wait=0.25)
+            if self._has_entry_dialog(allow_confirm=True):
+                return self.round_fail('入场提示含其他操作，停止并保留现场')
+            if not self._input_active(use_pad) or not self.zero_checked:
+                return self.round_fail('入场暂停后需重新核对选图与携带，请从入口重新运行')
+            if use_pad:
                 from src.navigation.bagel import confirm_focused_dialog
                 result = confirm_focused_dialog(self, self.last_screenshot, warning)
             else:
@@ -724,9 +904,10 @@ class BagelEnter(BagelOperation):
                     self._warning_started_at = self.operation_usage_time
                     self._warning_reclicked = False
                 self.confirmed_warnings.add(warning)
+                self._entry_frame_time = self.last_screenshot_time
                 return self.round_wait(warning, wait=0.25)
             return result
-        if text and self.round_by_find_area(self.last_screenshot, '贝果-入场确认', '确认').is_success:
+        if self._has('确认', '贝果-入场确认'):
             return self.round_fail('未知入场确认，停止并保留现场')
         if self._pending_warning is not None:
             # 慢机下一个弹窗可能出现得晚，只等待，由节点超时兜底。
@@ -735,18 +916,142 @@ class BagelEnter(BagelOperation):
                 self._pending_warning = None
                 return self.round_wait('等待贝果加载完成', wait=1)
             return self.round_wait('等待入场提示切换', wait=0.25)
-        if (not pad_regular and not self.confirmed_warnings and not self._entry_reclicked
+        if (not use_pad and not self.confirmed_warnings and not self._entry_reclicked
                 and self.operation_usage_time - self._entry_clicked_at >= _ENTRY_RECLICK_SECONDS
                 and self.round_by_find_area(self.last_screenshot, '贝果-备战', '预设组合').is_success):
             # 「前往空洞」点击后一直没有弹窗、仍停在备战页时，补点一次；之后只等待。
-            result = self.round_by_find_and_click_area(self.last_screenshot, '贝果-备战', '前往空洞')
-            if result.is_success:
-                self._entry_reclicked = True
-                return self.round_wait('补点前往空洞', wait=1)
+            if self._entry_frame_time is not None and not self._fresh_frame(self._entry_frame_time):
+                return self.round_wait('等待备战新画面', wait=0.5)
+            result = self._request_entry(use_pad, text)
+            if not result.is_success:
+                return result
+            self._entry_reclicked = True
+            self._entry_frame_time = self.last_screenshot_time
+            return self.round_wait('补点前往空洞', wait=1)
         return self.round_wait('等待贝果加载完成', wait=1)
 
-    def _request_entry(self, pad_regular: bool) -> OperationRoundResult:
-        if pad_regular:
+    def _complete_entry(self) -> OperationRoundResult:
+        """局内 HUD 和结算页都要核对入场资格，不能把投资页当作加载结果。"""
+        if not self.zero_checked or not self._input_active(self._entry_use_pad):
+            return self.round_fail('入场核对中断，请重新核对选图与携带')
+        if self.need_investment and (not self.investment_confirmed or self._investment_frame_time is None):
+            return self.round_fail(f'未核对{self.difficulty}零投资，停止并保留现场')
+        previous = self._opening_map_frame_time or self._investment_frame_time or self._entry_frame_time
+        if previous is not None and not self._fresh_frame(previous):
+            return self.round_wait('等待局内新画面', wait=.5)
+        return self.round_success(f'已进入{self.map_name}{self.difficulty}')
+
+    def _has_entry_dialog(self, *, allow_confirm: bool = False) -> bool:
+        """中央按钮行避开备战页脚。已核对问句后也只允许一组普通取消和确认。"""
+        from src.navigation.common import ocr_rows
+        rows = ocr_rows(self, self.last_screenshot, _ENTRY_DIALOG_BUTTONS)
+        words = [re.sub(r'\s', '', str(row.data)) for row in rows]
+        if allow_confirm:
+            for button in ('取消', '确认'):
+                if button in words:
+                    words.remove(button)
+        text = ''.join(words)
+        return any(word in text for word in _DIALOG_WORDS + _RESOURCE_ACTIONS)
+
+    def _confirm_zero_investment(self) -> OperationRoundResult:
+        """只接受两次独立读到的零金额。滑块位置不代表实际扣费数值。"""
+        from src.navigation.bagel import investment_controls
+
+        if self.investment_confirmed:
+            if self.operation_usage_time - self._investment_clicked_at >= _ENTRY_DIALOG_TIMEOUT_SECONDS:
+                return self.round_fail('零投资入场未生效，停止并保留现场')
+            return self.round_wait('等待零投资入场', wait=0.5)
+        stamp = self.last_screenshot_time
+        previous = self._investment_frame_time if self._investment_frame_time is not None else self._entry_frame_time
+        if not self._fresh_frame(previous):
+            self._zero_investment_at = None
+            return self.round_wait('等待投资页新画面', wait=0.5)
+        self._investment_frame_time = stamp
+        if self._has_entry_dialog():
+            return self.round_fail('投资页存在其他确认提示，停止并保留现场')
+        controls = investment_controls(self, self.last_screenshot)
+        if controls is None:
+            self._zero_investment_at = None
+            return self.round_retry('未核验投资金额、MIN 和前往空洞，未操作', wait=.5)
+        amount = read_coin_value(self.ctx, self.last_screenshot, '贝果-入场确认', '投资金额')
+        if not self._input_active(self._entry_use_pad) or not self.zero_checked:
+            return self.round_fail('入场暂停后需重新核对选图与携带，请从入口重新运行')
+        if amount != '0':
+            self._zero_investment_at = None
+            if self.investment_retries >= 3:
+                return self.round_fail('无法确认零投资，停止并保留现场')
+            self.investment_retries += 1
+            if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?[KM]|[0-9]+', amount) or not re.search('[1-9]', amount):
+                return self.round_retry('投资金额识别不明，重新核对', wait=1)
+            if self.ctx.controller.click(controls['投资最小值']):
+                return self.round_wait('已点击 MIN，等待重新核对投资金额', wait=1)
+            return self.round_retry('MIN 点击未送达', wait=1)
+        if self._zero_investment_at is None or stamp - self._zero_investment_at > 3:
+            self._zero_investment_at = stamp
+            return self.round_wait('等待复核零投资', wait=0.6)
+        if stamp - self._zero_investment_at < 0.5:
+            return self.round_wait('等待复核零投资', wait=0.5)
+        self._zero_investment_at = None
+        if self.ctx.controller.click(controls['零投资前往空洞']):
+            self.investment_confirmed = True
+            self._investment_clicked_at = self.operation_usage_time
+            return self.round_wait('等待零投资入场', wait=1)
+        return self.round_retry('零投资入场点击未送达', wait=1)
+
+    def _entry_warning_text(self, use_pad: bool) -> str:
+        text = re.sub(r'\s', '', read_entry_warning_text(self.ctx, self.last_screenshot))
+        if not use_pad or '修复' not in text:
+            return text
+        from src.navigation.bagel import without_prepare_shelf
+        from src.navigation.common import ocr_rows
+        area = self.ctx.screen_loader.get_area('贝果-入场确认', '提示')
+        rows = ocr_rows(self, self.last_screenshot, area.pc_rect, crop_first=True, color_range=area.color_range)
+        return without_prepare_shelf(self, self.last_screenshot, rows, text)
+
+    def _request_entry(self, use_pad: bool, text: str | None = None) -> OperationRoundResult:
+        if self.loadout_preset is not None:
+            result = self._verify_preset_frame()
+            if not result.is_success:
+                if result.is_fail:
+                    self.zero_checked = False
+                return result
+        # 弹窗下的备战按钮和金额仍可能可读。首次请求时任何已有提示都不属于本次请求，
+        # 补点时也要拦下只读到「取消」或按钮偏离常规确认区域的弹窗。
+        if text is None:
+            if self._has('确认', '贝果-入场确认') or self._has('投资标题', '贝果-入场确认'):
+                return self.round_fail('入场前已有确认提示或投资页，停止并保留现场')
+            text = self._entry_warning_text(use_pad)
+        if any(word in text for word in _RESOURCE_WORDS):
+            return self.round_fail('入场提示涉及资源操作，停止并保留现场')
+        if (any(word in text for word in _DIALOG_WORDS) or entry_warning(text, self.target_recommended_value) is not None
+                or self._has_entry_dialog()):
+            return self.round_fail('入场前已有确认提示，停止并保留现场')
+        if self.loadout_preset is None:
+            # 核对节点与出发之间可能换装。补点也只复核，不能再进入卸装或挑选流程。
+            if not self._fresh_frame(self._entry_frame_time):
+                return self.round_wait('等待备战新画面', wait=0.25)
+            self._entry_frame_time = self.last_screenshot_time
+            values, states = self._read_carry(use_pad)
+            if not complete_containers(values) or None in states:
+                return self.round_retry('出发前携带识别不完整，重新核对', wait=0.5)
+            if self.carry_card:
+                changed = self._card_loadout_problem(values, states) is not None
+            else:
+                changed = any(states) or not zero_containers(values)
+            if changed:
+                self.zero_checked = False
+                return self.round_fail('出发前携带已变化，请重新核对')
+        if not self._input_active(use_pad) or not self.zero_checked:
+            return self.round_fail('入场核对中断，请重新核对选图与携带')
+        if use_pad:
             from src.navigation.bagel import start_from_prepare
             return start_from_prepare(self, self.last_screenshot)
-        return self.round_by_find_and_click_area(self.last_screenshot, '贝果-备战', '前往空洞')
+        from src.navigation.bagel import prepare_recommended_value
+        value = prepare_recommended_value(self, self.last_screenshot)
+        if value is None or not self._has('预设组合', '贝果-备战'):
+            return self.round_retry('未核验备战页和推荐价值，未操作', wait=0.5)
+        if value != self.target_recommended_value:
+            return self.round_fail(f'备战推荐价值 {value} 与{self.difficulty}的 {self.target_recommended_value} 不符，停止入场')
+        if not self._input_active(False) or not self.zero_checked:
+            return self.round_fail('入场核对中断，请重新核对选图与携带')
+        return self.round_by_find_and_click_area(self.last_screenshot, '贝果-备战', '前往空洞', pre_delay=0)

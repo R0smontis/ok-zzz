@@ -526,12 +526,89 @@ def app_task_for_editor(app_id, owner):
     task.post_init()
     engine = owner.ctx.run_context.get_config(app_id, instance_idx=owner.ctx.current_instance_idx)
     for key in task._option_keys:
+        if app_id == 'bagel' and key in ('record_keys_text', 'record_overlay_show'):
+            continue  # post_init 已从账号的结构化配置读取，旧镜像可能过期。
         if key in engine.data:
             val = engine.data[key]
             if isinstance(task.default_config.get(key), str) and isinstance(val, (dict, list)):
                 val = json.dumps(val, ensure_ascii=False)
             task.config[key] = val
     return task
+
+
+class BagelRoutesDialog(QDialog):
+    def __init__(self, task, config, parent=None):
+        super().__init__(parent)
+        from zzz_od.application.bagel.defs import LOADOUT_MODES
+        from zzz_od.application.bagel.route.route_model import check_route_start, check_run_points
+        from zzz_od.application.bagel.route.route_store import BagelRouteConfigError, BagelRouteStore
+        _form_palette(self)
+        self.task = task
+        self.map_id = config['map']
+        self.require_extract = config['mode'] in LOADOUT_MODES
+        self.setWindowTitle(f'{self.map_id} · 出生点路线')
+        self.boxes = {}
+        self.previous = {}
+        layout = QVBoxLayout(self)
+        grid = QGridLayout()
+        layout.addLayout(grid)
+        self.error = QLabel()
+        self.error.setWordWrap(True)
+        layout.addWidget(self.error)
+        actions = QHBoxLayout()
+        layout.addLayout(actions)
+        actions.addStretch()
+        cancel = PushButton('取消')
+        cancel.clicked.connect(self.reject)
+        actions.addWidget(cancel)
+        save = PrimaryPushButton('保存路线')
+        save.clicked.connect(self.save)
+        actions.addWidget(save)
+        try:
+            self.store = BagelRouteStore(getattr(og.my_app, 'context', None))
+            catalog = self.store.load_catalog()
+        except (OSError, BagelRouteConfigError) as exc:
+            self.error.setText(str(exc))
+            save.setEnabled(False)
+            return
+        for spawn in catalog.spawns:
+            if spawn.map_id != self.map_id:
+                continue
+            row = len(self.boxes)
+            box = ComboBox()
+            box.setMinimumWidth(260)
+            box.addItem('关闭')
+            for route in catalog.routes:
+                if (route.spawn_id == spawn.spawn_id and route.keycard is None
+                        and not check_route_start(route, spawn)
+                        and not check_run_points(route, require_extract=self.require_extract)):
+                    box.addItem(route.name, userData=route.ref)
+            ref = catalog.active_ref(spawn.spawn_id)
+            self.previous[spawn.spawn_id] = ref
+            box.setPlaceholderText('路线不可用，请重新选择')
+            box.setCurrentIndex(box.findData(ref))
+            self.boxes[spawn.spawn_id] = box
+            grid.addWidget(QLabel(spawn.name), row, 0)
+            grid.addWidget(box, row, 1)
+        if not self.boxes:
+            self.error.setText('该地图没有登记的出生点')
+            save.setEnabled(False)
+
+    def save(self):
+        from zzz_od.application.bagel.route.route_store import BagelRouteConfigError
+        if self.task.running:
+            self.error.setText('请先停止贝果计划')
+            return
+        if any(box.currentIndex() < 0 for box in self.boxes.values()):
+            self.error.setText('请重新选择不可用的路线或关闭对应出生点')
+            return
+        try:
+            self.store.save_map_routes(self.map_id, {k: box.currentData() for k, box in self.boxes.items()},
+                                       previous=self.previous, require_extract=self.require_extract)
+        except (OSError, BagelRouteConfigError) as exc:
+            self.error.setText(str(exc))
+            return
+        self.accept()
 
 
 class AppSettingsDialog(QDialog):

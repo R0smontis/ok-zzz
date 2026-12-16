@@ -1,0 +1,158 @@
+{
+ "version": 3,
+ "route_id": "风蚀公路_低-旅馆至公路撤离",
+ "name": "风蚀公路_低-旅馆至公路撤离（首领区试验）",
+ "spawn_id": "windworn_highway_low",
+ "points": [
+  {
+   "x": 145,
+   "y": 513,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 183,
+   "y": 456,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 168,
+   "y": 371,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 149,
+   "y": 375,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 144,
+   "y": 381,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 137,
+   "y": 380,
+   "layer": "城郊幻境/Custom3",
+   "kind": "electronic_safe"
+  },
+  {
+   "x": 144,
+   "y": 381,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 149,
+   "y": 375,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 165,
+   "y": 370,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 175,
+   "y": 362,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 178,
+   "y": 352,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 180,
+   "y": 363,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 174,
+   "y": 372,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 173,
+   "y": 382,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 186,
+   "y": 398,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 193,
+   "y": 399,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 216,
+   "y": 377,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 230,
+   "y": 353,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 229,
+   "y": 320,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 241,
+   "y": 279,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 241,
+   "y": 267,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 232,
+   "y": 250,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 239,
+   "y": 243,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 237,
+   "y": 236,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 205,
+   "y": 203,
+   "layer": "城郊幻境/Custom3",
+   "kind": "extract"
+  }
+ ]
+}

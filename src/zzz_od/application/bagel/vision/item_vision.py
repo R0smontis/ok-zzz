@@ -131,6 +131,10 @@ class StoreChoice:
     """按件数对换时源格的件数；其余情况为 None。"""
     dest_quantity: int | None = None
     """按件数对换时安全箱目标格的件数；其余情况为 None。"""
+    dest_type: str | None = None
+    """计划的原目标物品类型；普通即时选择不填。"""
+    dest_quality: str | None = None
+    """计划的原目标物品品质；普通即时选择不填。"""
 
     def quantity_note(self) -> str:
         """按件数对换时给日志补一句件数比较；其余情况为空串。"""
@@ -275,6 +279,96 @@ def choose_store_action(
         if quantity is not None:
             return _swap_by_quantity(ordered, safes, worst.priority(blueprint_priority), blueprint_priority, quantity)
     return None
+
+
+def choose_stack_action(
+    results: Sequence[BagelSlotMark],
+    blueprint_priority: bool = True,
+    stack_target: Callable[[BagelSlotMark], int | None] | None = None,
+) -> StoreChoice | None:
+    """只选可叠放的物品，不计算填空或对换；用于先清完叠放再规划背包整理。"""
+    if stack_target is None:
+        return None
+    candidates = sorted(
+        (mark for mark in results if mark.item_type != ITEM_TYPE_CURRENCY),
+        key=lambda mark: (*mark.priority(blueprint_priority), -mark.index),
+        reverse=True,
+    )
+    for mark in candidates:
+        destination = stack_target(mark)
+        if destination is not None:
+            return StoreChoice(ACTION_STACK, mark.index, destination, mark)
+    return None
+
+
+def plan_store_moves(
+    results: Sequence[BagelSlotMark],
+    safes: Sequence[BagelSlotMark],
+    safe_empty: Sequence[int],
+    blueprint_priority: bool = True,
+    quantity: Callable[[BagelSlotMark], int | None] | None = None,
+) -> list[StoreChoice]:
+    """只消费原始安全箱格，每个源格和目标格最多使用一次。"""
+    candidates = {m.index: m for m in results
+                  if m.item_type != ITEM_TYPE_CURRENCY and m.quality != QUALITY_UNKNOWN}
+    occupied = {m.index: m for m in safes}
+    empty = [index for index in dict.fromkeys(safe_empty) if index not in occupied]
+    # 未知品质仍占格，但不能按最低品质换出。
+    occupied = {i: m for i, m in occupied.items() if m.quality != QUALITY_UNKNOWN}
+    counts: dict[int, int | None] = {}
+
+    def count(mark: BagelSlotMark) -> int | None:
+        # 两侧格号可相同，按本帧标记对象缓存，包括识别失败的结果。
+        if quantity is None or mark.item_type not in STACKABLE_TYPES:
+            return None
+        if id(mark) not in counts:
+            counts[id(mark)] = quantity(mark)
+        return counts[id(mark)]
+
+    def pick(slots: dict[int, BagelSlotMark], *, source: bool, tied: bool = False) -> BagelSlotMark | None:
+        level = (max if source else min)(m.priority(blueprint_priority) for m in slots.values())
+        group = [m for m in slots.values() if m.priority(blueprint_priority) == level]
+        if tied:
+            group = [m for m in group if count(m) is not None]
+        if len(group) <= 1:
+            return group[0] if group else None
+
+        def order(mark: BagelSlotMark) -> tuple[bool, int, int]:
+            n = count(mark)
+            return n is None, (-1 if source else 1) * (n or 0), mark.index
+
+        return min(group, key=order)
+
+    plan: list[StoreChoice] = []
+    while candidates and (empty or occupied):
+        tied = False
+        target = None
+        if not empty:
+            best = max(m.priority(blueprint_priority) for m in candidates.values())
+            worst = min(m.priority(blueprint_priority) for m in occupied.values())
+            if best < worst:
+                break
+            tied = best == worst
+            target = pick(occupied, source=False, tied=tied)
+            if target is None:
+                break
+        mark = pick(candidates, source=True, tied=tied)
+        if mark is None:
+            break
+        if target is None:
+            plan.append(StoreChoice(ACTION_FILL, mark.index, empty.pop(0), mark))
+        else:
+            src_count = count(mark) if tied else None
+            dst_count = count(target) if tied else None
+            if tied and (src_count is None or dst_count is None or src_count <= dst_count):
+                break
+            plan.append(StoreChoice(
+                ACTION_SWAP, mark.index, target.index, mark, src_count, dst_count,
+                dest_type=target.item_type, dest_quality=target.quality,
+            ))
+            del occupied[target.index]
+        del candidates[mark.index]
+    return plan
 
 
 def _swap_by_quantity(

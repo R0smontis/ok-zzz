@@ -50,7 +50,7 @@ def valid_key_name(value: object) -> bool:
         len(value) == 1
         or value in keyboard.Key.__members__
         or value.startswith('mouse_') and value[6:] in MOUSE_BUTTONS
-        or value.startswith('numpad_') and len(value) == 8 and value[-1].isdigit()
+        or value.startswith('numpad_') and len(value) == 8 and value[-1] in '0123456789'
     )
 
 

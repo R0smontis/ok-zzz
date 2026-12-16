@@ -25,9 +25,10 @@ class BagelExit(BagelOperation):
     MENU_ESC_LIMIT: int = 3
     """打开暂停菜单最多按几次 ESC。"""
 
-    def __init__(self, ctx: ZContext) -> None:
-        """创建有界退出流程，不自动出售或返回研究站。"""
+    def __init__(self, ctx: ZContext, *, settlement_only: bool = False) -> None:
+        """已结算的局只允许继续结算，不能因下一帧识别波动改走暂停退出。"""
         super().__init__(ctx, op_name='贝果-退出到仓库', timeout_seconds=120)
+        self.settlement_only = settlement_only
         self.panel_close_tries: int = 0
         """局内面板连关失败了几次，用来轮换「点搜查返回」和「按 ESC」。"""
         self.menu_esc_presses: int = 0
@@ -76,6 +77,10 @@ class BagelExit(BagelOperation):
             return self.round_success('已到拟态单质提示')
         if self._at_settle_warehouse():
             return self.round_success('已到结算仓库')
+        if self.settlement_only:
+            if self.is_bagel_result():
+                return self.round_success('已到贝果结算')
+            return self.round_retry('等待重新核对贝果结算，未操作', wait=0.5)
         if pad_driven(self.ctx):
             from src.navigation.bagel import exit_prompt_visible, pause_visible
             if exit_prompt_visible(self, self.last_screenshot):

@@ -202,20 +202,10 @@ def test_invalid_matrix_options_do_not_save_or_activate_game(ui_task, monkeypatc
     ctx.init_for_application.assert_not_called()
 
 
-def test_bagel_panel_selects_recording_and_saved_route(request, monkeypatch, tmp_path):
-    # Qt 的延迟删除队列属于整个进程。独立运行菜单交互，避免清理其他用例遗留的控件。
-    if os.environ.get('OK_ZZZ_ROUTE_MENU_TEST') != '1':
-        import subprocess
-        import sys
-        subprocess.run(
-            [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
-             '--basetemp', str(tmp_path / 'menu'), request.node.nodeid],
-            env={**os.environ, 'OK_ZZZ_ROUTE_MENU_TEST': '1'}, check=True, timeout=120,
-        )
-        return
-    ui_task = request.getfixturevalue('ui_task')
+def test_bagel_panel_selects_recording_and_saved_route(ui_task, monkeypatch, tmp_path):
     from PySide6.QtCore import QCoreApplication, QEvent, Qt
-    from PySide6.QtTest import QTest
+    from PySide6.QtTest import QSignalSpy, QTest
+    from shiboken6 import isValid
     from src.tasks.app_tasks import App_Bagel
     from zzz_od.application.bagel.route import route_store
     from zzz_od.application.bagel.route.route_model import BEACON, BagelRoutePoint
@@ -228,21 +218,120 @@ def test_bagel_panel_selects_recording_and_saved_route(request, monkeypatch, tmp
     card.setExpand(True)
     selected = card.config_widget_by_key['route_override'].combo_box
     assert selected.findText('新录制路线') == -1
-    route = store.create_custom_route(
-        '新录制路线', spawn.spawn_id, points=[BagelRoutePoint(spawn.x, spawn.y, spawn.layer, BEACON)],
-    )
     mode = card.config_widget_by_key['mode'].combo_box
     assert mode.currentText() == '跑刀'
     mode.setCurrentText('录制路线')
     assert task.config['mode'] == 'record'
-    QTest.mouseClick(selected, Qt.MouseButton.LeftButton)
-    assert selected.dropMenu is not None
-    action = next(action for action in selected.dropMenu.actions() if action.text() == route.name)
-    item = selected.dropMenu.view.item(selected.findText(action.text()))
-    rect = selected.dropMenu.view.visualItemRect(item)
-    QTest.mouseClick(selected.dropMenu.view.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
-    assert task.config['route_override'] == str(route.ref)
-    # 菜单设了 WA_DeleteOnClose；在卡片删除前先删掉它，避免长套件里延迟删除先访问已释放的父控件。
-    selected._closeComboMenu()
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    _QT_APP.processEvents()
+    fields = card.config_widget_by_key
+    assert fields['route_override'].isHidden()
+    assert not fields['record_keys_text'].isHidden()
+    mode.setCurrentText('开房卡')
+    assert fields['record_keys_text'].isHidden() and fields['difficulty'].isHidden()
+    assert not fields['keycard_room'].isHidden() and fields['buy_keycard_count'].isHidden()
+    fields['auto_buy_keycard'].switch_button.setChecked(True)
+    assert not fields['buy_keycard_count'].isHidden()
+    for name in ('撤离', '战斗'):
+        mode.setCurrentText(name)
+        assert fields['buy_keycard_count'].isHidden() and fields['keycard_room'].isHidden()
+        assert not fields['loadout_preset'].isHidden() and not fields['difficulty'].isHidden()
+    mode.setCurrentText('跑刀')
+    assert fields['loadout_preset'].isHidden() and not fields['route_override'].isHidden()
+    assert task.config['auto_buy_keycard'] is True
+    # 同一个组合框重复刷新，确保前一个弹窗已销毁且新路线仍能选中。
+    for name in ('新录制路线', '再次录制路线'):
+        assert selected.findText(name) == -1
+        route = store.create_custom_route(
+            name, spawn.spawn_id, points=[BagelRoutePoint(spawn.x, spawn.y, spawn.layer, BEACON)],
+        )
+        QTest.mouseClick(selected, Qt.MouseButton.LeftButton)
+        menu = selected.dropMenu
+        assert menu is not None and menu.isVisible()
+        animation = menu.aniManager.ani
+        if animation.state() == animation.State.Running:
+            assert QSignalSpy(animation.finished).wait(2000)
+        index = selected.findText(route.name)
+        assert index >= 0 and menu.actions()[index].text() == route.name
+        item = menu.view.item(index)
+        menu.view.scrollToItem(item)
+        rect = menu.view.visualItemRect(item)
+        assert menu.view.viewport().rect().contains(rect.center())
+        QTest.mouseClick(menu.view.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+        assert selected.currentText() == route.name
+        assert task.config['route_override'] == str(route.ref)
+        assert not menu.isVisible()
+        QCoreApplication.sendPostedEvents(menu, QEvent.Type.DeferredDelete)
+        assert not isValid(menu)
+
+
+def test_bagel_choices_follow_map_and_mode_without_overwriting_selection(ui_task, monkeypatch, tmp_path):
+    from src.tasks.app_tasks import App_Bagel
+    from zzz_od.application.bagel.route import route_store
+    from zzz_od.application.bagel.route.route_model import BEACON, EXTRACT, BagelRoutePoint
+
+    monkeypatch.setattr(route_store, 'get_plugin_data_dir', lambda _: tmp_path)
+    store = route_store.BagelRouteStore(None)
+    spawn = store.load_spawns()[0]
+    start = BagelRoutePoint(spawn.x, spawn.y, spawn.layer, BEACON)
+    end = BagelRoutePoint(spawn.x + 10, spawn.y, spawn.layer, EXTRACT)
+    run = store.create_custom_route('仅跑刀', spawn.spawn_id, points=[start])
+    store.create_custom_route('可撤离', spawn.spawn_id, points=[start, end])
+    task, card = ui_task(App_Bagel)
+    fields = card.config_widget_by_key
+    routes = fields['route_override'].combo_box
+    difficulty = fields['difficulty'].combo_box
+    rooms = fields['keycard_room'].combo_box
+    assert rooms.count() == 1
+    routes.setCurrentText(run.name)
+    for name in ('撤离', '战斗'):
+        fields['mode'].combo_box.setCurrentText(name)
+        assert routes.findText(run.name) == -1 and routes.findText('可撤离') >= 0
+        assert task.config['route_override'] == str(run.ref)
+        assert routes.currentIndex() == -1 and routes.text() == '请重新选择'
+        assert difficulty.currentIndex() == -1 and difficulty.findText('高危') == -1
+        assert task.config['difficulty'] == '高危'
+    fields['map'].combo_box.setCurrentText('城郊幻境')
+    assert routes.findText('可撤离') == -1
+    assert rooms.findText(store.load_rooms()[0].name) >= 0
+    fields['mode'].combo_box.setCurrentText('跑刀')
+    fields['map'].combo_box.setCurrentText(spawn.map_id)
+    assert routes.currentText() == run.name and rooms.count() == 1
+    assert difficulty.currentText() == '高危'
+    fields['mode'].combo_box.setCurrentText('撤离')
+    difficulty.setCurrentText('常规')
+    assert task.config['difficulty'] == '常规'
+
+
+def test_bagel_spawn_routes_dialog(ui_task, monkeypatch, tmp_path):
+    from src.tasks.app_tasks import App_Bagel
+    from src.tasks.plan_widgets import BagelRoutesDialog
+    from zzz_od.application.bagel.route import route_store
+    from zzz_od.application.bagel.route.route_model import BEACON, BagelRoutePoint
+    monkeypatch.setattr(route_store, 'get_plugin_data_dir', lambda _: tmp_path)
+    store = route_store.BagelRouteStore(None)
+    before = store.load_catalog()
+    spawn = before.spawns[0]
+    custom = store.create_custom_route('备用线路', spawn.spawn_id, points=[
+        BagelRoutePoint(spawn.x, spawn.y, spawn.layer, BEACON)])
+    task, card = ui_task(App_Bagel)
+    field = card.config_widget_by_key['route_override']
+    field.combo_box.setCurrentText(custom.name)
+    assert not field.routes_button.isEnabled()
+    field.combo_box.setCurrentIndex(0)
+    assert field.routes_button.isEnabled()
+    dialog = BagelRoutesDialog(task, task.config, card)
+    assert set(dialog.boxes) == {s.spawn_id for s in before.spawns if s.map_id == spawn.map_id}
+    dialog.boxes[spawn.spawn_id].setCurrentText(custom.name)
+    dialog.reject()
+    assert store.load_catalog().active == before.active
+    dialog = BagelRoutesDialog(task, task.config, card)
+    dialog.boxes[spawn.spawn_id].setCurrentText(custom.name)
+    dialog.save()
+    assert dialog.result() == dialog.DialogCode.Accepted, dialog.error.text()
+    after = store.load_catalog()
+    assert after.active == {**before.active, spawn.spawn_id: custom.ref}
+    assert after.keycard == before.keycard
+    dialog = BagelRoutesDialog(task, dict(task.config, mode='extract'), card)
+    assert dialog.boxes[spawn.spawn_id].currentIndex() == -1
+    dialog.save()
+    assert '不可用' in dialog.error.text()
+    assert store.load_catalog().active == after.active

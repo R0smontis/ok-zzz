@@ -13,6 +13,7 @@ from threading import RLock
 from typing import TYPE_CHECKING
 
 from onedragon.base.controller.pc_button import pc_button_utils
+from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation import Operation
 from onedragon.utils import str_utils
 from onedragon.utils.i18_utils import gt
@@ -72,12 +73,13 @@ def in_run_hud(operation: Operation) -> bool:
 
 def bagel_result(operation: Operation) -> str | None:
     """当前结算页的种类：`VICTORY` 撤离、`DEFEAT` 失败，未出现结算页时为 None。"""
-    if pad_driven(operation.ctx):
-        from src.navigation.bagel import result_title
-        return result_title(operation, operation.last_screenshot)
-    if operation.round_by_find_area(operation.last_screenshot, '贝果-结算', '失败').is_success:
+    from src.navigation.bagel import result_title
+
+    # 键鼠旧版区域只覆盖 DEFEAT，撤离成功也需要标题和地图双重核验。
+    if not pad_driven(operation.ctx) and operation.round_by_find_area(
+            operation.last_screenshot, '贝果-结算', '失败').is_success:
         return 'DEFEAT'
-    return None
+    return result_title(operation, operation.last_screenshot)
 
 
 def is_bagel_result(operation: Operation) -> bool:
@@ -157,6 +159,7 @@ CONTAINER_TITLE_AREAS: tuple[str, ...] = (
     '搜查容器标题_柜',
     '搜查容器标题_搜索物资',
     '搜查容器标题_医疗站',
+    '搜查容器标题_残响容器',
 )
 """普通容器搜查面板标题栏的识别区域。
 
@@ -166,7 +169,7 @@ CONTAINER_TITLE_AREAS: tuple[str, ...] = (
 推断已经完事，跳过收集入箱和关闭面板，面板一直盖住小地图，后面整段导航
 都定位失败。
 
-所以标题栏按叫法分别建几个同坐标区域，箱、包、柜、搜索物资、医疗站任一
+所以标题栏按叫法分别建几个同坐标区域，箱、包、柜、搜索物资、医疗站、残响容器任一
 命中即算开到面板。这些面板的格子、安全箱和「全部拾取」按钮位置都与普通
 容器相同，只有排数随容器大小变化，排数由「全部拾取」按钮位置另行判断。
 """
@@ -287,16 +290,25 @@ class BagelOperation(ZOperation):
     def _has(self, area: str, screen_name: str = '贝果-局内') -> bool:
         """只使用当前截图核对指定画面区域。
 
-        「搜查容器标题」会展开成箱、包、柜、搜索物资、医疗站同坐标区域：容器
-        叫法有很多种，只认其中一个词就认不出其它容器，面板开着也会被当成没开。
-        五个区域共用同一坐标，合并为一次 OCR 匹配多个关键词，避免同区域重复识别。
+        容器标题共用同一坐标，合并为一次 OCR 匹配多个关键词。
         """
         if screen_name == '贝果-局内' and area == '搜查容器标题':
             return self._has_container_title()
-        return self.round_by_find_area(self.last_screenshot, screen_name, area).is_success
+        found = self.round_by_find_area(self.last_screenshot, screen_name, area).is_success
+        if found or screen_name != '贝果-局内' or area != '搜查安全箱':
+            return found
+        # 16:10 键鼠画面中标题中心为 y=835，标准框会截去文字下沿。
+        geometry = getattr(self.ctx.controller, 'frame_geometry', None)
+        source = geometry.get('source') if isinstance(geometry, dict) else None
+        if not source or source[0] * 10 != source[1] * 16:
+            return False
+        rows = self.ctx.ocr_service.get_ocr_result_list(
+            image=self.last_screenshot, rect=Rect(240, 814, 330, 856), crop_first=True,
+        )
+        return len(rows) == 1 and str_utils.remove_whitespace(rows[0].data) == gt('安全箱', 'game')
 
     def _has_container_title(self) -> bool:
-        """对普通容器标题栏只跑一次 OCR，再按各区域配置匹配五个标题关键词。"""
+        """对普通容器标题栏只跑一次 OCR，再按各区域配置匹配标题关键词。"""
         base = self.ctx.screen_loader.get_area('贝果-局内', CONTAINER_TITLE_AREAS[0])
         if base is None:
             return False
@@ -324,10 +336,11 @@ class BagelOperation(ZOperation):
         """
         if self._has('投资风险提示', '贝果-入场确认'):
             return False
-        if pad_driven(self.ctx):
-            from src.navigation.bagel import hub_visible
-            return hub_visible(self, self.last_screenshot)
-        return all(self._has(name, '贝果计划-主页面') for name in ('标题', '前往空洞'))
+        if not pad_driven(self.ctx) and all(self._has(name, '贝果计划-主页面') for name in ('标题', '前往空洞')):
+            return True
+        # 哨站赛季的键鼠和手柄左上角均为「新人指南」。
+        from src.navigation.bagel import hub_visible
+        return hub_visible(self, self.last_screenshot)
 
     def _at_bagel_hub(self) -> bool:
         """核对是否已到达可继续的贝果页面：主页面或选图页。"""

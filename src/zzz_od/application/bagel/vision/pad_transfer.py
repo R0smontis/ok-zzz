@@ -151,22 +151,21 @@ def button_focused(screen: MatLike, center: Point) -> bool:
 
 
 def focused_button(screen: MatLike, candidates: list[tuple[str, Point]]) -> tuple[str, Point] | None:
-    """候选按钮里哪枚带着焦点黄框；都没有或分不出时返回 None。
-
-    取密度最高且过阈值的那枚：邻位出血远小于聚焦密度（p15/p16 实测 0.11 vs ≤0.016），
-    取最大值比「唯一过阈值」更稳——不可装备布局里「放入背包/放入安全箱」同排相邻，
-    聚焦环边缘可能轻微溢进邻位采样窗。
-    """
+    """相邻按钮可能共用一条亮边，最强信号须明显高于次强信号。"""
     mask = strict_focus_mask(screen)
     best: tuple[str, Point] | None = None
-    best_density = _BUTTON_FOCUS_MIN
+    strongest = runner_up = 0.0
     for text, center in candidates:
         density = _ring_density(
             mask, center.x, center.y, _BUTTON_RING_HX, _BUTTON_RING_HY, _BUTTON_RING_BAND,
         )
-        if density >= best_density:
+        if density > strongest:
+            strongest, runner_up = density, strongest
             best = (text, center)
-            best_density = density
+        else:
+            runner_up = max(runner_up, density)
+    if strongest < _BUTTON_FOCUS_MIN or runner_up >= strongest / 2:
+        return None
     return best
 
 
@@ -185,7 +184,9 @@ def read_button_layout(ctx: ZContext, screen: MatLike) -> ButtonLayout:
     seen: set[str] = set()
     for row in rows or []:
         text = str(row.data).replace(' ', '')
-        if text == BUTTON_TO_SAFE and to_safe is None:
+        if text == BUTTON_TO_SAFE:
+            if to_safe is not None and to_safe.tuple() != row.center.tuple():
+                return ButtonLayout(None, None, [])
             to_safe, to_safe_rect = row.center, row.rect
         if text and text not in seen:
             seen.add(text)
@@ -209,6 +210,20 @@ def direction_between(anchor: Point, target: Point) -> str | None:
 #: 按钮区内导航的最大步数：布局最大 2×2，任意锚点到「放入安全箱」至多 2 步，
 #: 留一倍余量防 OCR/焦点读数抖动；走不到说明焦点模型失灵，中止。
 _BUTTON_NAV_STEP_LIMIT: int = 4
+
+
+def transfer_screenshot(ctx: ZContext, last_time: float):
+    """每步导航都需要比上一步更新的画面。"""
+    def capture() -> MatLike | None:
+        nonlocal last_time
+        stamp, screen = ctx.controller.screenshot()
+        if screen is None or stamp is None or not stamp > last_time:
+            log.warning('贝果手柄入箱：未取得新画面，停止本次转存')
+            return None
+        last_time = stamp
+        return screen
+
+    return capture
 
 
 def pad_store_to_safe(
@@ -254,16 +269,21 @@ def pad_store_to_safe(
         log.warning('贝果手柄入箱：目标格心不在结果格列表里，未操作')
         return False, None
 
-    cols = max(1, -(-len(slot_centers) // rows)) if rows else len(slot_centers)
+    # 背包末排可能不足一行，按实际格心确定列号，不能用总格数反推列宽。
+    columns = sorted({point.x for point in slot_centers})
+    lines = sorted({point.y for point in slot_centers})
 
     def cell(index: int) -> tuple[int, int]:
-        return index % cols, index // cols
+        point = slot_centers[index]
+        return columns.index(point.x), lines.index(point.y)
 
     # 焦点状态不跨次信任：上一轮的终止位置、搬运后的焦点落点都没有实机证据，
     # 每次都当场扫描；扫不出先按一次 RS、再补一步 dpad_up 尝试把焦点切回网格——
     # 2026-11-29 probe 实测 RS 在按钮区按多少次都切不回网格（焦点永久卡住），
     # 十字键不触发任何动作，按错无害，赌的是按钮区上沿能走回网格。
     screen = screenshot()
+    if screen is None:
+        return False, None
     focus = grid_focus_index(screen, slot_centers, rows)
     if focus is None:
         log.info('贝果手柄入箱：扫不出网格焦点，按 RS 尝试切回')
@@ -271,6 +291,8 @@ def pad_store_to_safe(
             return False, None
         time.sleep(STEP_WAIT_SECONDS)
         screen = screenshot()
+        if screen is None:
+            return False, None
         focus = grid_focus_index(screen, slot_centers, rows)
     if focus is None:
         log.info('贝果手柄入箱：RS 未切回，补一步 dpad_up 再扫')
@@ -278,6 +300,8 @@ def pad_store_to_safe(
             return False, None
         time.sleep(STEP_WAIT_SECONDS)
         screen = screenshot()
+        if screen is None:
+            return False, None
         focus = grid_focus_index(screen, slot_centers, rows)
     if focus is None:
         log.info('贝果手柄入箱：扫不出唯一的网格焦点，本次不操作')
@@ -296,6 +320,8 @@ def pad_store_to_safe(
             return False, focus
         time.sleep(STEP_WAIT_SECONDS)
         screen = screenshot()
+        if screen is None:
+            return False, None
         new_focus = grid_focus_index(screen, slot_centers, rows)
         if new_focus is None:
             log.info('贝果手柄入箱：按 %s 后焦点扫不出，中止', button)
@@ -326,6 +352,8 @@ def pad_store_to_safe(
         return False, focus
     time.sleep(STEP_WAIT_SECONDS)
     screen = screenshot()
+    if screen is None:
+        return False, None
     layout = read_button_layout(ctx, screen)
     if layout.to_safe is None:
         log.info('贝果手柄入箱：按钮区 OCR 读不到「放入安全箱」，中止')
@@ -354,6 +382,8 @@ def pad_store_to_safe(
         nav_steps += 1
         time.sleep(STEP_WAIT_SECONDS)
         screen = screenshot()
+        if screen is None:
+            return False, None
         layout = read_button_layout(ctx, screen)
         if layout.to_safe is None:
             log.info('贝果手柄入箱：导航后读不到「放入安全箱」，中止')

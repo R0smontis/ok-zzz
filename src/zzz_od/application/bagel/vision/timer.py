@@ -8,6 +8,7 @@ every other picture.
 """
 from __future__ import annotations
 
+from math import isfinite
 from typing import TYPE_CHECKING
 
 import cv2
@@ -25,6 +26,9 @@ _WIDTH, _HEIGHT = 152 + 2 * _MARGIN, 31 + 2 * _MARGIN
 """Display crop in the 16:9 reference frame, with room for a few pixels of drift."""
 _LIT = 150
 """Lit segments are near white; ghost segments stay below 100."""
+_RUN_SECONDS = 25 * 60
+_FIRST_READ_TIMEOUT = 30
+"""两段录像同局相邻有效读数的最长间隔为 27 秒，首读额外留 3 秒。"""
 _COLON_X, _COLON_TOP, _POINT_GAP = 51, 8, 51
 _DIGIT_X = (7, 29, 58, 80, 110, 131)
 """Left edge of MM, SS and the two hundredths digits, relative to the display."""
@@ -64,15 +68,28 @@ def _mark(lit: MatLike, left: int, minimum: int) -> tuple[int, int, int] | None:
 
 
 def read_remaining_seconds(ctx: ZContext, screen: MatLike) -> int | None:
-    if screen is None or screen.shape[:2] != (1080, 1920):
+    if screen is None or screen.shape != (1080, 1920, 3):
         return None
     lit = _display(ctx, screen).max(axis=2) > _LIT
-    colon = _mark(lit, _MARGIN + _COLON_X - 4, 8)
-    point = _mark(lit, _MARGIN + _COLON_X + _POINT_GAP - 4, 4)
+    seconds = _read_display(lit, 0)
+    if seconds is not None:
+        return seconds
+    # 录像 B 的 1152×720 画面校正纵向拉伸后，冒号与小数点仍同时左移了 6 px。
+    geometry = getattr(ctx.controller, 'frame_geometry', None)
+    source = geometry.get('source') if isinstance(geometry, dict) else None
+    if source and source[0] * 10 == source[1] * 16:
+        return _read_display(lit, -6)
+    return None
+
+
+def _read_display(lit: MatLike, shift: int) -> int | None:
+    left = _MARGIN + _COLON_X - 4 + shift
+    colon = _mark(lit, left, 8)
+    point = _mark(lit, left + _POINT_GAP, 4)
     if colon is None or point is None:
         return None
     dx, dy = colon[0] - _MARGIN - _COLON_X, colon[1] - _MARGIN - _COLON_TOP
-    if (abs(dx) > 4 or abs(dy) > 4 or abs(point[0] - colon[0] - _POINT_GAP) > 1
+    if (abs(dx - shift) > 4 or abs(dy) > 4 or abs(point[0] - colon[0] - _POINT_GAP) > 1
             or abs(point[2] - colon[2] - 3) > 2):
         return None
     digits = []
@@ -87,29 +104,55 @@ def read_remaining_seconds(ctx: ZContext, screen: MatLike) -> int | None:
             return None
         digits.append(_DIGITS[shown])
     seconds = digits[2] * 10 + digits[3]
-    if seconds > 59:
+    total = (digits[0] * 10 + digits[1]) * 60 + seconds
+    if seconds > 59 or total > _RUN_SECONDS:
         return None
-    return (digits[0] * 10 + digits[1]) * 60 + seconds
+    return total
 
 
 class ExtractionBudget:
-    """Retain the last credible read and count down while the HUD is obscured."""
+    """Keep counting through gaps and require corroboration before extending a deadline."""
 
     def __init__(self, closes_at: int, margin: int) -> None:
         self.threshold = closes_at + margin
         self._read_after = float('-inf')
+        self._first_attempt: float | None = None
         self._expires_at: float | None = None
+        self._last_seconds: int | None = None
+        self._pending_expiry: float | None = None
 
     def observe(self, ctx: ZContext, screen: MatLike, now: float) -> None:
-        if now < self._read_after:
+        if not isfinite(now) or now < self._read_after:
             return
-        self._read_after = now + 5
+        if self._first_attempt is None:
+            self._first_attempt = now
         seconds = read_remaining_seconds(ctx, screen)
-        if seconds is not None:
-            self._expires_at = now + seconds
+        self._read_after = now + 5
+        if seconds is None or not 0 <= seconds <= _RUN_SECONDS:
+            self._pending_expiry = None
+            if self._expires_at is None:
+                self._read_after = now + 1
+            return
+        if self._last_seconds is not None and seconds > self._last_seconds:
+            self._pending_expiry = None
+            return
+        expiry = now + seconds
+        if self._expires_at is not None and expiry > self._expires_at:
+            # 游戏暂停会推迟截止时间。要求两次读数推算的截止时刻一致，容许整秒截断。
+            if self._pending_expiry is None or abs(expiry - self._pending_expiry) > 1:
+                self._pending_expiry = expiry
+                return
+            expiry = min(expiry, self._pending_expiry)
+        self._expires_at = expiry
+        self._last_seconds = seconds
+        self._pending_expiry = None
 
     def decision(self, now: float, remaining_containers: int) -> str | None:
+        if not isfinite(now):
+            return 'exit'
         if self._expires_at is None:
+            if self._first_attempt is not None and now - self._first_attempt >= _FIRST_READ_TIMEOUT:
+                return 'exit'
             return None
         remaining = self._expires_at - now
         if remaining <= self.threshold:
