@@ -229,6 +229,15 @@ def test_hunt_entry_rechecks_short_and_full_titles_without_spending(compendium, 
     op.ctx.controller.btn_press.assert_not_called()
 
 
+@pytest.mark.parametrize('left,right', [(1458, 1537), (1504, 1591)], ids=['next', 'deploy'])
+def test_patrol_charge_crop_keeps_all_digits(screens, left, right):
+    # 手柄实录归一到 1920×1080 后，240/60 在下一步和出战页的位置不同。
+    # 只包含文本中心仍会把出战页的 240/60 裁成可解析的 40/60。
+    rect = screens.get_area('区域巡防', '电量').rect
+    assert rect.x1 <= left and rect.x2 >= right
+    assert rect.y1 <= 1016 and rect.y2 >= 1042
+
+
 def test_generic_bonus_regions_survive_both_screen_loading_modes(screens):
     banner = screens.get_area('快捷手册', '多倍活动存在特征区')
     count = screens.get_area('快捷手册', '多倍活动剩余次数区')

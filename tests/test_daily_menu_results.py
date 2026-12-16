@@ -47,6 +47,31 @@ def test_coffee_uses_available_real_menu_not_unavailable_extra_coffee():
     assert op.ctx.controller.btn_press.call_count==1
 
 
+def test_coffee_lower_menu_rechecks_title_and_free_order_before_pressing():
+    op = coffee()
+    rows = fixture(op, 'coffee-order-menu')
+    # 1920×1080，底部无手柄返回栏时，菜单、详情和点单提示整体下移。
+    for row in rows:
+        if row.center.y > 490:
+            row.center.y += 82
+    title = next(r for r in rows if r.data == '汀曼特调' and r.center.x > 1300)
+    title.data = '浓缩咖啡'
+    assert op.choose_coffee().result == R.RETRY
+    assert op.ctx.controller.btn_press.call_args.args == ('xbox_dpad_left',)
+    title.data = '汀曼特调'
+    assert op.choose_coffee().is_success
+    title.data = '浓缩咖啡'
+    assert op.order_coffee().result == R.RETRY
+    title.data = '汀曼特调'
+    free = next(r for r in rows if '每日免费' in r.data)
+    free.data = '付费'
+    assert op.order_coffee().result == R.RETRY
+    free.data = 'Q每日免费一杯'
+    assert op.order_coffee().is_success
+    assert op.order_coffee().is_fail
+    assert [c.args[0] for c in op.ctx.controller.btn_press.call_args_list] == ['xbox_dpad_left', 'xbox_a']
+
+
 def test_extra_coffee_and_daily_cup_need_separate_order_and_reward_evidence():
     op = coffee()
     extra = SimpleNamespace(coffee_name='沙罗特调', extra=True)

@@ -146,6 +146,36 @@ def test_hidden_map_focus_is_revealed_once_then_required():
     assert pressed(op) == ['xbox_dpad_up']
 
 
+def test_top_location_close_recovers_towards_pending_locations_before_confirming():
+    op, screen, _ = frame('adventure-dispatchable', claim=True, dispatch=False, _current='制造区3')
+    settled(op, screen)
+    assert pressed(op) == ['xbox_b']
+    op, screen, rows = frame('adventure-map-locked-focus', op)
+    # 关闭制造区3后，地图横移，左侧制造区2和下方社区旧址2仍可见。
+    rows[:] = [r for r in rows if '游历小队' in r.data or r.data in ('制造区3', '制造区2', '社区旧址2')]
+    rows.sort(key=lambda r: r.center.y)
+    hidden = screen // 4
+    assert adventure_step(op, hidden).result == R.WAIT
+    assert pressed(op) == ['xbox_b', 'xbox_dpad_left']
+    assert adventure_step(op, hidden).result == R.WAIT
+    assert pressed(op)[-1] == 'xbox_dpad_down'
+    assert adventure_step(op, hidden).result == R.RETRY
+    assert len(pressed(op)) == 3
+    adventure_step(op, screen)
+    assert pressed(op)[-1] == 'xbox_a' and op._current == '制造区2'
+
+
+def test_unreadable_panel_button_never_triggers_map_navigation():
+    op, screen, rows = frame('adventure-dispatchable', **adventure_op(_current='制造区1'))
+    button = next(r for r in rows if r.data == '派遣')
+    assert adventure_step(op, screen).result == R.WAIT
+    button.data = '派道'
+    assert adventure_step(op, screen).result == R.RETRY
+    button.data = '派遣'
+    assert adventure_step(op, screen).result == R.WAIT
+    assert pressed(op) == []
+
+
 def test_panel_not_opened_by_the_flow_is_closed_without_action():
     op, screen, _ = frame('adventure-claimable', **adventure_op())
     settled(op, screen)

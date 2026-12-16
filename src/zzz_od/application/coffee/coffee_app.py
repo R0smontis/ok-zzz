@@ -162,6 +162,12 @@ class CoffeeApp(ZApplication):
             return self.round_wait(status='继续对话', wait=1)
         return result
 
+    def _pad_order_menu(self) -> tuple[list[str], list[str]]:
+        # 底部返回栏隐藏时，点单提示、详情和咖啡列表会整体下移约 82 px。
+        footer = menu_words(self, Rect(1400, 870, 1910, 1040))
+        titles = menu_words(self, Rect(1350, 490, 1740, 665))
+        return footer, titles
+
     @node_from(from_name='等待大世界加载', status='点单')
     @node_from(from_name='等待咖啡店加载')
     @node_from(from_name='电量确认', status=STATUS_EXTRA_COFFEE)
@@ -169,11 +175,10 @@ class CoffeeApp(ZApplication):
     def choose_coffee(self) -> OperationRoundResult:
         to_choose_list = self._get_coffee_to_choose()
         if getattr(self.ctx.controller,'background_mode',False):
-            footer=menu_words(self,Rect(1400,870,1910,970))
-            titles=menu_words(self,Rect(1350,490,1740,630))
+            footer, titles = self._pad_order_menu()
             if '点单' not in footer:
                 return self.round_retry('未核验咖啡点单界面，未操作',wait=1)
-            available=menu_words(self,Rect(180,830,1140,950))+titles
+            available = menu_words(self, Rect(180, 830, 1140, 990)) + titles
             target=next((name for name in to_choose_list if name in available),None)
             if target and target in titles:
                 self.chosen_coffee=self.ctx.compendium_service.name_2_coffee[target]
@@ -244,8 +249,7 @@ class CoffeeApp(ZApplication):
     @operation_node(name='点单')
     def order_coffee(self) -> OperationRoundResult:
         if getattr(self.ctx.controller,'background_mode',False):
-            footer=menu_words(self,Rect(1400,870,1910,970))
-            titles=menu_words(self,Rect(1350,490,1740,630))
+            footer, titles = self._pad_order_menu()
             if (not self.chosen_coffee or self.chosen_coffee.coffee_name not in titles
                     or '点单' not in footer or not any('每日免费' in w for w in footer)):
                 return self.round_retry('咖啡名称或每日免费点单提示未核验，未操作',wait=1)
