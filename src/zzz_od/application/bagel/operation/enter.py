@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
+from onedragon.utils import str_utils
 from onedragon.utils.log_utils import log
 from zzz_od.operation.back_to_normal_world import BackToNormalWorld
 from zzz_od.operation.transport import Transport
@@ -65,10 +66,23 @@ _RESOURCE_ACTIONS = ('消耗', '购买', '扣除', '扣款', '支付', '花费',
                      '修理', '维修', '耐久', '不足')
 _RESOURCE_WORDS = _RESOURCE_ACTIONS + ('修复', '投资')
 _DIALOG_WORDS = ('取消', '确认', '确定', '是否')
-_VALUE_WARNING = re.compile(
-    r'当前装备价值为(0|[1-9][0-9]{0,5})[，,]?未达到推荐价值([0-9]+)[，,]?'
-    r'[将將]会面临极大挑战[，,]?是否继续前往[？?]?'
-)
+_VALUE_PUNCTUATION = re.compile(r'[\s，,。.．、？?：:；;]')
+
+
+def _parse_value_warning(text: str) -> tuple[str, str] | None:
+    """解析低装备价值提示的两个金额；固定句允许一处 OCR 多字或形近误读。"""
+    tokens = re.findall(
+        r'(?<![0-9A-Za-z])[0-9]+(?:[.．][0-9]+)?[A-Za-z]*',
+        re.sub(r'\s+', '', text),
+    )
+    if len(tokens) != 2 or not all(token.isdecimal() for token in tokens):
+        return None
+    value, recommended = tokens
+    compact = _VALUE_PUNCTUATION.sub('', text)
+    template = f'当前装备价值为{value}未达到推荐价值{recommended}将会面临极大挑战是否继续前往'
+    if str_utils.levenshtein_distance(compact, template) > 1:
+        return None
+    return value, recommended
 # 入场前能读到提示片段就要拦截。请求入场后，只有完整的出战问句才能授权按确认。
 _DEPLOY_WARNING = re.compile(
     r'(?:(?:当前)?(?:代理人)?队伍未满编|存在未装备武备的代理人|未装备武备|'
@@ -146,6 +160,9 @@ class BagelEnter(BagelOperation):
         self._investment_clicked_at: float = 0
         self._investment_frame_time: float | None = None
         self._zero_investment_at: float | None = None
+        self._investment_tutorial_steps: int = 0
+        self._gameplay_guide_frame_time: float | None = None
+        self._gameplay_guide_presses: int = 0
         self._entry_clicked_at: float | None = None
         self._entry_use_pad: bool | None = None
         self._entry_frame_time: float | None = None
@@ -169,6 +186,9 @@ class BagelEnter(BagelOperation):
         self._investment_clicked_at = 0
         self._investment_frame_time = None
         self._zero_investment_at = None
+        self._investment_tutorial_steps = 0
+        self._gameplay_guide_frame_time = None
+        self._gameplay_guide_presses = 0
         self._entry_clicked_at = None
         self._entry_use_pad = None
         self._entry_frame_time = None
@@ -774,7 +794,7 @@ class BagelEnter(BagelOperation):
 
     @node_from(from_name='核对零携带')
     @node_from(from_name='核对预设携带')
-    @operation_node(name='确认入场并等待加载', timeout_seconds=90, node_max_retry_times=3)
+    @operation_node(name='确认入场并等待加载', timeout_seconds=150, node_max_retry_times=3)
     def confirm_entry(self) -> OperationRoundResult:
         """零携带核验后处理装备与未满编提示，未知弹窗保留现场。"""
         from src.navigation.bagel import opening_map_back, run_map_visible
@@ -825,6 +845,46 @@ class BagelEnter(BagelOperation):
             return self._complete_entry()
         if self._opening_map_seen:
             return self.round_wait('等待进入局内', wait=.5)
+        guide = self._gameplay_guide_state()
+        if guide is not None:
+            page, total = guide
+            if page < 1 or total < 1 or page > total or total > 9:
+                return self.round_fail(f'玩法引导页数无法核验（{page}/{total}），停止并保留现场')
+            if self._entry_use_pad is not True or not self._input_active(True):
+                return self.round_fail('玩法引导需要后台手柄操作，停止并保留现场')
+            previous = (self._gameplay_guide_frame_time if self._gameplay_guide_frame_time is not None
+                        else self._investment_frame_time if self._investment_frame_time is not None
+                        else self._entry_frame_time)
+            if not self._fresh_frame(previous):
+                return self.round_wait('等待玩法引导新画面', wait=.25)
+            if self._gameplay_guide_presses >= 10:
+                return self.round_fail('玩法引导未关闭，停止并保留现场')
+            self._gameplay_guide_frame_time = self.last_screenshot_time
+            self._gameplay_guide_presses += 1
+            if page < total:
+                if self.ctx.controller.btn_press('xbox_dpad_right', press_time=.12):
+                    return self.round_wait('翻页玩法引导', wait=.4)
+                return self.round_retry('玩法引导翻页未送达，重新核对', wait=.5)
+            if self.ctx.controller.btn_press('xbox_b', press_time=.12):
+                return self.round_wait('关闭玩法引导', wait=.5)
+            return self.round_retry('玩法引导关闭按键未送达，重新核对', wait=.5)
+        if self.need_investment and self._investment_tutorial_visible():
+            # 第四赛季首次进入高危投资页会先显示教学浮层，此时底部按钮尚未可用。
+            # 每张新画面只按一次 A；教学结束后再从新的实战画面验证零金额与按钮。
+            if self._entry_use_pad is not True or not self._input_active(True):
+                return self.round_fail('投资引导状态或控制方式已改变，停止并保留现场')
+            previous = (self._investment_frame_time if self._investment_frame_time is not None
+                        else self._entry_frame_time)
+            if not self._fresh_frame(previous):
+                return self.round_wait('等待投资引导新画面', wait=.25)
+            if self._investment_tutorial_steps >= 5:
+                return self.round_fail('高危投资引导未结束，停止并保留现场')
+            self._investment_frame_time = self.last_screenshot_time
+            self._zero_investment_at = None
+            self._investment_tutorial_steps += 1
+            if self.ctx.controller.btn_press('xbox_a', press_time=.12):
+                return self.round_wait('推进高危投资引导', wait=.4)
+            return self.round_retry('投资引导按键未送达，重新核对', wait=.5)
         text = self._entry_warning_text(use_pad)
         if any(word in text for word in _RESOURCE_WORDS):
             return self.round_fail('入场提示涉及资源操作，停止并保留现场')
@@ -843,19 +903,19 @@ class BagelEnter(BagelOperation):
             return self.round_wait('等待核对投资或入场结果', wait=0.5)
         warning = entry_warning(text, self.target_recommended_value)
         if warning == '零装备价值' or '装备价值' in text or '推荐价值' in text:
-            match = _VALUE_WARNING.fullmatch(text)
+            match = _parse_value_warning(text)
             recommended = self.target_recommended_value
             if self.loadout_preset is not None:
                 value = self._loadout.applied_value if self._loadout_done and self._loadout else ''
-                if (not match or match.groups() != (value, recommended)
+                if (match != (value, recommended)
                         or not 0 < int(value) < int(recommended)):
                     return self.round_fail('入场装备价值与预设或推荐价值不符，停止并保留现场')
                 warning = '预设低于推荐价值'
             elif self.carry_card:
-                if not match or match[2] != recommended or int(match[1]) >= int(recommended):
+                if match is None or match[1] != recommended or int(match[0]) >= int(recommended):
                     return self.round_fail('入场推荐价值与目标难度不符，停止并保留现场')
                 warning = '门禁卡低于推荐价值'
-            elif not match or match.groups() != ('0', recommended):
+            elif match != ('0', recommended):
                 return self.round_fail(f'未核对{self.difficulty}零战备价值，停止并保留现场')
             else:
                 warning = '零装备价值'
@@ -953,6 +1013,14 @@ class BagelEnter(BagelOperation):
         text = ''.join(words)
         return any(word in text for word in _DIALOG_WORDS + _RESOURCE_ACTIONS)
 
+    def _investment_tutorial_visible(self) -> bool:
+        from src.navigation.bagel import investment_tutorial_visible
+        return investment_tutorial_visible(self, self.last_screenshot)
+
+    def _gameplay_guide_state(self) -> tuple[int, int] | None:
+        from src.navigation.bagel import gameplay_guide_state
+        return gameplay_guide_state(self, self.last_screenshot)
+
     def _confirm_zero_investment(self) -> OperationRoundResult:
         """只接受两次独立读到的零金额。滑块位置不代表实际扣费数值。"""
         from src.navigation.bagel import investment_controls
@@ -992,11 +1060,16 @@ class BagelEnter(BagelOperation):
         if stamp - self._zero_investment_at < 0.5:
             return self.round_wait('等待复核零投资', wait=0.5)
         self._zero_investment_at = None
-        if self.ctx.controller.click(controls['零投资前往空洞']):
+        # 投资页右下「前往空洞」在后台手柄页脚是菜单键（≡）；窗口消息点击此页不生效。
+        if self._entry_use_pad is True:
+            sent = self.ctx.controller.btn_press('xbox_start', press_time=.12)
+        else:
+            sent = self.ctx.controller.click(controls['零投资前往空洞'])
+        if sent:
             self.investment_confirmed = True
             self._investment_clicked_at = self.operation_usage_time
             return self.round_wait('等待零投资入场', wait=1)
-        return self.round_retry('零投资入场点击未送达', wait=1)
+        return self.round_retry('零投资入场输入未送达', wait=1)
 
     def _entry_warning_text(self, use_pad: bool) -> str:
         text = re.sub(r'\s', '', read_entry_warning_text(self.ctx, self.last_screenshot))

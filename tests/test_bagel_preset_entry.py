@@ -1,5 +1,6 @@
 """在模拟控制器上复核预设换装与入场之间的最后一帧。"""
 from time import time
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import cv2
@@ -196,7 +197,7 @@ def test_shelf_requires_complete_row_and_never_hides_a_dialog(change):
     elif change == 'count':
         rows[0]['text'] = '修复×4'
     elif change == 'name':
-        rows[1]['text'] = '聚怪×1'
+        rows[1]['text'] = '未知×1'
     elif change in ('modal', 'resource'):
         rows.append({'text': '修复×3' if change == 'modal' else '消耗物资', 'rect': [875, 482, 120, 28]})
     _rows(op, rows + [
@@ -210,6 +211,50 @@ def test_shelf_requires_complete_row_and_never_hides_a_dialog(change):
     else:
         assert op.confirm_entry().is_fail
     op.ctx.controller.btn_press.assert_not_called()
+
+
+def test_prepare_shelf_right_three_cells_ignored_but_center_prompt_kept():
+    op = _operation('困难')
+    op.ctx.controller.frame_geometry = {'source': [1920, 1080]}
+    op.zero_checked = True
+    op.last_screenshot = _frame('applied3')
+    rows = [{'text': word, 'rect': [x - 35, 571, 70, 18]} for x, word in zip(
+        (574, 679, 782), ('生命×3', '修复×3', '生命×3'))]
+    _rows(op, rows + [
+        {'text': '预设组合', 'rect': [1086, 866, 114, 35]},
+        {'text': '前往空洞', 'rect': [1636, 868, 118, 33]},
+    ])
+    assert op._entry_warning_text(True) == ''
+    assert '修复' in op._entry_warning_text(False)
+    _rows(op, rows + [
+        {'text': '预设组合', 'rect': [1086, 866, 114, 35]},
+        {'text': '前往空洞', 'rect': [1636, 868, 118, 33]},
+        {'text': '修复×3', 'rect': [875, 482, 120, 28]},
+    ])
+    assert '修复' in op._entry_warning_text(True)
+
+
+def test_entry_warning_merges_overlapping_ocr_boxes_once():
+    op = _operation('困难')
+    op.ctx.screen_loader = ScreenContext()
+    op.ctx.screen_loader.reload()
+
+    def row(x, y, width, text):
+        height = 37
+        return SimpleNamespace(
+            x=x, y=y, w=width, h=height, data=text,
+            center=SimpleNamespace(x=x + width // 2, y=y + height // 2),
+        )
+
+    op.ctx.ocr_service.get_ocr_result_list.return_value = [
+        row(432, 497, 264, '当前装备价值为0，未'),
+        row(674, 497, 364, '未达到推荐价值258000，'),
+        row(1017, 499, 250, '将会面临极大挑战，'),
+        row(1281, 500, 195, '是否继续前往？'),
+    ]
+    text = enter.read_entry_warning_text(op.ctx, _frame('applied3'))
+    assert text == '当前装备价值为0，未达到推荐价值258000，将会面临极大挑战，是否继续前往？'
+    assert enter.entry_warning(text, '258000') == '零装备价值'
 
 
 def test_pause_during_final_value_read_blocks_start(monkeypatch):

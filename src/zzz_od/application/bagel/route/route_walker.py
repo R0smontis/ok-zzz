@@ -2069,6 +2069,10 @@ class BagelRouteWalker(BagelOperation):
     @operation_node(name='收集入箱')
     def collect(self) -> OperationRoundResult:
         """逐件装入安全箱。"""
+        # 从移动输入切到面板焦点输入：先停转向并松开移动/交互键。
+        # 面板期间任何残留的摇杆偏转都可能让游戏的 UI 焦点不响应十字键。
+        self.input_worker.submit_turn(None)
+        self.input_worker.release_all()
         op = BagelStoreSafe(self.ctx, blueprint_priority=self.blueprint_priority, ledger=self.ledger)
         result = op.execute()
         self._adopt_screenshot(op)

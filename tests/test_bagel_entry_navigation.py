@@ -996,6 +996,62 @@ def test_pad_store_to_safe_happy_path(monkeypatch):
     assert script.pressed == ['r_thumb', 'dpad_down', 'a']
 
 
+def test_pad_store_to_safe_retries_unchanged_button_focus(monkeypatch):
+    """RS 后焦点切到按钮区的动画期间，第一次十字键可能被吃掉；确认焦点未动后补按一次。"""
+    from zzz_od.application.bagel.vision import pad_transfer
+    monkeypatch.setattr(pad_transfer.time, 'sleep', lambda *_: None)
+    monkeypatch.setattr(pad_transfer, 'STEP_WAIT_SECONDS', 0)
+    monkeypatch.setattr(pad_transfer, '_NAV_RETRY_WAIT_SECONDS', 0)
+    from zzz_od.application.bagel.vision.pad_transfer import pad_store_to_safe
+    from onedragon.base.geometry.point import Point
+    xs = (1353, 1453, 1554, 1655, 1756)
+    ys = (256, 377)
+    centers = tuple(Point(x, y) for y in ys for x in xs)
+    rows = _ocr_rows(('装备', 867, 718), ('放入安全箱', 868, 779))
+    frames = [
+        _pad_frame(grid_focus_index=0),
+        _pad_frame(button_focus=(867, 718)),
+        _pad_frame(button_focus=(867, 718)),
+        _pad_frame(button_focus=(867, 718)),
+        _pad_frame(button_focus=(868, 779)),
+    ]
+    script = _PadScript(frames, rows)
+    sent, _ = pad_store_to_safe(
+        script.ctx(), centers[0], centers, 2,
+        screenshot=script.screenshot, press=script.press,
+    )
+    assert sent is True
+    assert script.pressed == ['r_thumb', 'dpad_down', 'dpad_down', 'a']
+
+
+def test_pad_store_to_safe_retries_unchanged_grid_focus(monkeypatch):
+    """结果格揭示动画期间第一次十字键可能被吃掉；补帧仍停在原格才补按，不盲连发。"""
+    from zzz_od.application.bagel.vision import pad_transfer
+    monkeypatch.setattr(pad_transfer.time, 'sleep', lambda *_: None)
+    monkeypatch.setattr(pad_transfer, 'STEP_WAIT_SECONDS', 0)
+    monkeypatch.setattr(pad_transfer, '_NAV_RETRY_WAIT_SECONDS', 0)
+    from zzz_od.application.bagel.vision.pad_transfer import pad_store_to_safe
+    from onedragon.base.geometry.point import Point
+    xs = (1353, 1453, 1554, 1655, 1756)
+    ys = (256, 377)
+    centers = tuple(Point(x, y) for y in ys for x in xs)
+    rows = _ocr_rows(('放入安全箱', 868, 779))
+    frames = [
+        _pad_frame(grid_focus_index=0),
+        _pad_frame(grid_focus_index=0),
+        _pad_frame(grid_focus_index=0),
+        _pad_frame(grid_focus_index=1),
+        _pad_frame(button_focus=(868, 779)),
+    ]
+    script = _PadScript(frames, rows)
+    sent, _ = pad_store_to_safe(
+        script.ctx(), centers[1], centers, 2,
+        screenshot=script.screenshot, press=script.press,
+    )
+    assert sent is True
+    assert script.pressed == ['dpad_right', 'dpad_right', 'r_thumb', 'a']
+
+
 def test_pad_store_to_safe_navigates_the_grid_first(monkeypatch):
     """焦点不在目标格：先在网格内逐格导航（每步核焦点移动），到位后才 RS。"""
     from zzz_od.application.bagel.vision import pad_transfer

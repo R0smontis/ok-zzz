@@ -352,11 +352,16 @@ def preset_panel_visible(op, screen):
     return screen is not None and preset_page(op, screen) is not None
 
 
+_PREPARE_SHELF_COLUMNS = (470, 574, 679, 782)
+_PREPARE_SHELF_LABELS = frozenset(('失衡', '伤害', '隐匿', '破盾', '异常', '搜索', '充能', '聚怪', '生命', '修复'))
+_PREPARE_SHELF_CELL = re.compile(r'([\u4e00-\u9fff]{2})[×xX][1-3]')
+
+
 def without_prepare_shelf(op, screen, rows, text: str) -> str:
-    """只排除备战货架上实测的整行小字，中央的「修复×3」仍是风险提示。"""
+    """只排除备战货架上能完整核对的供应行，中央的「修复×3」仍是风险提示。"""
     if '修复' not in text or not prepare_visible(op, screen):
         return text
-    # P12 的 16:10 货架最后一排有三格或四格。16:9 的入场提示区仅覆盖第二排。
+    # P12 的 16:10 货架最后一排有三格或四格。16:9 的入场提示区仅覆盖右段。
     for y, centers, names in (
         (358, (262, 367, 470), ('生命', '生命', '修复')),
         (358, (262, 367, 470, 575), ('生命', '生命', '生命', '修复')),
@@ -369,6 +374,28 @@ def without_prepare_shelf(op, screen, rows, text: str) -> str:
         words = [norm_text(row.data) for row in line]
         if all(abs(row.center.x - x) <= 8 and re.fullmatch(name + r'[×xX][1-3]', word)
                for row, x, name, word in zip(line, centers, names, words)):
+            text = text.replace(''.join(words), '', 1)
+    # 货架第四列在实机画面中可能是带数量的图标（OCR 不产出行），
+    # 提示区实际只会读到右侧 574/679/782 三格；四格齐全时一并核对。
+    ordered = sorted(rows, key=lambda row: (row.center.y, row.center.x))
+    lines = []
+    for row in ordered:
+        if not lines or abs(row.center.y - lines[-1][0].center.y) > 10:
+            lines.append([row])
+        else:
+            lines[-1].append(row)
+    for line in lines:
+        if len(line) == 3:
+            centers = _PREPARE_SHELF_COLUMNS[1:]
+        elif len(line) == 4:
+            centers = _PREPARE_SHELF_COLUMNS
+        else:
+            continue
+        line = sorted(line, key=lambda row: row.center.x)
+        words = [norm_text(row.data) for row in line]
+        cells = [_PREPARE_SHELF_CELL.fullmatch(word) for word in words]
+        if (all(abs(row.center.x - x) <= 8 for row, x in zip(line, centers))
+                and all(cell is not None and cell.group(1) in _PREPARE_SHELF_LABELS for cell in cells)):
             text = text.replace(''.join(words), '', 1)
     return text
 
@@ -972,6 +999,33 @@ def start_from_prepare(op, screen):
     if not press(op.ctx, 'start'):
         return op.round_fail('手柄入场请求未送达，停止并保留现场')
     return op.round_success('手柄请求入场')
+
+
+_GAMEPLAY_GUIDE_TITLE = Rect(300, 200, 550, 320)
+_GAMEPLAY_GUIDE_PAGER = Rect(860, 760, 1060, 880)
+_INVESTMENT_TUTORIAL_NEXT = Rect(1600, 80, 1790, 200)
+
+
+def gameplay_guide_state(op, screen):
+    """高风险首局的玩法引导：标题与页码同时成立才返回 (当前页, 总页数)。"""
+    title = ''.join(_words(op, screen, _menu(op, _GAMEPLAY_GUIDE_TITLE)))
+    if '玩法引导' not in title:
+        return None
+    pager = ''.join(_words(op, screen, _menu(op, _GAMEPLAY_GUIDE_PAGER))).replace(' ', '')
+    match = re.fullmatch(r'(\d{1,2})[/／](\d{1,2})', pager)
+    if match is None:
+        return (0, 0)
+    return int(match[1]), int(match[2])
+
+
+def investment_tutorial_visible(op, screen):
+    """高危投资页首次教学右上角的 A 下一步；OCR 可能把三个字拆成两段。"""
+    from src.navigation.common import ocr_rows
+    rows = ocr_rows(op, screen, _menu(op, _INVESTMENT_TUTORIAL_NEXT), crop_first=True)
+    text = ''.join(norm_text(row.data) for row in sorted(
+        rows, key=lambda row: (row.center.y, row.center.x),
+    ))
+    return '下一步' in text
 
 
 def investment_controls(op, screen):

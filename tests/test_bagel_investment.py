@@ -1,7 +1,7 @@
 """贝果入场确认的离线回放，金额取自录像 A 的 5.0 和 5.5 秒。"""
 from time import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import cv2
 import numpy as np
@@ -76,12 +76,41 @@ def test_investment_replay_reads_title_and_clicks_only_the_verified_control(real
         op.last_screenshot_time = stamp
         op.last_screenshot = _frame(name)
         assert op.confirm_entry().result == R.WAIT
-        assert ctx.controller.click.call_count == clicks
-    minimum, start = (item.args[0] for item in ctx.controller.click.call_args_list)
+        assert ctx.controller.click.call_count == (min(clicks, 1) if background else clicks)
+    minimum = ctx.controller.click.call_args_list[0].args[0]
     assert 420 <= minimum.x < 550 and 775 <= minimum.y < 905
-    assert 990 <= start.x < 1230 and 950 <= start.y < 1018
+    if background:
+        ctx.controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
+    else:
+        start = ctx.controller.click.call_args_list[1].args[0]
+        assert 990 <= start.x < 1230 and 950 <= start.y < 1018
+        ctx.controller.btn_press.assert_not_called()
     assert op.investment_confirmed
-    ctx.controller.btn_press.assert_not_called()
+
+
+def test_investment_tutorial_advances_one_page_per_fresh_frame(investment, monkeypatch):
+    op = investment
+    op.ctx.controller.background_mode = True
+    op._entry_use_pad = True
+    tutorial = [True]
+    monkeypatch.setattr(op, '_investment_tutorial_visible', lambda: tutorial[0])
+    op.ctx.controller.btn_press.return_value = True
+    monkeypatch.setattr(enter, 'read_coin_value', lambda *_: '0')
+
+    assert op.confirm_entry().status == '推进高危投资引导'
+    assert op.ctx.controller.btn_press.call_args_list == [call('xbox_a', press_time=.12)]
+    assert op.confirm_entry().result == R.WAIT
+    op.ctx.controller.btn_press.assert_called_once()
+
+    op.last_screenshot_time += 1
+    tutorial[0] = False
+    assert op.confirm_entry().status == '等待复核零投资'
+    op.ctx.controller.btn_press.assert_called_once()
+    op.ctx.controller.click.assert_not_called()
+    op.last_screenshot_time += 1
+    assert op.confirm_entry().status == '等待零投资入场'
+    op.ctx.controller.btn_press.assert_called_with('xbox_start', press_time=.12)
+    op.ctx.controller.click.assert_not_called()
 
 
 def test_real_amount_changes_before_confirmation(investment, real_ocr):
@@ -94,15 +123,14 @@ def test_real_amount_changes_before_confirmation(investment, real_ocr):
         op.last_screenshot_time += 0.6
         assert read_coin_value(op.ctx, op.last_screenshot, '贝果-入场确认', '投资金额') == expected
         assert op.confirm_entry().result == R.WAIT
-    minimum, start = (item.args[0] for item in op.ctx.controller.click.call_args_list)
+    minimum = op.ctx.controller.click.call_args.args[0]
     assert 420 <= minimum.x < 550 and 775 <= minimum.y < 905
-    assert 990 <= start.x < 1230 and 950 <= start.y < 1018
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
     assert op.investment_confirmed
     assert op.confirm_entry().status == '等待零投资入场'
     op.operation_start_time -= 16
     assert op.confirm_entry().is_fail
-    assert op.ctx.controller.click.call_count == 2
-    op.ctx.controller.btn_press.assert_not_called()
+    assert op.ctx.controller.click.call_count == 1
 
 
 @pytest.mark.parametrize('case', ['blank', 'missing_coin', 'extra_digits', 'broken_zero', 'unit'])
@@ -148,7 +176,7 @@ def test_zero_needs_fresh_consecutive_readings(investment, monkeypatch, gap):
     op.last_screenshot_time += 1
     assert op.confirm_entry().result == R.WAIT
     assert op.investment_confirmed
-    op.ctx.controller.click.assert_called_once()
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
     op.in_run_hud.return_value = True
     op.last_screenshot_time += 1
     assert op.confirm_entry().is_success
@@ -250,7 +278,8 @@ def test_hazard_completion_needs_fresh_uninterrupted_frame(investment, monkeypat
     getattr(op, method).side_effect = detect
     expected = R.SUCCESS if change == 'valid' else R.WAIT if change in ('same', 'old') else R.FAIL
     assert op.confirm_entry().result == expected
-    op.ctx.controller.click.assert_called_once()
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
+    op.ctx.controller.click.assert_not_called()
 
 
 @pytest.mark.parametrize('amount', ['0', '3M'])
@@ -285,23 +314,47 @@ def test_preset_warning_after_controller_change_never_switches_to_mouse():
     op.round_by_find_and_click_area.assert_not_called()
 
 
+def test_gameplay_guide_turns_pages_then_closes(monkeypatch):
+    op = _dialog('高危')
+    op.ctx.controller.background_mode = True
+    state = [(1, 3)]
+    monkeypatch.setattr(op, '_gameplay_guide_state', lambda: state[0])
+
+    assert op.confirm_entry().status == '翻页玩法引导'
+    assert op.ctx.controller.btn_press.call_args_list == [call('xbox_dpad_right', press_time=.12)]
+    assert op.confirm_entry().result == R.WAIT
+    op.ctx.controller.btn_press.assert_called_once()
+
+    op.last_screenshot_time += 1
+    state[0] = (2, 3)
+    assert op.confirm_entry().status == '翻页玩法引导'
+    op.last_screenshot_time += 1
+    state[0] = (3, 3)
+    assert op.confirm_entry().status == '关闭玩法引导'
+    assert op.ctx.controller.btn_press.call_args_list == [
+        call('xbox_dpad_right', press_time=.12), call('xbox_dpad_right', press_time=.12),
+        call('xbox_b', press_time=.12),
+    ]
+    op.ctx.controller.click.assert_not_called()
+
+
 def test_zero_rechecks_after_delivery_failure(investment, monkeypatch):
     op = investment
     monkeypatch.setattr(enter, 'read_coin_value', lambda *_: '0')
-    op.ctx.controller.click.side_effect = [False, True]
+    op.ctx.controller.btn_press.side_effect = [False, True]
     for index, expected in enumerate((R.WAIT, R.RETRY, R.WAIT, R.WAIT)):
         op.last_screenshot_time += 1
         assert op.confirm_entry().result == expected
         assert op.investment_confirmed is (index == 3)
-        assert op.ctx.controller.click.call_count == (index + 1) // 2
-    op.ctx.controller.btn_press.assert_not_called()
+        assert op.ctx.controller.btn_press.call_count == (index + 1) // 2
+    op.ctx.controller.click.assert_not_called()
 
 
 @pytest.mark.parametrize('method', ['in_run_hud', 'is_bagel_result'])
 def test_hazard_cannot_accept_hud_or_result_after_refused_zero_click(investment, monkeypatch, method):
     op = investment
     monkeypatch.setattr(enter, 'read_coin_value', lambda *_: '0')
-    op.ctx.controller.click.return_value = False
+    op.ctx.controller.btn_press.return_value = False
     assert op.confirm_entry().status == '等待复核零投资'
     op.last_screenshot_time += 1
     assert op.confirm_entry().result == R.RETRY
@@ -309,7 +362,8 @@ def test_hazard_cannot_accept_hud_or_result_after_refused_zero_click(investment,
     getattr(op, method).return_value = True
     assert op.confirm_entry().is_fail
     assert not op.investment_confirmed
-    op.ctx.controller.click.assert_called_once()
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
+    op.ctx.controller.click.assert_not_called()
 
 
 def test_pause_during_amount_ocr_does_not_enter(investment, monkeypatch):
@@ -407,6 +461,19 @@ def test_known_value_warning_only_accepts_exact_difficulty(monkeypatch, difficul
     assert op.confirm_entry().status == '零装备价值'
     assert op.ctx.controller.btn_press.call_count == int(pad)
     assert op.round_by_find_and_click_area.call_count == int(not pad)
+
+
+@pytest.mark.parametrize('text', [
+    '当前装备价值为0，未达到推荐价值72100.将会面临极大挑战。是否继续前往？',
+    '当前装备价值为0，天未达到推荐价值72100,将会面临极大挑战，是否继续前往？',
+])
+def test_known_value_warning_accepts_minor_ocr_noise(monkeypatch, text):
+    op = _dialog('困难')
+    _show(op, 'p9-entry-start')
+    op.ctx.controller.background_mode = True
+    monkeypatch.setattr(enter, 'read_entry_warning_text', lambda *_: text)
+    assert op.confirm_entry().status == '零装备价值'
+    assert op.ctx.controller.btn_press.call_args.args == ('xbox_a',)
 
 
 @pytest.mark.parametrize('value,recommended,extra', [

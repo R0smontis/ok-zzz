@@ -68,7 +68,13 @@ _BUTTON_RING_BAND: int = 5
 _BUTTON_FOCUS_MIN: float = 0.05
 
 #: 每一步手柄输入后的等待（秒）：导航层全程用 0.5-0.6，焦点跳转实测同量级。
-STEP_WAIT_SECONDS: float = 0.45
+#: RS 切入按钮区后要等界面切换与焦点环动画落地，0.45 秒实测仍有丢键。
+STEP_WAIT_SECONDS: float = 0.60
+
+#: 方向键未改变焦点时的重按次数与补帧等待（秒）。跨过切换/揭示动画的输入死窗；
+#: 只有重新截图确认焦点仍停在原位才补按，绝不盲目连发。
+_NAV_PRESS_ATTEMPTS: int = 2
+_NAV_RETRY_WAIT_SECONDS: float = 0.30
 
 #: 方向判定：OCR 文字中心的相对位移（像素）。两按钮同一排时 dy≈0、dx≈±190；
 #: 同一列时 dx≈0、dy≈±60。主轴分量须明显大于次轴，否则布局读不懂、不动。
@@ -316,16 +322,33 @@ def pad_store_to_safe(
             button = 'dpad_right' if tx > fx else 'dpad_left'
         else:
             button = 'dpad_down' if ty > fy else 'dpad_up'
-        if not press(button):
-            return False, focus
-        time.sleep(STEP_WAIT_SECONDS)
-        screen = screenshot()
-        if screen is None:
-            return False, None
-        new_focus = grid_focus_index(screen, slot_centers, rows)
-        if new_focus is None:
-            log.info('贝果手柄入箱：按 %s 后焦点扫不出，中止', button)
-            return False, None
+        new_focus = None
+        for attempt in range(_NAV_PRESS_ATTEMPTS):
+            if not press(button):
+                return False, focus
+            time.sleep(STEP_WAIT_SECONDS)
+            screen = screenshot()
+            if screen is None:
+                return False, None
+            new_focus = grid_focus_index(screen, slot_centers, rows)
+            if new_focus is None:
+                log.info('贝果手柄入箱：按 %s 后焦点扫不出，中止', button)
+                return False, None
+            if new_focus != focus:
+                break
+            if attempt + 1 >= _NAV_PRESS_ATTEMPTS:
+                break
+            log.info('贝果手柄入箱：按 %s 后焦点未变化，等画面补稳后重试', button)
+            time.sleep(_NAV_RETRY_WAIT_SECONDS)
+            screen = screenshot()
+            if screen is None:
+                return False, None
+            new_focus = grid_focus_index(screen, slot_centers, rows)
+            if new_focus is None:
+                log.info('贝果手柄入箱：重试前焦点扫不出，中止', button)
+                return False, None
+            if new_focus != focus:
+                break
         if new_focus == focus:
             log.info('贝果手柄入箱：按 %s 焦点没动（停在 %s），中止', button, new_focus)
             return False, new_focus
@@ -377,24 +400,45 @@ def pad_store_to_safe(
                 anchor_text, anchor_center, layout.to_safe,
             )
             return False, focus
-        if not press(button):
-            return False, focus
-        nav_steps += 1
-        time.sleep(STEP_WAIT_SECONDS)
-        screen = screenshot()
-        if screen is None:
-            return False, None
-        layout = read_button_layout(ctx, screen)
-        if layout.to_safe is None:
-            log.info('贝果手柄入箱：导航后读不到「放入安全箱」，中止')
-            return False, focus
-        new_anchor = focused_button(screen, layout.buttons)
-        if new_anchor is None:
-            log.info('贝果手柄入箱：按 %s 后按钮区扫不出焦点，中止（绝不按 A）', button)
-            return False, focus
+        new_anchor = None
+        for attempt in range(_NAV_PRESS_ATTEMPTS):
+            if not press(button):
+                return False, focus
+            time.sleep(STEP_WAIT_SECONDS)
+            screen = screenshot()
+            if screen is None:
+                return False, None
+            layout = read_button_layout(ctx, screen)
+            if layout.to_safe is None:
+                log.info('贝果手柄入箱：导航后读不到「放入安全箱」，中止')
+                return False, focus
+            new_anchor = focused_button(screen, layout.buttons)
+            if new_anchor is None:
+                log.info('贝果手柄入箱：按 %s 后按钮区扫不出焦点，中止（绝不按 A）', button)
+                return False, focus
+            if new_anchor[1].tuple() != anchor_center.tuple():
+                break
+            if attempt + 1 >= _NAV_PRESS_ATTEMPTS:
+                break
+            log.info('贝果手柄入箱：按 %s 后焦点未变化，等画面补稳后重试', button)
+            time.sleep(_NAV_RETRY_WAIT_SECONDS)
+            screen = screenshot()
+            if screen is None:
+                return False, None
+            layout = read_button_layout(ctx, screen)
+            if layout.to_safe is None:
+                log.info('贝果手柄入箱：重试前读不到「放入安全箱」，中止')
+                return False, focus
+            new_anchor = focused_button(screen, layout.buttons)
+            if new_anchor is None:
+                log.info('贝果手柄入箱：重试前按钮区扫不出焦点，中止（绝不按 A）')
+                return False, focus
+            if new_anchor[1].tuple() != anchor_center.tuple():
+                break
         if new_anchor[1].tuple() == anchor_center.tuple():
             log.info('贝果手柄入箱：按 %s 焦点没动（停在 %s），中止', button, anchor_text)
             return False, focus
+        nav_steps += 1
         anchor = new_anchor
     if anchor[0] != BUTTON_TO_SAFE:
         log.info('贝果手柄入箱：按钮区 %s 步没到「放入安全箱」，中止', nav_steps)
