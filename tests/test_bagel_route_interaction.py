@@ -112,6 +112,47 @@ def test_moving_past_loot_on_another_row_sends_no_input(scene: Scene) -> None:
     assert scene.worker.method_calls == []
 
 
+def test_stuck_escape_does_not_reset_on_jitter_and_tries_both_sides(scene: Scene) -> None:
+    """受阻时每轮 2px 抖动不能清零次数；同侧两步后换侧，仍走不通才退回上一个点。"""
+    walker = scene.walker
+    previous = BagelRoutePoint(0, 0, '测试层', BEACON)
+    current = BagelRoutePoint(100, 0, '测试层', BEACON)
+    walker.routes = [BagelRoute('test', '测试路线', 'spawn', points=[previous, current])]
+    walker._enter_point(0, 1)
+    walker._open_blocking_door = Mock(return_value=None)
+    walker.input_worker.side_step = Mock()
+
+    def blocked_cycle(start: float, x: float):
+        scene.now = start
+        assert walker._check_stuck((x, 6), current, 0) is None
+        scene.now = start + 1
+        assert walker._check_stuck((x + 2.2, 6), current, 0) is None
+        scene.now = start + 4.1
+        return walker._check_stuck((x + 2.2, 6), current, 0)
+
+    first = blocked_cycle(100, 50)
+    assert first is not None and first.result == OperationRoundResultEnum.WAIT
+    assert first.status == '前进受阻，尝试冲刺闪避越障'
+    scene.worker.dodge.assert_called_once_with()
+    for cycle in range(1, 6):
+        result = blocked_cycle(100 + cycle * 10, 50)
+        assert result is not None and result.result == OperationRoundResultEnum.WAIT
+    retry = route_walker.STUCK_RETRY_SIDE_STEP_SECONDS
+    assert [call.args for call in walker.input_worker.side_step.call_args_list] == [
+        (-1, route_walker.SIDE_STEP_SECONDS),
+        (-1, retry),
+        (1, retry),
+        (1, retry),
+        (1, retry),
+    ]
+    # 闪避和五次侧移后仍受阻：退回上一个点而不是继续原地循环。
+    result = blocked_cycle(200, 50)
+    assert result is not None and result.result == OperationRoundResultEnum.WAIT
+    assert '退回上一个点' in (result.status or '')
+    assert walker.retreat_point is previous
+    assert walker.input_worker.side_step.call_count == 5
+
+
 def test_round_175_stop_at_reader_then_scroll_off_door_and_hold(scene: Scene) -> None:
     walker = scene.walker
     scene.target(KEYCARD_DOOR)
@@ -992,6 +1033,30 @@ def _box_scene(scene: Scene) -> BagelRouteWalker:
     return walker
 
 
+def test_anchor_closes_start_supply_panel_and_retries_location(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """开局启程配给面板遮住小地图时先按 B 关闭，不能当成定位失败直接超时。"""
+    from src.navigation import common as common_nav
+    walker = scene.walker
+    walker.last_screenshot = np.zeros((1080, 1920, 3), np.uint8)
+    scene.now = 100.0
+    walker.last_screenshot_time = 100.0
+    monkeypatch.setattr(walker, 'locate', lambda: None)
+    monkeypatch.setattr(
+        common_nav, 'ocr_rows',
+        lambda *args, **kwargs: [SimpleNamespace(data='启程配给')],
+    )
+    press = Mock()
+    monkeypatch.setattr(route_walker, 'press_back', press)
+
+    result = walker.anchor()
+    assert result.result == OperationRoundResultEnum.WAIT
+    assert result.status == '关闭开局启程配给面板'
+    press.assert_called_once_with(walker.ctx)
+    assert walker.spawn_last_match is None
+
+
 @pytest.mark.parametrize('prompt_returns', [False, True])
 def test_box_wait_starts_on_a_settled_frame(
     scene: Scene, monkeypatch: pytest.MonkeyPatch, prompt_returns: bool,
@@ -1028,6 +1093,100 @@ def test_box_wait_starts_on_a_settled_frame(
         assert walker.cursor == 1
     scene.worker.step_forward.assert_not_called()
     scene.worker.tap_interact.assert_not_called()
+
+
+def test_box_wait_tolerates_locator_jitter_and_skips_missing_prompt(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """等待中定位抖动越过半径不能清零计时，否则无提示箱子拖到 75 秒超时。"""
+    walker = _box_scene(scene)
+    positions = iter([(1.0, 0.0), (1.0, 0.0), (1.0, 0.0), (2.6, 0.0), (1.0, 0.0)])
+    monkeypatch.setattr(walker, 'locate', lambda: next(positions))
+    monkeypatch.setattr(walker, '_check_hud', lambda **_: None)
+    scene.worker.forward_step_active.return_value = False
+    scene.worker.forward_released_at = None
+
+    scene.show(100.0, None)
+    assert walker.small_step().result == OperationRoundResultEnum.WAIT
+    assert walker.target_wait_since is None
+    scene.worker.forward_released_at = 101.0
+    scene.show(101.05, None)
+    assert walker.small_step().result == OperationRoundResultEnum.WAIT
+    assert walker.target_wait_since is None
+    scene.show(101.2, None)
+    assert walker.small_step().status == '原地等待交互提示'
+    started = walker.target_wait_since
+    assert started is not None
+
+    scene.show(101.6, None)
+    result = walker.small_step()
+    assert result.result == OperationRoundResultEnum.WAIT
+    assert result.status == '原地等待交互提示'
+    assert walker.target_wait_since == started
+
+    scene.show(102.4, None)
+    result = walker.small_step()
+    assert result.status == '跳过此点'
+    assert walker.cursor == 1
+    assert walker.target_wait_since is None
+
+
+def test_box_small_step_timeout_survives_wait_radius_jitter(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """短步和等待半径抖动时不能清掉 5 秒超时，否则贴不上的箱子会耗到输入上限。"""
+    walker = _box_scene(scene)
+    positions = iter([(2.2, 0.0), (1.0, 0.0), (2.2, 0.0)])
+    monkeypatch.setattr(walker, 'locate', lambda: next(positions))
+    monkeypatch.setattr(walker, '_check_hud', lambda **_: None)
+    scene.worker.forward_released_at = 100.0
+    scene.worker.forward_step_active.return_value = False
+
+    scene.show(100.5, None)
+    assert walker.small_step().status == '短步前进'
+    started = walker.small_step_since
+    assert started == 100.5
+
+    scene.worker.forward_step_active.return_value = True
+    scene.show(101.2, None)
+    walker.small_step()
+    assert walker.small_step_since == started
+    assert walker.target_wait_since is None
+
+    scene.worker.forward_step_active.return_value = False
+    scene.show(105.6, None)
+    result = walker.small_step()
+    assert result.status == '跳过此点'
+    assert walker.cursor == 1
+    assert walker.small_step_since is None
+
+
+def test_box_small_step_timeout_survives_above_radius_jitter(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """越过 3px 的定位抖动不能清掉碎步 5 秒超时，否则会蹭到单点输入上限。"""
+    walker = _box_scene(scene)
+    positions = iter([(2.2, 0.0), (3.2, 0.0), (2.0, 0.0)])
+    monkeypatch.setattr(walker, 'locate', lambda: next(positions))
+    monkeypatch.setattr(walker, '_check_hud', lambda **_: None)
+    monkeypatch.setattr(walker, 'player_angle', lambda: None)
+    scene.worker.forward_released_at = 100.0
+    scene.worker.forward_step_active.return_value = False
+
+    scene.show(100.5, None)
+    assert walker.small_step().status == '短步前进'
+    started = walker.small_step_since
+    assert started == 100.5
+
+    scene.show(103.0, None)
+    assert walker.small_step().result == OperationRoundResultEnum.WAIT
+    assert walker.small_step_since == started
+
+    scene.show(105.6, None)
+    result = walker.small_step()
+    assert result.status == '跳过此点'
+    assert walker.cursor == 1
+    assert walker.small_step_since is None
 
 
 def test_box_prompt_vanish_returns_to_small_step(scene: Scene) -> None:
@@ -1492,8 +1651,286 @@ def test_extraction_leg_waits_for_stop_and_bypasses_loot(scene: Scene, with_comb
         walker.combat.seen.assert_called_with(walker.last_screenshot, 102)
 
 
+@pytest.mark.parametrize('position,previous_kind,expected', [
+    ((930, 192), BEACON, (940, 221)),  # 野人镇东实机清场落在餐厅围栏内
+    ((946, 220), BEACON, (967, 217)),  # 仍在路线上
+    ((965, 202), BEACON, (967, 217)),  # 已接近目标，不能退回
+    ((930, 192), 'box', (967, 217)),
+])
+def test_after_combat_rejoins_displaced_leg_without_replaying_interactions(scene, position, previous_kind, expected):
+    walker = scene.walker
+    walker.routes = [BagelRoute('r', '出巷', 's', points=[
+        BagelRoutePoint(940, 221, '测试层', previous_kind), BagelRoutePoint(967, 217, '测试层', BEACON),
+    ])]
+    walker._enter_point(0, 1)
+    walker._relocating_after_combat = True
+    walker._check_hud = Mock(return_value=None)
+    walker.locate = Mock(return_value=position)
+    walker._cruise = Mock(return_value=walker.round_wait('前进'))
+    scene.show(101, None)
+    assert walker.navigate().status == '前进'
+    target = walker._cruise.call_args.args[0]
+    assert (target.x, target.y) == expected and walker.cursor == 1
+    scene.worker.tap_interact.assert_not_called()
+
+
+@pytest.mark.parametrize('label,arrive', [('撤离锚点·巴哈姆特仓库', True), ('付费撤离锚点', False), ('储物箱', False)])
+def test_near_extract_requires_a_verified_prompt_and_stopped_frame(scene, label, arrive):
+    walker = scene.walker
+    walker.routes = [BagelRoute('r', '撤离', 's', points=[
+        BagelRoutePoint(0, 0, '测试层', BEACON), BagelRoutePoint(20, 0, '测试层', BEACON),
+    ])]
+    walker._enter_point(0, 1)
+    walker.budget = Mock()
+    walker.locator = Mock()
+    walker._check_hud = Mock(return_value=None)
+    walker.locate = Mock(return_value=(15, 0))
+    walker._slow_step = Mock(return_value=walker.round_wait('慢步'))
+    walker.ctx.ocr_service.get_ocr_result_list.return_value = [SimpleNamespace(data=label)]
+    scene.worker.forward_released_at = None
+    scene.show(100, PromptRow(555, 'unknown', label))
+    assert walker.navigate().result == OperationRoundResultEnum.WAIT
+    assert walker.cursor == 1
+    scene.worker.forward_released_at = 100.2
+    scene.show(101, PromptRow(555, 'unknown', label))
+    assert walker.navigate().status == ('已到点' if arrive else '慢步')
+    scene.worker.tap_interact.assert_not_called()
+    scene.worker.hold_interact.assert_not_called()
+
+
 def test_run_mode_still_checks_surroundings_near_route_end(scene: Scene):
     scene.target(BEACON)
     scene.walker.cursor = 1
     scene.show(100, ELECTRONIC)
     assert scene.walker.check_surroundings().status == '现场有交互物'
+
+
+def test_elevator_exit_waits_for_real_map_instead_of_angle_in_cutscene(scene: Scene) -> None:
+    walker = scene.walker
+    lower = BagelRoutePoint(1080, 501, '城郊幻境/Custom4', 'elevator')
+    upper = BagelRoutePoint(1077, 532, '城郊幻境/05_1_0', BEACON)
+    walker.routes = [BagelRoute('r', '电梯', 's', points=[
+        BagelRoutePoint(1086, 447, '城郊幻境/Custom4', BEACON), lower, upper,
+    ])]
+    walker._enter_point(0, 1)
+    walker.elevator_phase = route_walker.ELEVATOR_PHASE_EXIT
+    walker.elevator_since = None
+    walker.player_angle = Mock(return_value=42.0)
+    walker.locate = Mock(return_value=None)
+    walker._hud_timer_visible = Mock(return_value=True)
+    scene.show(100, None)
+    result = walker.elevator()
+    assert result.result == OperationRoundResultEnum.WAIT
+    assert walker.cursor == 1
+    scene.worker.hold_forward.assert_called_once()
+    walker._position_layer = '城郊幻境/Custom4'
+    walker.locate.return_value = (1128, 425)
+    result = walker.elevator()
+    assert result.result == OperationRoundResultEnum.WAIT and walker.cursor == 1
+    assert result.status == '仍在上层电梯口，重新进入'
+    assert walker.elevator_phase == route_walker.ELEVATOR_PHASE_ENTER
+    assert scene.worker.hold_forward.call_count == 1
+    walker.elevator_phase = route_walker.ELEVATOR_PHASE_EXIT
+    walker.elevator_since = 100.0
+    walker.locate.return_value = None
+    scene.now = 102.1
+    walker._hud_timer_visible.return_value = False
+    result = walker.elevator()
+    assert result.result == OperationRoundResultEnum.WAIT
+    scene.worker.side_step.assert_called_once_with(
+        1, route_walker.ELEVATOR_EXIT_SIDE_STEP_SECONDS,
+    )
+    scene.now = 103.1
+    walker.elevator()
+    assert [call.args[0] for call in scene.worker.side_step.call_args_list] == [1, -1]
+    walker._hud_timer_visible.return_value = True
+    walker._position_layer = '城郊幻境/05_1_0'
+    walker.locate.return_value = (1077, 532)
+    result = walker.elevator()
+    assert result.is_success and result.status == '已离开电梯'
+    assert walker.cursor == 2
+    scene.worker.stop_forward.assert_called()
+    scene.worker.stop_backward.assert_called()
+
+
+def test_locate_allows_elevator_destination_layer(scene: Scene) -> None:
+    walker = scene.walker
+    lower = '城郊幻境/Custom4'
+    upper = '城郊幻境/05_1_0'
+    walker.routes = [BagelRoute('r', '电梯', 's', points=[
+        BagelRoutePoint(1086, 447, lower, BEACON),
+        BagelRoutePoint(1080, 501, lower, 'elevator'),
+        BagelRoutePoint(1077, 532, upper, BEACON),
+    ])]
+    walker._enter_point(0, 1)
+    walker.minimap = Mock(return_value=np.zeros((10, 10, 3), np.uint8))
+    walker.locator = Mock()
+    walker.locator.locate.return_value = None
+    scene.show(100, None)
+    assert walker.locate() is None
+    assert walker.locator.locate.call_args.kwargs['preferred_layers'] == (lower, upper)
+    layer = SimpleNamespace(name=upper, map_id='城郊幻境')
+    walker.locator.locate.return_value = (layer, .8, (1077, 532))
+    assert walker.locate() == (1077.0, 532.0)
+    assert walker.state_snapshot()['layer'] == upper
+    walker.locator.reset_tracking.assert_not_called()
+
+
+def test_elevator_entry_needs_hud_and_map_to_disappear(scene: Scene) -> None:
+    """电梯点附近方向图标被遮挡时，不能把正常场景当成已进电梯。"""
+    walker = scene.walker
+    lower = '城郊幻境/Custom4'
+    upper = '城郊幻境/05_1_0'
+    walker.routes = [BagelRoute('r', '电梯', 's', points=[
+        BagelRoutePoint(1086, 447, lower, BEACON),
+        BagelRoutePoint(1080, 501, lower, 'elevator'),
+        BagelRoutePoint(1077, 532, upper, BEACON),
+    ])]
+    walker._enter_point(0, 1)
+    walker.player_angle = Mock(return_value=None)
+    walker._hud_timer_visible = Mock(return_value=True)
+    walker.locate = Mock(return_value=(1082, 494))
+    scene.show(100, None)
+
+    result = walker.elevator()
+    assert result.result == OperationRoundResultEnum.WAIT
+    assert result.status == '朝向暂缺，继续走向电梯'
+    assert walker.elevator_phase == route_walker.ELEVATOR_PHASE_ENTER
+    assert walker.cursor == 1
+    scene.worker.hold_forward.assert_called_once()
+
+    walker._hud_timer_visible.return_value = False
+    result = walker.elevator()
+    assert result.result == OperationRoundResultEnum.WAIT
+    assert result.status == '朝向暂缺，继续走向电梯'
+    assert walker.elevator_phase == route_walker.ELEVATOR_PHASE_ENTER
+    assert scene.worker.hold_forward.call_count == 2
+
+    scene.now = 112.0
+    assert walker.elevator().status == '朝向暂缺，继续走向电梯'
+    scene.now = 100 + route_walker.ELEVATOR_ENTRY_TIMEOUT
+    walker.locate.return_value = None
+    result = walker.elevator()
+    assert result.result == OperationRoundResultEnum.WAIT
+    assert result.status == '小地图已消失，这电梯没有楼层选项'
+    assert walker.elevator_phase == route_walker.ELEVATOR_PHASE_EXIT
+    scene.worker.stop_forward.assert_called()
+
+
+def test_elevator_still_outside_at_deadline_stops_walking(scene: Scene) -> None:
+    scene.target('elevator')
+    walker = scene.walker
+    walker._enter_point(0, 0)
+    walker.player_angle = Mock(return_value=None)
+    walker._hud_timer_visible = Mock(return_value=True)
+    scene.show(100, None)
+    walker.elevator()
+    scene.show(100 + route_walker.ELEVATOR_ENTRY_TIMEOUT, None)
+    assert walker.elevator().is_fail
+    scene.worker.stop_forward.assert_called()
+
+
+@pytest.mark.parametrize('slow', [True, False])
+def test_stuck_pad_never_dodges_into_interaction(scene: Scene, slow: bool) -> None:
+    walker = scene.walker
+    walker.ctx.controller.background_mode = True
+    walker.routes = [BagelRoute('r', 'r', 's', points=[
+        BagelRoutePoint(0, 0, '测试层', BEACON), BagelRoutePoint(40, 0, '测试层', BEACON),
+    ])]
+    walker._enter_point(0, 1)
+    check = walker._check_slow_stuck if slow else walker._check_stuck
+    scene.show(100, READER)
+    check((30, 0), walker._current_point(), 0)
+    scene.show(106, READER)
+    result = check((30, 0), walker._current_point(), 0)
+    assert '侧' in result.status
+    scene.worker.dodge.assert_not_called()
+    scene.worker.tap_interact.assert_not_called()
+
+
+def test_slow_stuck_dodges_once_before_retreat(scene: Scene) -> None:
+    """近点慢步被矮栏挡住时，先借前进闪避越障，再一次停滞才退回。"""
+    walker = scene.walker
+    previous = BagelRoutePoint(0, 0, '测试层', BEACON)
+    current = BagelRoutePoint(20, 0, '测试层', BEACON)
+    walker.routes = [BagelRoute('test', '测试路线', 'spawn', points=[previous, current])]
+    walker._enter_point(0, 1)
+    scene.show(100, None)
+
+    assert walker._check_slow_stuck((10, 0), current, 0) is None
+    scene.now = 105.1
+    result = walker._check_slow_stuck((10, 0), current, 0)
+    assert result.result == OperationRoundResultEnum.WAIT
+    assert result.status == '慢步受阻，尝试冲刺闪避越障'
+    scene.worker.dodge.assert_called_once_with()
+    assert walker.last_input_frame >= 105.1
+
+    scene.now = 110.2
+    result = walker._check_slow_stuck((10, 0), current, 0)
+    assert result.result == OperationRoundResultEnum.WAIT
+    assert result.status == '慢步受阻，已在路径线上，试着往左侧移动一步'
+    scene.worker.dodge.assert_called_once_with()
+    scene.worker.side_step.assert_called_once_with(
+        -1, route_walker.SIDE_STEP_SECONDS,
+    )
+
+
+def test_near_timeout_beacon_skips_only_within_radius(scene: Scene) -> None:
+    """纯导航途径点贴近但被箱角/矮栏卡住超时，跳过它继续；远或交互点仍失败。"""
+    walker = scene.walker
+    before = BagelRoutePoint(0, 0, '测试层', BEACON)
+    current = BagelRoutePoint(20, 0, '测试层', BEACON)
+    after = BagelRoutePoint(40, 0, '测试层', BEACON)
+    walker.routes = [BagelRoute('test', '测试路线', 'spawn', points=[before, current, after])]
+    walker._enter_point(0, 1)
+    walker.point_started_at = 100.0
+    walker.position = (10, 0)
+    scene.now = 200.0
+    result = walker._check_timeout(current)
+    assert result.result == OperationRoundResultEnum.WAIT
+    assert result.status == '近点受阻，跳过当前途径点'
+    assert walker.cursor == 2
+
+    walker._enter_point(0, 1)
+    walker.point_started_at = 100.0
+    walker.position = (-10, 0)
+    result = walker._check_timeout(current)
+    assert result.is_fail and '超时' in result.status
+
+    box = BagelRoutePoint(20, 0, '测试层', 'box')
+    walker.routes = [BagelRoute('test', '测试路线', 'spawn', points=[before, box, after])]
+    walker._enter_point(0, 1)
+    walker.point_started_at = 100.0
+    walker.position = (18, 0)
+    result = walker._check_timeout(box)
+    assert result.is_fail and '超时' in result.status
+
+
+def test_blocked_near_beacon_skips_but_far_still_retreats(scene: Scene) -> None:
+    """侧移耗尽时贴近的纯导航点直接跳过；远离或交互点仍走退回/失败。"""
+    walker = scene.walker
+    before = BagelRoutePoint(0, 0, '测试层', BEACON)
+    current = BagelRoutePoint(20, 0, '测试层', BEACON)
+    after = BagelRoutePoint(40, 0, '测试层', BEACON)
+    walker.routes = [BagelRoute('test', '测试路线', 'spawn', points=[before, current, after])]
+    walker._enter_point(0, 1)
+    walker.position = (15, 0)
+    result = walker._blocked('持续受阻')
+    assert result.result == OperationRoundResultEnum.WAIT
+    assert result.status == '受阻贴近途径点，跳过当前点'
+    assert walker.cursor == 2
+
+    walker._enter_point(0, 1)
+    walker.position = (-10, 0)
+    result = walker._blocked('持续受阻')
+    assert result.result == OperationRoundResultEnum.WAIT
+    assert result.status == '受阻，退回上一个点'
+    assert walker.retreat_point is before
+
+    box = BagelRoutePoint(20, 0, '测试层', 'box')
+    walker.routes = [BagelRoute('test', '测试路线', 'spawn', points=[before, box, after])]
+    walker._enter_point(0, 1)
+    walker.position = (15, 0)
+    result = walker._blocked('持续受阻')
+    assert result.result == OperationRoundResultEnum.WAIT
+    assert result.status == '受阻，退回上一个点'

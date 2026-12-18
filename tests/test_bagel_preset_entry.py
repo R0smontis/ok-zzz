@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import cv2
+import numpy as np
 import pytest
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
 from onedragon.base.screen.screen_loader import ScreenContext
@@ -93,6 +94,7 @@ def test_full_preset_rejects_contradictory_warning_after_start(real_ocr, monkeyp
     ('未装备武备', 0, True), ('未装备武备', 2, True), ('未装备武备', 4, False),
     ('未穿戴队伍装备', 3, True), ('未穿戴队伍装备', 4, True), ('未穿戴队伍装备', 5, False),
     ('未穿戴队伍装备', None, False), ('未装备武备', None, False),
+    ('未装备抗蚀器', 4, True), ('未装备抗蚀器', 3, False), ('未装备抗蚀器', None, False),
 ])
 def test_preset_missing_equipment_warning_needs_matching_empty_slot(monkeypatch, warning, empty, allow):
     from test_bagel_entry_navigation import _show
@@ -110,6 +112,12 @@ def test_preset_missing_equipment_warning_needs_matching_empty_slot(monkeypatch,
     if allow:
         op.ctx.controller.btn_press.assert_called_with('xbox_a', press_time=.12)
     op.ctx.controller.click.assert_not_called()
+
+
+def test_entry_warning_accepts_corrosion_resist_explanation():
+    text = '未装备[抗蚀器](抗蚀器可以提高代理人的生存能力)，是否直接出战？'
+    assert enter.entry_warning(text) == '未装备抗蚀器'
+    assert enter._DEPLOY_WARNING.fullmatch(text) is not None
 
 
 @pytest.mark.parametrize('change', ['keyboard', 'missing_line', 'misaligned'])
@@ -174,6 +182,55 @@ def test_preset_never_unloads_starting_equipment(real_ocr, monkeypatch):
     enter.BagelClearLoadout.assert_not_called()
     op.ctx.controller.btn_press.assert_not_called()
     op.ctx.controller.click.assert_not_called()
+
+
+def _support_entry(real_ocr):
+    ctx = _enter(real_ocr).ctx
+    ctx.screen_loader = ScreenContext()
+    ctx.screen_loader.reload()
+    op = enter.BagelEnter(ctx, difficulty='常规', support_only=True, allow_clear_loadout=True)
+    op.operation_start_time, op.pause_total_time = time() - 1, 0
+    op._after_round_wait = Mock()
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    frame[150:972, 988:1840] = cv2.imread(str(FIXTURES / 'support-prepare.png'))[:, :, ::-1]
+    op.last_screenshot, op.last_screenshot_time = frame, 10
+    return op
+
+
+def test_combat_support_kit_accepts_exact_live_price_and_rechecks_before_start(real_ocr):
+    op = _support_entry(real_ocr)
+    result = op.verify_zero_loadout()
+    assert result.is_success and op.zero_checked, result.status
+    assert op.confirm_entry().result == R.WAIT
+    op.ctx.controller.btn_press.assert_not_called()
+    op.last_screenshot_time += 1
+    assert op.confirm_entry().status == '等待入场提示'
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
+    op.last_screenshot[:] = 0
+    op.last_screenshot[425:773, 408:1520] = cv2.imread(str(FIXTURES / 'support-warning.png'))[:, :, ::-1]
+    op.last_screenshot_time += 1
+    assert op.confirm_entry().status == '助战物资低于推荐价值'
+    op.ctx.controller.btn_press.assert_called_with('xbox_a', press_time=.12)
+    # 第二个弹窗与前一个相隔不到半秒；实机裁框 OCR 把右方括号读成了「】」。
+    op.last_screenshot[:] = 0
+    op.last_screenshot[425:773, 408:1520] = cv2.imread(str(FIXTURES / 'support-corrosion.png'))[:, :, ::-1]
+    op.last_screenshot_time += 1
+    assert op.confirm_entry().status == '未装备抗蚀器'
+    assert op.ctx.controller.btn_press.call_count == 3
+    op.ctx.controller.btn_press.assert_called_with('xbox_a', press_time=.12)
+
+
+def test_combat_support_rejects_unlocked_weapon_and_never_clears_personal_equipment(real_ocr):
+    op = _support_entry(real_ocr)
+    assert op.verify_zero_loadout().is_success
+    op.last_screenshot[525:550, 1385:1409] = 0
+    op.last_screenshot_time += 1
+    assert op.confirm_entry().is_fail and not op.zero_checked
+    assert op.verify_zero_loadout().is_fail
+    op.last_screenshot = _frame('applied3')
+    assert op.verify_zero_loadout().is_fail
+    assert op.clear_starting_loadout().is_fail
+    op.ctx.controller.btn_press.assert_not_called()
 
 
 def _shelf():

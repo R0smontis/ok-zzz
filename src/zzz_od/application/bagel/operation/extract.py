@@ -6,8 +6,9 @@
 
 录像证据（全部是他人录像，本账号没有实机帧）：
 
-- 锚点提示行：``长按 LT / A [锚点图标] 撤离锚点·<地点>``——手柄模式长按 A，
-  键鼠模式长按 F（``video-pad-controls.md`` 场景 4，`cn_extract_prompt.jpg`）。
+- 锚点提示行：``长按 LT / A [锚点图标] 撤离锚点·<地点>``——手柄模式按提示长按 A
+  或仅显示 LT 时长按 LT，键鼠模式长按 F（``video-pad-controls.md`` 场景 4，
+  `cn_extract_prompt.jpg`）。
 - 长按完成后出现 ``锚点激活倒计时：3`` 或 ``撤离倒计时: 3``（手柄录像），
   倒计时不需再操作；提示→结算全程约 4-7 秒（436 两局：7s / 4s）。
 - 随后黑屏过场进 ``VICTORY`` 结算页；结算路由（标题识别、已撤离状态）已实现并实测。
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
     from onedragon.base.operation.operation_base import OperationResult
     from onedragon.base.operation.operation_round_result import OperationRoundResult
     from zzz_od.context.zzz_context import ZContext
+    from .combat import BagelCombatGuard
 
 
 _ANCHOR_OCR_CONFUSIONS: tuple[str, ...] = ('锁', '错', '铺', '销')
@@ -63,6 +65,13 @@ def _prompt_rows(ctx, screen):
         image=screen, rect=Rect(1285, 440, 1660, 740),
     )
     return rows if isinstance(rows, (list, tuple)) else []
+
+
+def _gamepad_hold_button(ctx, screen) -> str:
+    """手柄长按锚点用哪颗按钮：提示只显示 LT（仅 LT 设置/战斗提示）时改按 LT。"""
+    rows = _prompt_rows(ctx, screen) if screen is not None else []
+    text = ''.join(''.join(str(getattr(row, 'data', '')).split()) for row in rows)
+    return 'lt' if 'LT' in text and 'A' not in text else 'a'
 
 
 def _anchor_prompt_state(ctx, screen) -> tuple[str, str | None]:
@@ -164,10 +173,14 @@ class BagelExtract(BagelOperation):
     STATUS_UNSAFE_ANCHOR: str = '撤离锚点不可用或涉及消耗'
     STATUS_FRAME_LOST: str = '撤离画面不可用'
     STATUS_TRANSITION: str = '撤离转场，等待核实结算'
+    STATUS_CLEAR_BATTLE: str = '锚点被战斗占用'
 
-    def __init__(self, ctx: ZContext) -> None:
-        """创建有界撤离流程。"""
-        super().__init__(ctx, op_name='贝果-撤离锚点', timeout_seconds=60)
+    def __init__(self, ctx: ZContext, combat: 'BagelCombatGuard | None' = None) -> None:
+        """创建有界撤离流程；战斗模式传入守卫，锚点被敌人锁住时先清场。"""
+        super().__init__(
+            ctx, op_name='贝果-撤离锚点', timeout_seconds=300 if combat is not None else 60,
+        )
+        self.combat = combat
         self._hold_started: float | None = None
         self._hold_retried: bool = False
         self._anchor_target: str | None = None
@@ -230,11 +243,11 @@ class BagelExtract(BagelOperation):
         super().handle_resume()
 
     def _press_interact_hold(self) -> bool:
-        """按住交互键不松（手柄 A / 键盘 F），返回是否送达。"""
+        """按住交互键不松（手柄按提示 A 或 LT / 键盘 F），返回是否送达。"""
         controller = self.ctx.controller
         if pad_driven(self.ctx):
             from src.controls import gamepad
-            key = gamepad.pad_key(self.ctx, 'a')
+            key = gamepad.pad_key(self.ctx, _gamepad_hold_button(self.ctx, self.last_screenshot))
         else:
             key = controller.action_keys['interact']
         # interact() 不返回拒绝投递的结果。固定本次按键和设备，避免松手时重读配置。
@@ -280,6 +293,7 @@ class BagelExtract(BagelOperation):
             return self.round_fail(self.STATUS_DEFEATED, data=f'撤离后出现 {title} 结算')
         return self.round_fail(f'撤离后出现 {title} 结算，按失败处理')
 
+    @node_from(from_name='清场后撤离', status='战斗已清场')
     @operation_node(name='长按撤离锚点', is_start_node=True, timeout_seconds=20)
     def hold_anchor(self) -> OperationRoundResult:
         """确认锚点提示后按住交互键；倒计时出现立刻松手。
@@ -312,6 +326,12 @@ class BagelExtract(BagelOperation):
                 or (target is not None and self._anchor_target is not None and target != self._anchor_target)):
             self._end_hold()
             return self.round_fail(self.STATUS_UNSAFE_ANCHOR)
+        if self.combat is not None and self.combat.in_battle(self.last_screenshot):
+            # 战斗中锚点提示仍可能显示（甚至只显示 LT），但长按会被战斗锁住/打断，
+            # 必须交给战斗守卫清场后再回来长按。
+            self._end_hold()
+            log.info('贝果撤离：锚点交互区处于战斗状态，先自动战斗清场')
+            return self.round_success(self.STATUS_CLEAR_BATTLE)
         now = time.monotonic()
         if self._hold_started is not None:
             if now - self._hold_started < EXTRACT_HOLD_SECONDS:
@@ -335,8 +355,45 @@ class BagelExtract(BagelOperation):
         log.info('贝果撤离：核验到锚点提示，长按 %s（上限 %.1f 秒）', self._held_key, EXTRACT_HOLD_SECONDS)
         return self.round_wait('已按住撤离锚点，等待倒计时', wait=0.5)
 
+    def _game_in_foreground(self) -> bool:
+        """按键能否送到游戏：后台手柄不看前台窗口；键鼠要求游戏窗口在前台。"""
+        if pad_driven(self.ctx):
+            return True
+        game_win = self.ctx.controller.game_win
+        hwnd = game_win.get_hwnd()
+        if hwnd is None:
+            return True
+        import ctypes
+        return int(ctypes.windll.user32.GetForegroundWindow()) == int(hwnd)
+
+    @node_from(from_name='长按撤离锚点', status=STATUS_CLEAR_BATTLE)
+    @operation_node(name='清场后撤离', timeout_seconds=240)
+    def clear_battle(self) -> OperationRoundResult:
+        """锚点被敌人锁住时先交给自动战斗；清场或结算后回到锚点核验。"""
+        generation = self._pause_generation
+        if not self._fresh_frame():
+            return self.round_fail(self.STATUS_FRAME_LOST)
+        result = self._check_result(generation, '已到贝果结算')
+        if result is not None:
+            return result
+        if self.combat is None:
+            return self.round_fail('缺少战斗守卫，无法清场')
+        self._end_hold()
+        log.info('贝果撤离：锚点交互区处于战斗状态，先自动战斗清场')
+        outcome = self.combat.fight(self, self._game_in_foreground)
+        self._end_hold()
+        if outcome == 'stopped':
+            return self.round_fail('人工结束')
+        if outcome == 'window-lost':
+            return self.round_fail(self.STATUS_FRAME_LOST)
+        if outcome == 'timeout':
+            return self.round_fail('撤离前战斗超时，保留现场')
+        log.info('贝果撤离：锚点前战斗结束（%s），重新核验锚点', outcome)
+        return self.round_success('战斗已清场')
+
     @node_from(from_name='长按撤离锚点', status=STATUS_TRANSITION)
     @node_from(from_name='长按撤离锚点', status='倒计时已出现')
+    @node_from(from_name='清场后撤离', status='倒计时已出现')
     @operation_node(name='等待撤离倒计时', timeout_seconds=25)
     def wait_countdown(self) -> OperationRoundResult:
         """倒计时期间不需再操作；VICTORY 结算出现即成功。"""

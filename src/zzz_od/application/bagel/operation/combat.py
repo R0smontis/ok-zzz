@@ -73,6 +73,14 @@ class BagelCombatGuard:
         self._hit = now
         return False
 
+    def in_battle(self, screen: MatLike) -> bool:
+        """单帧判断当前画面是否处于战斗（敌人血条/方向箭头/连携条任一可见）。"""
+        if screen is None or getattr(screen, 'shape', None) != (1080, 1920, 3):
+            return False
+        hud = self._hud(screen)
+        attack = self.battle.is_normal_attack_btn_available(hud)
+        return detect_battle_presence(hud, self.battle, attack_hud_visible=attack) is not None
+
     def defer(self, stamp: float) -> None:
         """Require a fresh positive frame after waiting for navigation to release input."""
         self._hit = stamp

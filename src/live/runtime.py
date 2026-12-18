@@ -6,7 +6,7 @@ import win32gui
 from PySide6.QtCore import QObject, Signal, Slot
 from ok import og
 
-from src.live.service import LiveError
+from src.live.service import FRAME_INTERVAL, LiveError
 from src.diagnostics.incident import sensitive_capture
 
 
@@ -74,7 +74,6 @@ class GameRuntime:
         self.control_target = None
         self.mode = 'messages'
         self.keys = {}
-        self.last_capture = 0
         self.input_trace = None
         self.pad_restore = None
 
@@ -120,7 +119,7 @@ class GameRuntime:
         # active high-frequency combat; independently capture while F9 is paused.
         if self.service.frames:
             frame = self.service.frame()
-            if time.time()-frame['captured_at'] < .4 and frame['hwnd'] == target['hwnd']:
+            if frame['hwnd'] == target['hwnd'] and time.time() - frame['captured_at'] < FRAME_INTERVAL:
                 return None
         if getattr(getattr(method, 'hwnd_window', None), 'hwnd', 0) != target['hwnd']:
             return None

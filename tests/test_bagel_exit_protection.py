@@ -17,7 +17,8 @@ from zzz_od.application.bagel.route.route_walker import BagelRouteWalker
 
 @pytest.fixture
 def app(monkeypatch):
-    cfg = SimpleNamespace(is_record=False, blueprint_priority=True, uses_loadout=True, is_keycard=False)
+    cfg = SimpleNamespace(is_record=False, blueprint_priority=True, uses_loadout=True, is_keycard=False,
+                          is_red_collection=False, loadout_preset='0')
     app = bagel_app.BagelApp(_operation('困难').ctx, cfg, None)
     app._after_round_wait = Mock()
     app._record_round_income = Mock()
@@ -31,6 +32,19 @@ def app(monkeypatch):
     monkeypatch.setattr(bagel_app, 'BagelExit', Mock())
     monkeypatch.setattr(extract, 'BagelExtract', Mock())
     return app
+
+
+@pytest.mark.parametrize('preset', ['', '0'])
+def test_unmatched_spawn_only_exits_with_no_equipment(app, preset):
+    app.config.loadout_preset = preset
+    bagel_app.BagelExit.return_value.execute.return_value = OperationResult(True, '退出')
+    result = app.exit_unsupported()
+    if preset:
+        assert result.is_fail and '接管' in result.status
+        bagel_app.BagelExit.assert_not_called()
+    else:
+        assert result.is_success
+        bagel_app.BagelExit.return_value.execute.assert_called_once()
 
 
 def test_unsupported_preset_controls_stop_before_any_equipment_change(app):

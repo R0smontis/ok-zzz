@@ -891,8 +891,17 @@ def test_live_preview_rejects_frozen_capture_and_stops_inputs(monkeypatch):
     assert captured[0] is frame
     recorder.assert_called_once_with(frame, captured_at=captured[2])
 
+    # Reuse frames recently published by the automation, but refresh the idle preview
+    # before a short interaction or countdown has already disappeared.
+    runtime.service = LiveDebugService(runtime, '.')
+    runtime.service.publish(*captured)
+    monkeypatch.setattr(live_runtime, 'time', SimpleNamespace(time=lambda: captured[2] + .04))
+    assert runtime.capture() is None
+    method.get_frame.assert_called_once_with()
+    monkeypatch.setattr(live_runtime, 'time', SimpleNamespace(time=lambda: captured[2] + .15))
     clock[0] = 116
     assert runtime.capture() is None
+    assert method.get_frame.call_count == 2
     assert executor._frame is None
     method.close.assert_called_once()
     stop_assistant.assert_called_once()

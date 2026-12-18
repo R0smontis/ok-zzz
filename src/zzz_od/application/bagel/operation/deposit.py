@@ -121,9 +121,9 @@ class BagelDeposit(BagelOperation):
         self._full_waits = 0
         self._remaining = None
 
-    def _close_mimic_notice(self) -> OperationRoundResult | None:
+    def _close_settlement_notice(self) -> OperationRoundResult | None:
         """节点交接时出现提示则复用仓库等待；已有入仓基线不在此覆盖。"""
-        if not self._has('标题', '贝果-拟态单质提示'):
+        if not self._has_settlement_notice():
             return None
         operation = BagelWaitWarehouse(self.ctx)
         result = operation.execute()
@@ -131,7 +131,7 @@ class BagelDeposit(BagelOperation):
         self.last_screenshot_time = operation.last_screenshot_time
         if not result.success:
             return self.round_by_op_result(result)
-        return self.round_wait('拟态单质提示已关闭，重新核对仓库', wait=0.5)
+        return self.round_wait('结算提示已关闭，重新核对仓库', wait=0.5)
 
     @operation_node(name='核对安全箱并入仓', is_start_node=True, timeout_seconds=20)
     def prepare_and_click(self) -> OperationRoundResult:
@@ -139,7 +139,7 @@ class BagelDeposit(BagelOperation):
         generation, use_pad = self._pause_generation, pad_driven(self.ctx)
         if not self._new_deposit_frame():
             return self.round_wait('等待入仓新画面', wait=0.2)
-        notice = self._close_mimic_notice()
+        notice = self._close_settlement_notice()
         if notice is not None:
             return notice
         if not self._warehouse_ready():
@@ -178,7 +178,7 @@ class BagelDeposit(BagelOperation):
         generation, use_pad = self._pause_generation, pad_driven(self.ctx)
         if not self._new_deposit_frame():
             return self.round_wait('等待入仓新画面', wait=0.2)
-        notice = self._close_mimic_notice()
+        notice = self._close_settlement_notice()
         if notice is not None:
             self._full_waits = 0
             return notice

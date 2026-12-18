@@ -14,7 +14,7 @@ from src.navigation.bagel import (
     match_preset_card, preset_cards, preset_focused_card, preset_page,
     preset_panel_visible,
 )
-from zzz_od.application.bagel.bagel_config import BagelConfig, BagelMode
+from zzz_od.application.bagel.bagel_config import BagelConfig
 from zzz_od.application.bagel.defs import MODE_EXTRACT
 from zzz_od.application.bagel.operation.extract import (
     BagelExtract, anchor_prompt_visible, countdown_visible,
@@ -50,18 +50,6 @@ def _mock_op():
     return op
 
 
-def _config(**overrides):
-    config = SimpleNamespace(
-        mode=MODE_EXTRACT, map='雅努斯幻境', difficulty='常规',
-        loadout_preset='跑刀套', route_override='', keycard_room='',
-        keycard_template='', keycard_reserve=0, max_success_rounds=0,
-        sell_interval=5, blueprint_priority=True, auto_clean_warehouse=False,
-    )
-    for key, value in overrides.items():
-        setattr(config, key, value)
-    return config
-
-
 # ── 预设面板识别（实机帧证据）────────────────────────────
 
 def test_preset_focused_card_reads_card_zero_on_fixture():
@@ -94,12 +82,31 @@ def test_match_preset_card_unique_hit_and_ambiguity():
 
 # ── 配置校验 ─────────────────────────────────────────
 
-def test_extract_mode_validation_requires_preset_name():
-    config = _config(loadout_preset='')
-    bagel_config = BagelConfig.__new__(BagelConfig)
-    # 直接走 validate 的配置读取：用 SimpleNamespace 鸭子类型替代
-    # validate 是实例方法，需要内部数据；改为验证 mode/难度逻辑
-    assert BagelMode.EXTRACT.value.value == MODE_EXTRACT
+@pytest.mark.parametrize('preset', ['', '  ', '0'])
+def test_extract_entry_uses_zero_checks_without_a_preset(monkeypatch, preset):
+    from onedragon.base.operation.operation_base import OperationResult
+    from test_bagel_entry_navigation import _operation
+    from zzz_od.application.bagel import bagel_app
+
+    config = BagelConfig(99, 'one_dragon')
+    config.data.update(mode=MODE_EXTRACT, difficulty='常规', loadout_preset=preset)
+    config.validate()
+    app = bagel_app.BagelApp(_operation('常规').ctx, config, None)
+    app.screenshot = Mock()
+    app._after_round_wait = Mock()
+    begin = Mock()
+    begin.return_value.execute.return_value = OperationResult(False, '停止在备战页')
+    monkeypatch.setattr(bagel_app, 'BagelEnter', begin)
+    assert app.enter().is_fail
+    assert begin.call_args.kwargs['loadout_preset'] == (preset.strip() or None)
+    assert app._extraction_budget().threshold == 420
+
+
+def test_corrupted_preset_does_not_silently_start_empty():
+    config = BagelConfig(99, 'one_dragon')
+    config.data.update(mode=MODE_EXTRACT, difficulty='常规', loadout_preset=0)
+    with pytest.raises(ValueError, match='预设组合名称必须是文本'):
+        config.validate()
 
 
 def test_extract_difficulty_restriction():
@@ -256,8 +263,8 @@ def _loadout_harness(monkeypatch, cards, focus, panel_visible=True, prepare=Fals
     return loadout, op, presses
 
 
-def test_loadout_no_match_stops_without_pagination(monkeypatch):
-    """目标不在可见卡：立即停止，绝不翻页（没有已核验的翻页手段）。"""
+def test_loadout_no_match_without_verified_layout_stops_without_input(monkeypatch):
+    """没有可核验的画面/焦点布局时不能盲翻页，也不按 A。"""
     loadout, op, presses = _loadout_harness(
         monkeypatch,
         [('未命名方案', '6600'), ('备用', '100'), ('第三套', '200')],
@@ -461,6 +468,49 @@ def _extract_op():
     return op
 
 
+def test_anchor_prompt_missing_during_battle_hands_over_to_clear(monkeypatch):
+    """锚点被敌人锁定、交互提示消失时，不能只重试三次后放弃。"""
+    op = _extract_op()
+    op.combat = Mock()
+    op.combat.in_battle.return_value = True
+    _ocr_rows(op, [])
+    result = op.hold_anchor()
+    assert result.status == op.STATUS_CLEAR_BATTLE
+    op.combat.in_battle.assert_called_once_with(op.last_screenshot)
+    op.combat.fight.assert_not_called()
+
+
+def test_anchor_prompt_ready_during_battle_hands_over_to_clear():
+    """战斗中锚点提示仍然可见（且可能只显示 LT）时，必须先清场再长按。"""
+    op = _extract_op()
+    op.combat = Mock()
+    op.combat.in_battle.return_value = True
+    _ocr_rows(op, [{'text': '长按 LT 撤离锚点·巴哈姆特仓库', 'rect': [1300, 500, 280, 30]}])
+    result = op.hold_anchor()
+    assert result.status == op.STATUS_CLEAR_BATTLE
+    op._press_interact_hold.assert_not_called()
+
+
+def test_clear_battle_success_returns_to_anchor_verification():
+    op = _extract_op()
+    op.combat = Mock()
+    op.combat.fight.return_value = 'cleared'
+    op._game_in_foreground = Mock(return_value=True)
+    result = op.clear_battle()
+    assert result.status == '战斗已清场'
+    op.combat.fight.assert_called_once_with(op, op._game_in_foreground)
+
+
+def test_clear_battle_timeout_keeps_scene():
+    op = _extract_op()
+    op.combat = Mock()
+    op.combat.fight.return_value = 'timeout'
+    op._game_in_foreground = Mock(return_value=True)
+    result = op.clear_battle()
+    assert result.is_fail
+    assert '战斗超时' in result.status
+
+
 def _extract_with_highlight():
     op = _extract_op()
     crop = cv2.imread(str(FIXTURES / 'prompt_pickup_over_safe.webp'))
@@ -611,6 +661,21 @@ def test_hold_stops_on_cost_or_changed_interaction(message):
     assert op.hold_anchor().status == op.STATUS_UNSAFE_ANCHOR
     op._press_interact_hold.assert_called_once_with()
     op._release_interact.assert_called_once_with()
+
+
+@pytest.mark.parametrize('text, key', [
+    ('长按 LT / A 撤离锚点·高塔', 'xbox_a'),
+    ('长按 A 撤离锚点·高塔', 'xbox_a'),
+    ('长按 LT 撤离锚点·高塔', 'xbox_lt'),
+])
+def test_gamepad_hold_uses_prompt_allowed_key(text, key):
+    """提示只显示 LT（仅 LT 设置或战斗提示）时不能仍硬按 A。"""
+    op = _extract_op()
+    del op._press_interact_hold, op._release_interact
+    op.ctx.controller.btn_press.return_value = True
+    _ocr_rows(op, [{'text': text, 'rect': [1300, 500, 270, 30]}])
+    assert op.hold_anchor() == 'wait'
+    op.ctx.controller.btn_press.assert_called_once_with(key, press_time=None)
 
 
 @pytest.mark.parametrize('late_countdown', [False, True])

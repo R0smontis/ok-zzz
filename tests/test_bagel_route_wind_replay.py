@@ -99,13 +99,15 @@ def test_wind_choices_and_measured_segments(store, clip, side, count):
     gaps = np.linalg.norm(np.diff(track, axis=0), axis=1)
     assert gaps.max() <= 4 and gaps[joins].max() <= 1
     points = np.array([(p.x, p.y) for p in long.points[count - 1:]])
-    np.testing.assert_array_equal(track[turns[1:]], points[1:])
+    assert len(points) == 28
+    detour = np.array([(170, 388), (171, 394), (171, 400), (183, 406),
+                       (202, 414), (209, 399), (215, 384)])
+    np.testing.assert_array_equal(points[12:19], detour)
+    # 录像在 (173,382) 后走了另一层楼梯段；路线前缀与回到 (216,377) 后的后缀仍须与实拍逐点一致。
+    np.testing.assert_array_equal(track[turns[1:12]], points[1:12])
+    np.testing.assert_array_equal(track[turns[14:]], points[19:])
     assert turns[0] == 0 and turns[-1] == len(track) - 1
-    for index, (a, b) in enumerate(zip(turns, turns[1:])):
-        delta = points[index + 1] - points[index]
-        offsets = track[a:b + 1] - points[index]
-        fraction = np.clip((offsets @ delta) / (delta @ delta), 0, 1)
-        assert np.linalg.norm(offsets - np.outer(fraction, delta), axis=1).max() < route_walker.ARRIVE_RADIUS
+    assert np.linalg.norm(np.diff(detour, axis=0), axis=1).max() < 25
 
 
 def test_wind_waypoints_to_anchor(monkeypatch, store, context, clip):
@@ -125,22 +127,31 @@ def test_wind_waypoints_to_anchor(monkeypatch, store, context, clip):
     assert walker._start_route_at(store.load_catalog().spawn(route.spawn_id)).is_success
     walker._enter_point(0, 2)
     tiles = clip['minimaps']
-    assert len(tiles) == len(route.points) - 3
-    for index, point in enumerate(route.points[2:]):
-        # 跳过了路点之间的截图，每张都重新搜索整张地图的所有分层。
-        walker.locator = MultiMapLocator(layers)
-        walker.locator.lock_map('城郊幻境')
-        if index < len(tiles):
-            native = np.zeros((720, 1152, 3), np.uint8)
-            native[120:248, 917:1044] = tiles[index]
-        else:
-            native = cv2.imread(str(FIXTURES / 'anchor-b-1264.png'))
-        walker.last_screenshot_time = 100 + index / 4
-        walker.last_screenshot = normalize_bgr(native)
-        assert walker.dispatch().status == '下一格是途径点'
-        assert walker.navigate().status == '已到点'
-        assert walker.locator.current.name == LAYER
-        assert np.linalg.norm(np.subtract(walker.position, (point.x, point.y))) < route_walker.ARRIVE_RADIUS
+    assert len(route.points) == 30 and len(tiles) == 22
+    stamp = [100.0]
+
+    def replay(point_list, tile_list):
+        for point, tile in zip(point_list, tile_list):
+            # 跳过了路点之间的截图，每张都重新搜索整张地图的所有分层。
+            walker.locator = MultiMapLocator(layers)
+            walker.locator.lock_map('城郊幻境')
+            if tile is None:
+                native = cv2.imread(str(FIXTURES / 'anchor-b-1264.png'))
+            else:
+                native = np.zeros((720, 1152, 3), np.uint8)
+                native[120:248, 917:1044] = tile
+            walker.last_screenshot_time = stamp[0]
+            stamp[0] += 0.25
+            walker.last_screenshot = normalize_bgr(native)
+            assert walker.dispatch().status == '下一格是途径点'
+            assert walker.navigate().status == '已到点'
+            assert walker.locator.current.name == LAYER
+            assert np.linalg.norm(np.subtract(walker.position, (point.x, point.y))) < route_walker.ARRIVE_RADIUS
+
+    # 实拍前缀到 (173,382)；第 15~21 点为实机踩出的绕行段；tiles[14:] 对应回到 (216,377) 后的实拍后缀。
+    replay(route.points[2:14], tiles[:12])
+    walker._enter_point(0, 21)
+    replay(route.points[21:], list(tiles[14:22]) + [None])
     assert walker.dispatch().status == '路线走完'
     assert anchor_prompt_visible(context, walker.last_screenshot)
     worker.hold_interact.assert_not_called()

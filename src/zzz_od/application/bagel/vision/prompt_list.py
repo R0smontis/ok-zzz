@@ -210,6 +210,8 @@ class PromptFrame:
         if not 460 <= y <= 730:
             return None
         text = self.text_at(y)
+        if '小拾' in text or '拾遗' in text:
+            return PromptRow(y, 'lost_item', text)
         if is_anchor_text(text) or any(word in text for word in _SPECIAL_ACTIONS):
             return PromptRow(y, 'unknown', text)
         for icon, kind in (('searched_icon', 'searched'), ('card_key_icon', 'card_reader'),

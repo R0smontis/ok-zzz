@@ -817,6 +817,27 @@ def test_live_incident_frames_pass_their_gates_through_the_real_ocr(real_ocr):
     assert result_title(op, warehouse) is None  # 仓库页不再补按 A
 
 
+def test_record_keyboard_hud_reaches_pad_exit_through_real_ocr(real_ocr):
+    """2026-12-17 live record: foreground keys switch the HUD to keyboard (Space).
+
+    Recording saves the route, then BagelExit still runs in pad-driven mode; it must
+    recognize the keyboard HUD and press Start instead of timing out.
+    """
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+    from src.navigation.bagel import field_visible
+    ctx = _operation('常规').ctx
+    ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    ctx.screen_loader.get_area.return_value = None
+    ctx.controller.frame_geometry = {'source': [1920, 1080]}
+    op = _exit(ctx)
+    shot = cv2.cvtColor(cv2.imread(str(FIXTURES / 'p18-record-keyboard-hud.png')), cv2.COLOR_BGR2RGB)
+    assert field_visible(op, shot)
+    op.last_screenshot = shot
+    assert op.in_run_hud()
+    assert op.open_menu().result == R.WAIT
+    assert [c.args[0] for c in ctx.controller.btn_press.call_args_list] == ['xbox_start']
+
+
 def test_open_hub_leaves_the_settlement_warehouse_the_startup_recovery_stopped_at():
     """2026-11-25 19:14 live: after the leftover run was exited, the hub step pressed B 60 times.
 
@@ -1205,7 +1226,7 @@ def test_store_pad_transfer_dispatch(monkeypatch):
     monkeypatch.setattr(store_mod.time, 'sleep', lambda *_: None)
     pad_calls = []
 
-    def fake_pad(ctx_arg, target, centers, rows, *, screenshot, press):
+    def fake_pad(ctx_arg, target, centers, rows, *, screenshot, press, **kwargs):
         pad_calls.append((target, rows))
         return True, None
 
@@ -1677,7 +1698,7 @@ def test_pad_deposit_long_presses_a_when_safe_box_has_items(monkeypatch, empty_w
     monkeypatch.setattr(deposit, '_warehouse_ready', lambda: True)
     monkeypatch.setattr(deposit, '_safe_count', lambda: 1)
     monkeypatch.setattr(deposit, '_warehouse_pair', lambda: (27, 70))
-    monkeypatch.setattr(deposit, '_close_mimic_notice', lambda: None)
+    monkeypatch.setattr(deposit, '_close_settlement_notice', lambda: None)
     result = deposit.prepare_and_click()
     assert result.is_success and result.status == '放入仓库'
     ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=DEPOSIT_PAD_HOLD_SECONDS)
@@ -1694,7 +1715,7 @@ def test_pad_deposit_long_presses_a_when_safe_box_has_items(monkeypatch, empty_w
     monkeypatch.setattr(deposit2, '_warehouse_ready', lambda: True)
     monkeypatch.setattr(deposit2, '_safe_count', lambda: 0)
     monkeypatch.setattr(deposit2, '_warehouse_pair', lambda: (27, 70))
-    monkeypatch.setattr(deposit2, '_close_mimic_notice', lambda: None)
+    monkeypatch.setattr(deposit2, '_close_settlement_notice', lambda: None)
     result2 = deposit2.prepare_and_click()
     assert result2.status == BagelDeposit.STATUS_EMPTY
     ctx.controller.btn_press.assert_not_called()
@@ -1714,7 +1735,7 @@ def test_pad_deposit_represses_when_items_remain(monkeypatch, empty_warehouse_ba
     monkeypatch.setattr(deposit, '_warehouse_ready', lambda: True)
     monkeypatch.setattr(deposit, '_safe_count', lambda: 1)
     monkeypatch.setattr(deposit, '_warehouse_pair', lambda: (27, 70))
-    monkeypatch.setattr(deposit, '_close_mimic_notice', lambda: None)
+    monkeypatch.setattr(deposit, '_close_settlement_notice', lambda: None)
     result = deposit.confirm_cleared()
     assert result.result == R.RETRY
     ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=DEPOSIT_PAD_HOLD_SECONDS)
@@ -1724,7 +1745,7 @@ def test_pad_deposit_represses_when_items_remain(monkeypatch, empty_warehouse_ba
 def test_deposit_rejects_capacity_change_and_resets_remaining_confirmation(empty_warehouse_backpack):
     op = BagelDeposit(_operation('常规').ctx, return_on_remaining=True)
     op._after_round_wait = Mock()
-    op._close_mimic_notice = Mock(return_value=None)
+    op._close_settlement_notice = Mock(return_value=None)
     op._warehouse_ready = Mock(return_value=True)
     op._safe_count = Mock(side_effect=[1, 1, 1])
     op._warehouse_pair = Mock(side_effect=[(27, 70), (70, 80), (70, 70)])
@@ -1743,7 +1764,7 @@ def test_deposit_confirmation_restarts_after_pause(empty_warehouse_backpack):
     op.backpack_before = (0, 15)
     op.safe_before, op.warehouse_before, op._capacity_before = 1, 70, 70
     op._after_round_wait = Mock()
-    op._close_mimic_notice = Mock(return_value=None)
+    op._close_settlement_notice = Mock(return_value=None)
     op._warehouse_ready = Mock(return_value=True)
     op._safe_count = Mock(return_value=1)
     op._warehouse_pair = Mock(return_value=(70, 70))
@@ -1763,7 +1784,7 @@ def test_deposit_confirmation_restarts_after_pause(empty_warehouse_backpack):
 def test_deposit_requires_new_frame_and_consistent_counts(pair, remaining, expected, empty_warehouse_backpack):
     op = BagelDeposit(_operation('常规').ctx)
     op._after_round_wait = Mock()
-    op._close_mimic_notice = Mock(return_value=None)
+    op._close_settlement_notice = Mock(return_value=None)
     op._warehouse_ready = Mock(return_value=True)
     op._warehouse_pair = Mock(side_effect=[(27, 70), pair])
     op._safe_count = Mock(side_effect=[1, remaining])
@@ -1785,7 +1806,7 @@ def test_deposit_repeated_frame_does_not_confirm_remaining(empty_warehouse_backp
     op = BagelDeposit(_operation('常规').ctx, return_on_remaining=True)
     op.backpack_before = (0, 15)
     op._after_round_wait = Mock()
-    op._close_mimic_notice = Mock(return_value=None)
+    op._close_settlement_notice = Mock(return_value=None)
     op._warehouse_ready = Mock(return_value=True)
     op._warehouse_pair = Mock(return_value=(70, 70))
     op._safe_count = Mock(return_value=1)
@@ -1827,7 +1848,7 @@ def test_organize_pad_transfer_uses_focus_navigation(monkeypatch):
     ctx.controller.screenshot.return_value = (100.0, np.zeros((1080, 1920, 3), np.uint8))
     pad_calls = []
 
-    def fake_pad(ctx_arg, target, centers, rows, *, screenshot, press):
+    def fake_pad(ctx_arg, target, centers, rows, *, screenshot, press, **kwargs):
         pad_calls.append((target, centers, rows))
         return True, None
 
@@ -1911,7 +1932,7 @@ def test_pad_transfer_discards_interrupted_navigation(monkeypatch, backpack, int
     send = Mock(return_value=True)
     monkeypatch.setattr(gamepad, 'press', send)
 
-    def navigate(*args, screenshot, press):
+    def navigate(*args, screenshot, press, **kwargs):
         assert press('r_thumb')
         if interrupt == 'stop':
             ctx.run_context.is_context_running = False
@@ -1980,6 +2001,41 @@ def test_settlement_during_final_organize_skips_anchor(monkeypatch, defeated):
         assert result.is_success
         app._record_round_income.assert_called_once_with(read_hud=False)
         exit_game.return_value.execute.assert_called_once()
+
+
+def test_extract_mode_organizer_failure_still_attempts_anchor(monkeypatch):
+    """撤离局途中被战斗锁住背包打不开时，整理失败不应挡住锚点撤离。"""
+    from onedragon.base.operation.operation_base import OperationResult
+    from onedragon.base.operation.operation_round_result import OperationRoundResult
+    from zzz_od.application.bagel import bagel_app
+    from zzz_od.application.bagel.operation import extract
+    from zzz_od.application.bagel.route.route_walker import BagelRouteWalker
+
+    ctx = _operation('常规').ctx
+    config = SimpleNamespace(is_record=False, blueprint_priority=True, uses_loadout=True)
+    app = bagel_app.BagelApp(ctx, config, None)
+    app._after_round_wait = Mock()
+    app._previous_round_result = OperationRoundResult(R.SUCCESS, status=BagelRouteWalker.STATUS_DONE)
+    app._round_needs_organize = True
+    app._record_round_income = Mock()
+    organizer = Mock()
+    organizer.return_value.execute.return_value = OperationResult(False, '背包页不在画面内')
+    monkeypatch.setattr(bagel_app, 'BagelOrganizeBackpack', organizer)
+    extractor = Mock()
+    extractor.execute.return_value = OperationResult(True, '倒计时已出现')
+    monkeypatch.setattr(extract, 'BagelExtract', Mock(return_value=extractor))
+    monkeypatch.setattr(bagel_app, 'release_flow_inputs', Mock())
+    exit_game = Mock()
+    exit_game.return_value.execute.return_value = OperationResult(True, '已继续结算')
+    monkeypatch.setattr(bagel_app, 'BagelExit', exit_game)
+
+    result = app.exit_after_success()
+
+    assert result.is_success
+    organizer.return_value.execute.assert_called_once()
+    extractor.execute.assert_called_once()
+    exit_game.assert_called_once_with(ctx, settlement_only=True)
+    app._record_round_income.assert_called_once_with(read_hud=False)
 
 
 def test_keyboard_settlement_recognizes_victory_and_preserves_legacy_defeat():

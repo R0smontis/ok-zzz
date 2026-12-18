@@ -46,6 +46,7 @@ class LiveError(ValueError):
 
 
 LEASE_SECONDS = 60
+FRAME_INTERVAL = .1  # Debug stream only; recognition runs on its own clock.
 COMMANDS = ('acquire', 'release', 'heartbeat', 'analyze', 'click', 'drag', 'scroll',
             'key', 'action', 'task_start', 'task_pause', 'task_resume', 'task_stop')
 
@@ -68,7 +69,7 @@ class LiveLog(logging.Handler):
 
 
 class LiveDebugService:
-    def __init__(self, adapter, folder, interval=.25):
+    def __init__(self, adapter, folder, interval=FRAME_INTERVAL):
         self.adapter = adapter
         self.folder = Path(folder)
         self.interval = interval
@@ -219,9 +220,8 @@ class LiveDebugService:
         with self.lock:
             if self.frames and captured_at <= self.frames[-1]['captured_at']:
                 return False
-            # Debug preview needs 10 FPS; recognition keeps its own rate.
             return not (self.frames and self.frames[-1]['hwnd'] == hwnd
-                        and captured_at - self.frames[-1]['captured_at'] < .1)
+                        and captured_at - self.frames[-1]['captured_at'] < FRAME_INTERVAL)
 
     def frame(self, frame_id=None):
         with self.lock:
@@ -285,12 +285,19 @@ class LiveDebugService:
         return data, item['id']
 
     def _monitor(self):
+        next_snapshot = 0.0
+        previous_target = None
         while not self.stop_event.is_set():
             try:
-                snapshot = self.adapter.snapshot()
-                with self.lock:
-                    self.runtime = {**snapshot, 'observed_at': time.time()}
                 target = self.adapter.target()
+                # Refresh target changes immediately; ordinary frames need no task introspection.
+                identity = (target.get('hwnd'), target.get('geometry'))
+                if identity != previous_target or time.monotonic() >= next_snapshot:
+                    snapshot = self.adapter.snapshot()
+                    with self.lock:
+                        self.runtime = {**snapshot, 'observed_at': time.time()}
+                    previous_target = identity
+                    next_snapshot = time.monotonic() + .25
                 if not target.get('hwnd'):
                     with self.lock:
                         self.frames.clear()

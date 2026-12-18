@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .item_vision import ITEM_TYPE_OTHER
 from .search_panel import fresh_search_frame
 from .slots import (
     SLOT_EMPTY,
@@ -81,8 +80,6 @@ class BagelSearchProgress:
         ready: list[BagelSlotMark] = []
         for mark in marks:
             if mark.index in self.handled or self.states[mark.index] != SLOT_ITEM:
-                continue
-            if mark.item_type == ITEM_TYPE_OTHER:
                 continue
             identity = (mark.item_type, mark.quality)
             current[mark.index] = identity

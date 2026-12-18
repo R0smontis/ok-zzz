@@ -59,7 +59,7 @@ HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             (
                 '选择路线',
                 '按当前地图和难度选择路线。撤离和战斗需要后台手柄，指定路线或各出生点的开启路线都须以撤离点收尾。'
-                '请使用打开预设面板时可见且名称唯一的预设组合。',
+                '预设留空时，撤离须零携带，常规战斗须预先开启游戏助战物资。困难战斗须填唯一的预设名。',
             ),
         ),
     ),
@@ -148,7 +148,7 @@ HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ),
             (
                 '每次入场前',
-                '跑刀须零携带，开房卡只允许安全箱带一张门禁卡。撤离和战斗套用预设后须有装备，两个容器均为空。'
+                '跑刀和无预设撤离须零携带，开房卡只允许安全箱带一张门禁卡。套用预设后须有装备，两个容器均为空。'
                 '高危需连续两次在新画面读到零投资。常规或困难出现投资页时停止。',
             ),
             ('从局内启动', '只接续已结算的对局。检测到对局进行中、暂停菜单或投资页时停止。'),
@@ -172,7 +172,7 @@ HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ),
             ('空箱', '背包和安全箱均空时跳过出售，仍核对仓库容量。连续 3 次空箱结算后停止重开。'),
             ('出生点重选', '跑刀和开房卡未命中路线不计失败。连续 4 局未命中后返回入口并停止重开。'),
-            ('人工接管', '撤离和战斗未命中路线、时间不足或撤离未确认时停止输入。游戏倒计时可能继续，请及时接管。'),
+            ('人工接管', '带预设未命中路线、撤离时间不足或撤离未确认时停止输入。游戏倒计时可能继续，请及时接管。'),
             (
                 '操作失败',
                 '退出、入仓、出售或返回失败时，程序立即停止，不再重开。请先查看日志中的停止原因。',
@@ -213,10 +213,27 @@ def log_start(config: BagelConfig, room_name: str | None = None) -> None:
             limit,
             config.max_consecutive_failures,
         )
+        if config.is_red_collection:
+            log.info(
+                '红色品质收集模式：只把红色（Z）品质物品放入安全箱；其他品质跳过，随全部拾取进背包并在退出时丢失。'
+            )
     log.info(
         '蓝图优先：%s。仅影响局内入箱，仓库出售按当前方案执行。',
         '开启' if config.blueprint_priority else '关闭',
     )
+    minimum = getattr(config, 'min_profit', 0) or 0
+    if minimum > 0:
+        log.info(
+            '最低收益：%s。安全箱带出物资价值达到该值才正常退出或撤离；未达标或价值未核实时停止并保留局内现场。',
+            f'{minimum:,}',
+        )
+    target = getattr(config, 'target_profit', 0) or 0
+    if target > 0:
+        log.info(
+            '目标收益：%s 金币。仅累计成功入仓局的安全箱已核实带出价值，达到后任务才正常结束；'
+            '未核实价值不计入，设置后不再按成功局数上限结束。',
+            f'{target:,}',
+        )
     if config.auto_clean_warehouse:
         log.info(
             '出售间隔：%s 次非空入仓；正常达到成功上限时补卖。计数不跨任务。',
@@ -253,11 +270,18 @@ def log_start(config: BagelConfig, room_name: str | None = None) -> None:
     )
     log.info('%s启动时若有未结算对局，请先手动处理。', LOADOUT_HINT)
     if config.uses_loadout:
-        log.info('%s模式使用预设「%s」。未命中撤离路线、时间不足或撤离未确认时，请及时接管，游戏可能继续计时。',
-                 '战斗' if config.is_combat else '撤离', config.loadout_preset)
+        if config.loadout_preset:
+            log.info('%s模式使用预设「%s」。未命中撤离路线、时间不足或撤离未确认时，请及时接管，游戏可能继续计时。',
+                     '战斗' if config.is_combat else '撤离', config.loadout_preset)
+        elif config.is_combat:
+            log.info('常规战斗只使用游戏助战物资；发现自有装备、未启用助战或容器非空时停止。')
+        else:
+            log.info('撤离模式零携带入场。未命中路线时退出重选，时间不足或撤离未确认时停止输入。')
         return
     if config.is_keycard:
         log.info('开房卡模式只允许安全箱携带一张门禁卡。')
+    elif config.is_red_collection:
+        log.info('红色品质收集模式须核对零携带。')
     else:
         log.info('跑刀模式须核对零携带。')
     if config.run_difficulty == DIFFICULTY_HAZARD:

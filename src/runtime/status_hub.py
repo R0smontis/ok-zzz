@@ -27,6 +27,8 @@ class StatusHub:
         self._times = {}
         self._listeners = []
         self._sequence = 0
+        self._pinned = None
+        self._pinned_until = 0.0
 
     def snapshot(self):
         listeners = ()
@@ -64,20 +66,30 @@ class StatusHub:
                     self._listeners.remove(listener)
         return unsubscribe
 
-    def publish(self, kind, message, *, task='', phase='', state=''):
+    def publish(self, kind, message, *, task='', phase='', state='', pin_seconds=0.0):
+        """发布一条状态；``pin_seconds`` 大于 0 时钉在状态栏短暂保留。"""
         if not message:
             return None
         now = self.clock()
         kind, message = str(kind)[:80], str(message).replace('\n', ' ')[:140]
         task, phase, state = (str(value or '')[:60] for value in (task, phase, state))
+        try:
+            pin = max(0.0, float(pin_seconds or 0.0))
+        except (TypeError, ValueError):
+            pin = 0.0
         with self._lock:
             previous = self._latest
             key = (kind, task)
-            if previous is not None and (previous.kind, previous.message, previous.task,
-                                         previous.phase, previous.state) == (kind, message, task, phase, state):
+            same = previous is not None and (
+                previous.kind, previous.message, previous.task, previous.phase, previous.state
+            ) == (kind, message, task, phase, state)
+            if same:
+                if pin > 0 and previous is not None:
+                    self._pinned = previous
+                    self._pinned_until = now + pin
                 self._pending = None
                 return None
-            if now - self._times.get(key, -float('inf')) < self.interval:
+            if pin <= 0 and now - self._times.get(key, -float('inf')) < self.interval:
                 # Do not lose a one-off final phase merely because it arrived inside the
                 # throttle interval. The GUI's bounded-rate poll flushes the latest value.
                 self._pending = (kind, message, task, phase, state, now)
@@ -89,15 +101,29 @@ class StatusHub:
             self._sequence += 1
             status = RuntimeStatus(self._sequence, now, kind, message, task, phase, state)
             self._latest = status
+            if pin > 0:
+                self._pinned = status
+                self._pinned_until = now + pin
             listeners = tuple(self._listeners)
         self._notify(listeners, status)
         return status
+
+    def current(self):
+        """状态栏当前应显示的状态：未过期的钉选状态优先于普通最新日志。"""
+        with self._lock:
+            pinned = self._pinned
+            if pinned is not None and self.clock() >= self._pinned_until:
+                self._pinned = None
+                pinned = None
+        return pinned if pinned is not None else self.snapshot()
 
     def clear(self):
         with self._lock:
             self._latest = None
             self._pending = None
             self._times.clear()
+            self._pinned = None
+            self._pinned_until = 0.0
 
 
 status_hub = StatusHub()
@@ -146,7 +172,7 @@ def _start_timer(card):
     timer.setInterval(250)
 
     def refresh():
-        latest = status_hub.snapshot()
+        latest = status_hub.current()
         sequence = latest.sequence if latest is not None else None
         if (sequence != getattr(card, '_zzz_status_sequence', None)
                 or _active_status(card, _executor()) != getattr(card, '_zzz_status_active', None)):
@@ -176,7 +202,7 @@ def _augment_start_card(start_card):
         result = original(card, *args, **kwargs)
         if getattr(card, '_zzz_status_timer', None) is None:
             card._zzz_status_timer = _start_timer(card)
-        latest = status_hub.snapshot()
+        latest = status_hub.current()
         card._zzz_status_sequence = latest.sequence if latest is not None else None
         card._zzz_status_base = title_label.text()
         card._zzz_status_active = _active_status(card, _executor())

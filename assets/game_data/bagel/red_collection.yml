@@ -1,0 +1,721 @@
+# 贝果红色品质物品收集资料库（3.4.0）
+# availability: collectible=当前可收集；out_of_print=已绝版；not_pickable=非局内拾取
+version: 1
+game_version: 3.4.0
+season: '4'
+checked_at: '2026-12-17'
+rules:
+  collectible: 当前版本仍可获取且在局内拾取/触发的红色物品，计入收集清单
+  out_of_print: 限时活动结束、已绝版，不计入当前收集清单
+  not_pickable: 合成、制造、商店等非局内拾取的物品，不计入收集清单
+excluded_categories:
+  代理人武备: 图鉴中的红色武备为制造/养成装备，无法在局内直接拾取，整类不计入清单
+  队伍装备: 图鉴中的红色队伍装备为制造/养成装备，无法在局内直接拾取，整类不计入清单
+items:
+- id: 4360003
+  name: 辉瓷戒指
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360010
+  name: 观测数据球
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 在困难、高危难度通过数据回收事件获得
+- id: 4360011
+  name: 《星徽骑士典藏版》
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360012
+  name: 《杜拉罕的微笑》
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  - 雅努斯幻境
+  source: 在困难、高危难度的任意空洞搜索获得
+- id: 4360013
+  name: 《苦情慢歌》
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在困难、高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360014
+  name: 挂饰「蝉」
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在困难、高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360015
+  name: 调频电视
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  - 雅努斯幻境
+  source: 在困难、高危难度的任意空洞搜索获得
+- id: 4360016
+  name: 金卡带游戏机
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  - 雅努斯幻境
+  source: 在困难、高危难度的任意空洞搜索获得
+- id: 4360017
+  name: 金摆件·布思考
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360018
+  name: 金摆件·思考布
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在困难、高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360019
+  name: 纯金冰淇淋
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  - 雅努斯幻境
+  source: 在困难、高危难度的任意空洞搜索获得
+- id: 4360020
+  name: 猎犬遗骸
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  - 雅努斯幻境
+  source: 在困难、高危难度任意空洞击败猎犬·乌利迪姆获得
+- id: 4360021
+  name: 金摆件·王下一桶
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 在困难、高危难度开启垃圾桶容器获得
+- id: 4360031
+  name: 燃油汽水摆件
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360032
+  name: 脆皮煎饺摆件
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  - 雅努斯幻境
+  source: 在困难、高危难度的任意空洞搜索获得
+- id: 4360033
+  name: 奶油布丁摆件
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在困难、高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360034
+  name: 嗯呢钟（午夜黑）
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在困难、高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360035
+  name: 嗯呢钟（白昼橙）
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360036
+  name: 邦哥大（檀木黑）
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 在困难、高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360037
+  name: 邦哥大（象牙白）
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 在困难、高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360041
+  name: 红宝石戒指
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在困难、高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360042
+  name: 挂饰「血蝉」
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360043
+  name: 嗯呢钟（霜晓白）
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360044
+  name: 邦哥大（琥珀橙）
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在困难、高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360045
+  name: 闭路电视
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  - 雅努斯幻境
+  source: 在困难、高危难度的任意空洞搜索获得
+- id: 4360047
+  name: 星徽骑士变身器·雷欧
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  - 雅努斯幻境
+  source: 在高危难度的任意空洞搜索获得
+- id: 4360048
+  name: 午后茶歇·小咪发箍
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360049
+  name: 绯红摇滚·天琴座之星
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360050
+  name: 月夜密语·柔声面纱
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360051
+  name: 绒耳寒枝·叮铃踝环
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360052
+  name: 纪念邮票·丹
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360053
+  name: 纪念邮票·维克
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360054
+  name: 星徽骑士变身器·金牛
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境击败多佩冈亚·星徽·比利获得
+- id: 4360055
+  name: 星徽骑士变身器·射手
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境击败多佩冈亚·星徽·比利获得
+- id: 4360056
+  name: 星徽骑士变身器·？黑洞？
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境击败多佩冈亚·星徽·比利获得
+- id: 4360057
+  name: 红烧牛肉布摆件
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360058
+  name: 鲜虾鱼板布摆件
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在困难、高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360059
+  name: 香菇炖鸡布摆件
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360060
+  name: 酸菜布摆件
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在困难、高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360061
+  name: 祖母绿
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360062
+  name: 黄玉
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360063
+  name: 红宝石
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360064
+  name: 海蓝宝石
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360065
+  name: 封存资料·帕帕戈
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360066
+  name: 封存资料·黑水基地
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在困难、高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360067
+  name: 封存资料·以骸机械
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360068
+  name: 封存资料·绝密
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在困难、高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360102
+  name: 纪念邮票·挽昼
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360103
+  name: 纪念邮票·乔伊斯
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360104
+  name: 辉瓷盘摆件·清正有节
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在困难、高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360105
+  name: 辉瓷盘摆件·空谷幽兰
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360106
+  name: 辉瓷盘摆件·傲雪凌霜
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在困难、高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360107
+  name: 辉瓷盘摆件·孤芳自赏
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在困难、高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360112
+  name: 焦点相机·海滨丽影
+  category: valuable
+  availability: collectible
+  maps:
+  - 黑水基地
+  source: 在困难、高危难度的黑水基地搜索获得
+- id: 4360113
+  name: 焦点相机·暗夜快门
+  category: valuable
+  availability: collectible
+  maps:
+  - 黑水基地
+  source: 在困难、高危难度的黑水基地搜索获得
+- id: 4360114
+  name: 焦点相机·朱明满堂
+  category: valuable
+  availability: collectible
+  maps:
+  - 黑水基地
+  source: 在困难、高危难度的黑水基地搜索获得
+- id: 4360115
+  name: 焦点相机·采青踏春
+  category: valuable
+  availability: collectible
+  maps:
+  - 黑水基地
+  source: 在困难、高危难度的黑水基地搜索获得
+- id: 4360119
+  name: 邦布牌·恶魔
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  - 雅努斯幻境
+  source: 在高危难度任意空洞，通过拾取X、Y、Z三枚拟态单质合成获得
+- id: 4360120
+  name: 邦布牌·天使
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  - 雅努斯幻境
+  source: 在高危难度任意空洞，通过拾取X、Y、Z三枚拟态单质合成获得
+- id: 4360121
+  name: 摆件·恶魔布
+  category: valuable
+  availability: out_of_print
+  maps: []
+  source: S3赛季限时活动「古怪试炼」奖励，活动结束已绝版
+- id: 4360122
+  name: 摆件·天使布
+  category: valuable
+  availability: out_of_print
+  maps: []
+  source: S3赛季限时活动「古怪试炼」奖励，活动结束已绝版
+- id: 4360123
+  name: 摆件·胆小布
+  category: valuable
+  availability: out_of_print
+  maps: []
+  source: S3赛季限时活动「古怪试炼」奖励，活动结束已绝版
+- id: 4360124
+  name: 摆件·古怪萝卜
+  category: valuable
+  availability: out_of_print
+  maps: []
+  source: S3赛季限时活动「古怪试炼」奖励，活动结束已绝版
+- id: 4360125
+  name: 挂饰·百兽之王
+  category: valuable
+  availability: out_of_print
+  maps: []
+  source: S3赛季限时活动「古怪试炼」奖励，活动结束已绝版
+- id: 4360126
+  name: 玩偶·小光布
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 在高危难度的雅努斯幻境搜索获得（主要获取方式）
+- id: 4360127
+  name: 玩偶·仪玄布
+  category: valuable
+  availability: collectible
+  maps:
+  - 城郊幻境
+  source: 在高危难度的城郊幻境搜索获得（主要获取方式）
+- id: 4360129
+  name: 高速迷宫存盘
+  category: valuable
+  availability: not_pickable
+  maps: []
+  source: 在解算中心以「常规迷宫存盘」合成，不是局内拾取
+- id: 4360130
+  name: 金摆件·招财纳福
+  category: valuable
+  availability: collectible
+  maps:
+  - 拉力调查
+  source: 在「拉力调查模式」中搜索获得
+- id: 4360131
+  name: 金摆件·布理布财
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360132
+  name: 金摆件·布思布考
+  category: valuable
+  availability: collectible
+  maps:
+  - 黑水基地
+  source: 在困难、高危难度的黑水基地搜索获得
+- id: 4360133
+  name: 《戴珍珠耳环的邦布》
+  category: valuable
+  availability: collectible
+  maps:
+  - 黑水基地
+  source: 在困难、高危难度的黑水基地搜索获得
+- id: 4360134
+  name: 《拾萝布》
+  category: valuable
+  availability: collectible
+  maps:
+  - 黑水基地
+  source: 在困难、高危难度的黑水基地搜索获得
+- id: 4360136
+  name: 不死祝福·回生胶囊
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360137
+  name: 寒锋执罚·天网收缚
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360138
+  name: 破晓残昼·无摧坚盾
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360139
+  name: 挂钟·安眠骑士
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360142
+  name: 空洞探索者奖章
+  category: valuable
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  - 城郊幻境
+  - 黑水基地
+  source: 在困难、高危难度的任意空洞搜索获得
+- id: 4360143
+  name: 玩偶·菲欧布
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360144
+  name: 玩偶·挽昼布
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360145
+  name: 玩偶·蕾米布
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360146
+  name: 玩偶·雅雅布
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360147
+  name: 玩偶·艾鲨布
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360156
+  name: 羊脂白玉
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360157
+  name: 天青碧玉
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360158
+  name: 月牙金玉
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 当前版本局内可获取（3.4 新增）
+- id: 4360159
+  name: 玄墨黑玉
+  category: valuable
+  availability: collectible
+  maps:
+  - 黑水基地
+  source: 在困难、高危难度的黑水基地搜索获得
+- id: 4363502
+  name: 稳定萝卜
+  category: valuable
+  availability: collectible
+  maps: []
+  source: 在困难、高危难度通过萝卜稳运事件获得
+- id: 4363503
+  name: 未知贵重物品
+  category: valuable
+  availability: not_pickable
+  maps: []
+  source: 占位物品/无确认获取方式
+- id: 4340301
+  name: 巴哈姆特仓库二层
+  category: keycard
+  availability: collectible
+  maps: []
+  source: 局内公文包/散落物可拾取的门禁卡
+- id: 4340302
+  name: 光映中心顶层会议室
+  category: keycard
+  availability: collectible
+  maps: []
+  source: 局内公文包/散落物可拾取的门禁卡
+- id: 4340214
+  name: 中层供电中心设备间
+  category: keycard
+  availability: collectible
+  maps:
+  - 黑水基地
+  source: 局内公文包/散落物可拾取的门禁卡
+- id: 4340216
+  name: 顶层专用电梯
+  category: keycard
+  availability: collectible
+  maps:
+  - 黑水基地
+  source: 局内公文包/散落物可拾取的门禁卡
+- id: 4340218
+  name: 顶层「魂龛」主机区
+  category: keycard
+  availability: collectible
+  maps:
+  - 黑水基地
+  source: 局内公文包/散落物可拾取的门禁卡
+- id: 4334403
+  name: 骸影·焚昼余火
+  category: tactical
+  availability: not_pickable
+  maps: []
+  source: 通过局内蓝图在智造工坊制造，非局内直接拾取
+- id: 4334404
+  name: 骸影·太初梦魇
+  category: tactical
+  availability: collectible
+  maps:
+  - 雅努斯幻境
+  source: 局内普通箱子可开出（2026-12-17 雅努斯幻境高危普通箱子实机确认；原资料误标为仅智造工坊制造）
+- id: 4334406
+  name: 骸影·征服者
+  category: tactical
+  availability: not_pickable
+  maps: []
+  source: 通过局内蓝图在智造工坊制造，非局内直接拾取
+- id: 4334501
+  name: 支援信标·仪玄
+  category: tactical
+  availability: not_pickable
+  maps: []
+  source: 通过局内蓝图在智造工坊制造，非局内直接拾取
+- id: 4334502
+  name: 支援信标·琉音
+  category: tactical
+  availability: not_pickable
+  maps: []
+  source: 通过局内蓝图在智造工坊制造，非局内直接拾取
+- id: 4334503
+  name: 支援信标·艾莲
+  category: tactical
+  availability: not_pickable
+  maps: []
+  source: 通过局内蓝图在智造工坊制造，非局内直接拾取
+- id: 4334504
+  name: 支援信标·薇薇安
+  category: tactical
+  availability: not_pickable
+  maps: []
+  source: 通过局内蓝图在智造工坊制造，非局内直接拾取
+- id: 4334505
+  name: 支援信标·蕾米埃尔
+  category: tactical
+  availability: not_pickable
+  maps: []
+  source: 通过局内蓝图在智造工坊制造，非局内直接拾取
+- id: 4334506
+  name: 支援信标·浅羽悠真
+  category: tactical
+  availability: not_pickable
+  maps: []
+  source: 通过局内蓝图在智造工坊制造，非局内直接拾取
+- id: 4334507
+  name: 支援信标·橘福福
+  category: tactical
+  availability: not_pickable
+  maps: []
+  source: 通过局内蓝图在智造工坊制造，非局内直接拾取
+- id: 4334508
+  name: 支援信标·挽昼
+  category: tactical
+  availability: not_pickable
+  maps: []
+  source: 通过局内蓝图在智造工坊制造，非局内直接拾取
+- id: 4334509
+  name: 特制支援信标·仪玄
+  category: tactical
+  availability: not_pickable
+  maps: []
+  source: 通过局内蓝图在智造工坊制造，非局内直接拾取

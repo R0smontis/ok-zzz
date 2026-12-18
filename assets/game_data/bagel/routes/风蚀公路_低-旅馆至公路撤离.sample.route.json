@@ -89,14 +89,44 @@
    "kind": "beacon"
   },
   {
-   "x": 186,
-   "y": 398,
+   "x": 170,
+   "y": 388,
    "layer": "城郊幻境/Custom3",
    "kind": "beacon"
   },
   {
-   "x": 193,
+   "x": 171,
+   "y": 394,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 171,
+   "y": 400,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 183,
+   "y": 406,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 202,
+   "y": 414,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 209,
    "y": 399,
+   "layer": "城郊幻境/Custom3",
+   "kind": "beacon"
+  },
+  {
+   "x": 215,
+   "y": 384,
    "layer": "城郊幻境/Custom3",
    "kind": "beacon"
   },

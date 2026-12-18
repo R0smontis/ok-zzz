@@ -7,13 +7,15 @@
 实机证据见 `p12-preset-panel` 和 `preset-169-*` 夹具。
 
 - 备战页长按 X 1 秒打开预设面板（``open_presets``，已实现并实测）。
-- 面板横向排列最多 3 张卡；页脚键帽是 **A 应用预设 / Y 覆盖预设 / B 返回**。
+- 面板横向排列最多 5 张卡（实机 ``5/5``），初始可见前三张；2026-12-18 实机核实
+  dpad_right 可逐张向右并触发横移：第 4 张在横移后右侧，第 5 张再横移后位于右侧。
+  页脚键帽是 **A 应用预设 / Y 覆盖预设 / B 返回**。
   **Y 覆盖预设会改写存档方案，自动化绝不按 Y。**
 - 卡头左侧的 ``LS`` 键帽旁边是铅笔图标——**LS 是改名键**，不是翻页键。
   改名会改写存档方案名称，自动化绝不按 LS。
 - 标题 ``预设组合(2/5)`` 的括号数字含义没有证据（可能是页数也可能是件数），
-  **不能当作可翻页的依据**；面板没有任何已核验的翻页手段。
-  因此预设不在当前可见卡片里时只能停止，要求用户把目标预设排到可见位置。
+  **不能当作可翻页的依据**；初始三张无目标时只按核验后的 dpad_right 最多 4 步
+  查找第 4/5 张，每步核验焦点与卡片连续性；仍找不到或布局读不出时停止。
 
 **焦点和换装核对**
 
@@ -50,6 +52,8 @@ _STEP_WAIT: float = 0.6
 _APPLY_CLOSE_TIMEOUT: float = 10.0
 #: 可见的三张卡之间最多移动两步。
 _CARD_FOCUS_STEP_LIMIT: int = 2
+#: 五张预设卡从第一张到第五张最多四步；仅用于逐帧核验的隐藏卡查找。
+_PRESET_SEARCH_STEP_LIMIT: int = 4
 # 16:9 手柄备战页，依次为三格武备和前两格装备的耐久图标中心。背包装备显示 ∞。
 _DURABILITY_ICONS = ((1331, 389), (1331, 594), (1331, 799), (1502, 340), (1613, 340))
 
@@ -77,11 +81,11 @@ def _durability_reading(op, screen, index: int) -> tuple[int, int] | None:
     return (current, maximum) if current <= maximum else None
 
 
-def _card_equipment(op, screen, index: int):
+def _card_equipment(op, screen, index: int, left: int | None = None):
     """空槽保留位置，已占槽保存图标中心，道具额外核实数量。"""
     from src.navigation.bagel import preset_item_quantity, preset_slot_centers
     icons, counts = [], []
-    for slot, center in enumerate(preset_slot_centers(op, index)):
+    for slot, center in enumerate(preset_slot_centers(op, index, left)):
         occupied = carried_slot_state(screen, center)
         if occupied is None:
             return None
@@ -97,7 +101,8 @@ def _card_equipment(op, screen, index: int):
 def _same_icon(icon: MatLike, area: MatLike) -> bool:
     """P12 隐匿道具在卡面与备战页的缩放约为 1.1，必须保留图标颜色差异。"""
     # 16:9 实帧的武备和道具还分别匹配 51、52、53 像素模板。
-    for scale in (1.1, 1.0, 51 / 48, 52 / 48, 53 / 48, 1.05, 1.15):
+    # 背包图案在 1.10 附近仍有轻微缩放误差，补齐 1.09 档避免临界误判。
+    for scale in (1.1, 1.09, 1.0, 51 / 48, 52 / 48, 53 / 48, 1.05, 1.15):
         template = cv2.resize(icon, None, fx=scale, fy=scale)
         if cv2.matchTemplate(area, template, cv2.TM_SQDIFF_NORMED).min() < .04:
             return True
@@ -143,6 +148,10 @@ class BagelChooseLoadout:
         self.durability_mismatch = False
         self._focus_steps: int = 0
         self._applied_at: float | None = None
+        # 目标不在初始三张可见卡时，逐步向右查找到第 4/5 张；每次只按一次并核验下一帧。
+        self._search_pending: bool = False
+        self._search_focus: int | None = None
+        self._known_cards: dict[int, tuple[str, str]] = {}
 
     def step(self, op, screen) -> str | None:
         """推进一次预设选择。
@@ -176,32 +185,46 @@ class BagelChooseLoadout:
             return '预设选择已暂停，停止并保留现场'
         if self._applied_at is not None and time.monotonic() - self._applied_at > _APPLY_CLOSE_TIMEOUT:
             return '应用预设后未及时核验到完整备战页，停止并保留现场'
+        pending = self._pending_step is not None or self._search_pending
         panel = preset_panel_visible(op, screen)
-        if not panel and self._pending_step is None and self._applied_at is None:
+        if not panel and not pending and self._applied_at is None:
             opened = open_presets(op, screen)
             return f'打开预设面板失败：{opened.status}' if opened.is_fail else None
         if screen is not None and preset_dialog_visible(op, screen):
             return '检测到预设操作或资源提示，停止并保留现场'
         if not panel:
-            if self._pending_step is not None:
+            if pending:
                 return '移动焦点后预设面板消失，停止并保留现场'
             # 此处只核验返回备战页，携带内容还要在下一节点的新帧上复核。
             return self.DONE if prepare_visible(op, screen) else None
         if self._applied_at is not None:
             # 面板未关闭时只观察，绝不补按 A。
             return None
+        if self._search_pending:
+            return self._verify_and_continue_search(op, screen)
         cards = preset_cards(op, screen)
         shifted = preset_shifted(op, screen)
         if shifted:
-            # 第三张起初只能读到名称。横移后必须仍是原名称，左侧第二张价格
-            # 与移动前相同，右侧为空卡。缺少移动前证据时不能把裁掉的卡当空位。
+            if len(cards) != 4:
+                return '横移后无法核实预设卡位置，停止并保留现场'
+            # 第三张起初只能读到名称，横移后必须复核原名称和左侧第二张价格。
+            # 第四张卡已保存时右侧不再是空「未命名方案/0」，而是下一张真实卡
+            # （2026-12-17 实机为「3/14000」）；空位或有效已保存卡都可证明
+            # 横移布局，空白读数仍拒绝。
+            trailing_ok = (
+                cards[3] == ('未命名方案', '0')
+                or (cards[3][0] not in ('', '未命名方案')
+                    and re.fullmatch(r'[1-9][0-9]{2,5}', cards[3][1]) is not None)
+            )
             if (self._pending_step != ('dpad_right', 1) or self._target_index != 2
-                    or len(self._previous_cards) != 3 or len(cards) != 4
+                    or len(self._previous_cards) != 3
                     or not cards[1][1] or cards[1][1] != self._previous_cards[1][1]
-                    or cards[3] != ('未命名方案', '0')):
+                    or not trailing_ok):
                 return '横移后无法核实预设卡位置，停止并保留现场'
             cards[:2] = self._previous_cards[:2]
         hit = match_preset_card(cards, self.preset_name)
+        if hit is None and self._pending_step is None:
+            return self._start_hidden_search(op, screen, cards, shifted)
         if self._pending_step is not None and (
             hit is None or hit != self._target_index or any(not n for n, _ in cards)
             or cards[hit][0] != self._target_card[0]
@@ -213,8 +236,8 @@ class BagelChooseLoadout:
             names = '、'.join(f'「{name}」' for name, _ in cards if name) or '（读不到名称）'
             return (
                 f'可见预设卡没有唯一命中「{self.preset_name}」（读到 {names}）。'
-                '面板没有已核验的翻页手段（标题括号数字含义无证据，LS 是改名键），'
-                '请确认预设名称唯一、并排在预设列表前列'
+                '已核验的翻页只有 dpad_right 逐张查找（标题括号数字含义无证据，LS 是改名键），'
+                '请确认预设名称唯一、卡片可读'
             )
         if any(not name for name, _ in cards):
             # 反幻觉护栏：有卡名称读不出，视野不完整。
@@ -233,6 +256,150 @@ class BagelChooseLoadout:
         self._previous_cards = cards.copy()
         self._target_card = cards[hit]
         return self._apply_card(op, screen, hit)
+
+    def _no_match_error(self, cards: list[tuple[str, str]]) -> str:
+        names = '、'.join(f'「{name}」' for name, _ in cards if name) or '（读不到名称）'
+        return (
+            f'可见预设卡没有唯一命中「{self.preset_name}」（读到 {names}）。'
+            '已核验的翻页只有 dpad_right 逐张查找（标题括号数字含义无证据，LS 是改名键），'
+            '请确认预设名称唯一、卡片可读'
+        )
+
+    @staticmethod
+    def _slot_readable(card: tuple[str, str]) -> bool:
+        """完整槽位可读：已保存卡有名称和金币数，或游戏空槽「未命名方案/0」。"""
+        name, value = card
+        return bool(name) and (
+            re.fullmatch(r'[1-9][0-9]{2,5}', value) is not None
+            or card == ('未命名方案', '0')
+        )
+
+    def _press_search_right(self, op) -> str | None:
+        from src.controls.gamepad import press
+        from src.navigation.bagel import _pad_input_allowed
+        if not _pad_input_allowed(op):
+            return '预设选择中断，停止并保留现场'
+        if not press(self.ctx, 'dpad_right'):
+            return '预设方向输入未确认送达，停止并保留现场'
+        self._search_pending = True
+        self._focus_steps += 1
+        log.info('贝果预设：目标「%s」未在前三张可见卡，按 dpad_right 向右查找（第 %s 步）',
+                 self.preset_name, self._focus_steps)
+        time.sleep(_STEP_WAIT)
+        return None
+
+    def _start_hidden_search(self, op, screen, cards, shifted: bool) -> str | None:
+        """目标不在初始三张卡：只有完整核验布局后才允许按一次右方向键查找。"""
+        from src.navigation.bagel import (
+            PRESET_NAME_MATCH_MIN, preset_focused_card, preset_focused_left, preset_name_ratio,
+        )
+        if any(name and preset_name_ratio(name, self.preset_name) >= PRESET_NAME_MATCH_MIN
+               for name, _ in cards):
+            return self._no_match_error(cards)
+        if (screen is None or shifted or self._focus_steps != 0 or self._pending_step is not None
+                or self._target_index is not None or len(cards) != 3
+                or any(not name for name, _ in cards)):
+            return self._no_match_error(cards)
+        focus = preset_focused_card(op, screen)
+        left = preset_focused_left(op, screen)
+        if focus not in (0, 1) or left != 60 + focus * 783:
+            return self._no_match_error(cards)
+        self._known_cards = {0: cards[0], 1: cards[1], 2: cards[2]}
+        self._search_focus = focus
+        return self._press_search_right(op)
+
+    def _verify_and_continue_search(self, op, screen) -> str | None:
+        """核验向右一格的焦点与卡片连续性；继续查找，或在目标聚焦后按 A。"""
+        from src.navigation.bagel import (
+            _pad_input_allowed,
+            match_preset_card,
+            norm_text,
+            preset_cards,
+            preset_focused_card,
+            preset_focused_left,
+            preset_shifted,
+        )
+        cards = preset_cards(op, screen)
+        shifted = preset_shifted(op, screen)
+        left = preset_focused_left(op, screen)
+        focus_view = preset_focused_card(op, screen)
+        old = self._search_focus
+        if old is None or left is None or focus_view is None:
+            return (
+                '方向步进（dpad_right）后焦点高亮带读不出，步进失败，'
+                '绝不再按方向键或 A，停止并保留现场'
+            )
+        known = self._known_cards
+        new = old + 1
+        mismatch = (
+            '方向步进（dpad_right）后预设卡布局或读数与已验证状态不符，'
+            '绝不再按，停止并保留现场'
+        )
+        if old == 0:
+            if shifted or left != 843 or len(cards) != 3 or focus_view != 1:
+                return mismatch
+            if (cards[0] != known[0] or cards[1] != known[1]
+                    or not cards[2][0] or cards[2][0] != known[2][0]
+                    or (known[2][1] and cards[2][1] and cards[2][1] != known[2][1])):
+                return mismatch
+            if cards[2][1]:
+                known[2] = cards[2]
+        elif old == 1:
+            if not shifted or left != 321 or len(cards) != 4 or focus_view != 2:
+                return mismatch
+            if (not cards[1][1] or cards[1][1] != known[1][1]
+                    or not self._slot_readable(cards[2]) or not self._slot_readable(cards[3])
+                    or cards[2][0] != known[2][0]
+                    or (known[2][1] and cards[2][1] != known[2][1])):
+                return mismatch
+            known[2] = cards[2]
+            known[3] = cards[3]
+        elif old == 2:
+            if not shifted or left != 1104 or len(cards) != 4 or focus_view != 3:
+                return mismatch
+            if (cards[1][1] != known[1][1] or cards[2] != known[2]
+                    or not self._slot_readable(cards[3])
+                    or (known[3][1] and cards[3][1] != known[3][1])):
+                return mismatch
+            if cards[3][1]:
+                known[3] = cards[3]
+        elif old == 3:
+            if not shifted or left != 1104 or len(cards) != 4 or focus_view != 3:
+                return mismatch
+            if (not cards[1][1] or cards[1][1] != known[2][1]
+                    or cards[2] != known[3]
+                    or not self._slot_readable(cards[3])):
+                return mismatch
+            known[4] = cards[3]
+        else:
+            return mismatch
+        self._search_pending = False
+        self._search_focus = new
+        log.info('贝果预设：方向步进核验通过，焦点卡 %s → %s', old, new)
+        if not _pad_input_allowed(op):
+            return '预设选择中断，停止并保留现场'
+        if any(not name for i, (name, _) in sorted(known.items())):
+            return '有预设卡名称读不出，视野不完整，无法证明名称唯一，停止并保留现场'
+        known_list = [known[i] for i in sorted(known)]
+        hit = match_preset_card(known_list, self.preset_name)
+        if hit is None:
+            return (
+                self._no_match_error(known_list)
+                if new >= _PRESET_SEARCH_STEP_LIMIT
+                else self._press_search_right(op)
+            )
+        if hit > new:
+            return self._press_search_right(op)
+        if hit < new:
+            return mismatch
+        name, value = known_list[hit]
+        if norm_text(name) != norm_text(self.preset_name) or name == '未命名方案':
+            return '预设名称未精确匹配唯一方案，停止并保留现场'
+        if not re.fullmatch(r'[1-9][0-9]{2,5}', value):
+            return '目标预设价值不明，停止并保留现场'
+        self._previous_cards = known_list
+        self._target_card = (name, value)
+        return self._apply_card(op, screen, focus_view)
 
     def matches_equipment(self, screen, states: list[bool | None]) -> bool:
         """匹配整套预设，不能用换装前已有的任意装备代替成功证据。"""
@@ -301,7 +468,9 @@ class BagelChooseLoadout:
         if focus == hit and screen is not None:
             if not self._target_card[1]:
                 return '目标预设价值不明，停止并保留现场'
-            equipment = _card_equipment(op, screen, hit)
+            from src.navigation.bagel import preset_focused_left
+            left = preset_focused_left(op, screen)
+            equipment = _card_equipment(op, screen, hit, left)
             if equipment is None:
                 return '预设卡为空或槽位、数量识别不完整，停止并保留现场'
             self._equipment, self._item_counts = equipment

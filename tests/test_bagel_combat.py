@@ -41,6 +41,21 @@ def test_enemy_confirmation_rejects_stale_frames_and_expired_hits(encounter):
     assert guard.seen('enemy', 2.0)
 
 
+def test_in_battle_detects_enemy_panel_on_one_frame(monkeypatch):
+    """锚点被战斗锁住时单帧即可确认，不依赖两次命中窗口。"""
+    battle = Mock()
+    battle.is_normal_attack_btn_available.return_value = True
+    ctx = SimpleNamespace(auto_battle_context=battle, controller=SimpleNamespace(), run_context=SimpleNamespace())
+    guard = BagelCombatGuard(ctx, '全配队通用')
+    seen = []
+    monkeypatch.setattr(combat, 'detect_battle_presence',
+                        lambda frame, *_a, attack_hud_visible=None: seen.append((frame.shape, attack_hud_visible)) or '敌人血条')
+    assert guard.in_battle(np.zeros((1080, 1920, 3), np.uint8))
+    assert seen == [((1080, 1920, 3), True)]
+    assert not guard.in_battle(np.zeros((720, 1280, 3), np.uint8))
+    assert not guard.in_battle(None)
+
+
 def test_lost_frame_with_reused_timestamp_cancels_enemy_confirmation(encounter):
     guard, _, _ = encounter
     assert not guard.seen('enemy', 1.0)
@@ -570,10 +585,11 @@ def test_run_and_extract_modes_keep_their_predicates():
     assert not config.uses_loadout and config.is_record
 
 
-def test_combat_validate_requires_preset_and_normal_or_hard():
+def test_combat_only_allows_support_kit_in_normal_difficulty():
     config = _combat_config(loadout_preset='')
-    with pytest.raises(ValueError, match='战斗模式还没有填写预设组合名称'):
+    with pytest.raises(ValueError, match='困难战斗必须填写预设组合名称'):
         config.validate()
+    _combat_config(loadout_preset='', difficulty='常规').validate()
     config = _combat_config(difficulty='高危')
     with pytest.raises(ValueError, match='战斗模式难度只能是 常规、困难'):
         config.validate()
@@ -692,6 +708,7 @@ def test_check_ready_rejects_combat_mode_when_template_missing(monkeypatch):
     config.is_record = False
     config.is_keycard = False
     config.is_combat = True
+    config.is_red_collection = False
     config.uses_loadout = True
     config.route_override = ''
     config.map = '雅努斯幻境'

@@ -155,7 +155,7 @@ def test_pad_rechecks_source_during_navigation(op, monkeypatch, case):
         next_frame[466:570, 320:720] = 0
     op.ctx.controller.screenshot.side_effect = [(11., source), (11. if case == 'repeated' else 12., next_frame)]
 
-    def navigate(ctx, *args, screenshot, press):
+    def navigate(ctx, *args, screenshot, press, **kwargs):
         assert screenshot() is not None and press('r_thumb')
         if case == 'mode_switch':
             ctx.controller.background_mode = False

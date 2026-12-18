@@ -8,7 +8,7 @@ from src.runtime.stage_watchdog import option as stage_timeout_option
 from src.runtime.game_discovery import (OPTION_NAME as GAME_PATH_OPTION, PATH_KEY as GAME_PATH_KEY,
                                         validate_game_path)
 
-version = "0.2.21-beta.3"
+version = "0.2.21"
 
 gui_config = {
     'type': 'qt',
@@ -112,7 +112,7 @@ config = {
         ["src.tasks.app_tasks", "App_WitheredDomain"],        # 🕳️ 枯萎之都
         ["src.tasks.app_tasks", "App_LostVoid"],              # 🌌 迷失之地
         ["src.tasks.app_tasks", "App_WorldPatrol"],           # 🌍 锄大地
-        ["src.tasks.app_tasks", "App_Bagel"],                 # 🥯 贝果计划
+        ["src.tasks.app_tasks", "App_Bagel"],                 # 🥯 贝果计划（实验性）
         ["src.tasks.app_tasks", "App_SuibianTemple"],         # 🏪 随便观
         ["src.tasks.app_tasks", "App_IntelBoard"],            # 📋 情报板
         ["src.tasks.app_tasks", "App_CommissionAssistant"],   # 🤝 委托助手

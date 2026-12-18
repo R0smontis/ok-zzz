@@ -504,6 +504,20 @@ def test_hard_preset_warning_checks_actual_value(monkeypatch, value, allowed):
     assert op.ctx.controller.btn_press.call_count == int(allowed)
 
 
+@pytest.mark.parametrize('wording', ['将会面临极大挑战', '将会面临挑战'])
+def test_hard_preset_value_warning_accepts_live_short_wording(monkeypatch, wording):
+    """实机困难弹窗为「将会面临挑战」，不能因少了「极大」二字挡住正确的预设价值。"""
+    op = _dialog('困难')
+    _show(op, 'p9-entry-start')
+    op.loadout_preset = '预设'
+    op._loadout_done = True
+    op._loadout = SimpleNamespace(applied_value='50350')
+    text = f'当前装备价值为50350，未达到推荐价值72100，{wording}，是否继续前往？'
+    monkeypatch.setattr(enter, 'read_entry_warning_text', lambda *_: text)
+    assert not op.confirm_entry().is_fail
+    assert op.ctx.controller.btn_press.call_count == 1
+
+
 @pytest.mark.parametrize('pad', [True, False])
 def test_entry_warning_after_pause_or_stale_frame_cannot_confirm(monkeypatch, pad):
     op = _dialog('常规')
@@ -537,6 +551,10 @@ def test_plain_equipment_warning_replay_requires_complete_question(real_ocr, nam
 @pytest.mark.parametrize('text,allowed', [
     ('存在未装备武备的代理人，是否直接出战？', True),
     ('当前代理人队伍未满编，是否直接出战？', True),
+    ('未穿戴队伍装备（昇体刀、抗蚀器），是否直接出战？', True),
+    ('未装备[抗蚀器】（抗蚀器可以提高代理人的生存能力），是否直接出战？', True),
+    ('未装备【抗蚀器】（将自动使用仓库物资），是否直接出战？', False),
+    ('未装备[抗蚀器】（支付500），是否直接出战？', False),
     ('未穿戴队伍装备', False),
     ('未穿戴队伍装备，是否直接出战？另有操作', False),
     ('未装备武备，是否自动补充道具？', False),

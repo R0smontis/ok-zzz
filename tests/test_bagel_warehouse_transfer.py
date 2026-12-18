@@ -50,7 +50,7 @@ def test_backpack_capacity_only_from_unambiguous_normal_backpack(text, expected)
 def warehouse(monkeypatch):
     op = BagelDeposit(_operation('常规').ctx, return_on_remaining=True)
     op._after_round_wait = Mock()
-    op._close_mimic_notice = Mock(return_value=None)
+    op._close_settlement_notice = Mock(return_value=None)
     op._warehouse_ready = Mock(return_value=True)
     op._safe_count = Mock(return_value=0)
     op._warehouse_pair = Mock(return_value=(27, 70))

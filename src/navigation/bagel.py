@@ -426,24 +426,39 @@ _PRESET_CARD_MAX: int = 3
 _PRESET_HEADER_NOISE: frozenset[str] = frozenset({'LS', 'X', '×', '详情', 'x'})
 
 
-def preset_shifted(op, screen) -> bool:
-    """横移后高亮带跨过原两卡之间的空隙，且两端不再有高亮。"""
+def preset_focused_left(op, screen) -> int | None:
+    """当前高亮卡片左缘（16:9 参考系）：未横移 60/843，横移后 321/1104。"""
     if getattr(screen, 'shape', None) != (1080, 1920, 3):
-        return False
+        return None
+    y1, y2 = _PRESET_FOCUS_BAND_Y
+    scores = []
+    for left in (_PRESET_CARD_X0, _PRESET_CARD_X0 + _PRESET_CARD_PITCH,
+                 _PRESET_SHIFTED_X0, _PRESET_SHIFTED_X0 + _PRESET_CARD_PITCH):
+        xa, ya = _menu_point(op, left + 30, y1)
+        xb, yb = _menu_point(op, min(left + _PRESET_CARD_WIDTH - 40, 1920), y2)
+        band = screen[floor(ya):ceil(yb), floor(xa):ceil(xb)]
+        if band.size == 0:
+            continue
+        scores.append((float(focus_mask(band).mean()), left))
+    if not scores:
+        return None
+    score, left = max(scores)
+    return left if score >= _PRESET_FOCUS_MIN else None
 
-    def lit(left, right):
-        rect = _menu(op, Rect(left, 150, right, 163))
-        return focus_mask(screen[rect.y1:rect.y2, rect.x1:rect.x2]).mean() >= _PRESET_FOCUS_MIN
 
-    return lit(805, 830) and lit(362, 1024) and not lit(100, 235) and not lit(1120, 1435)
+def preset_shifted(op, screen) -> bool:
+    """横移布局：当前高亮卡位于 321 或 1104 列（左右两格都可能是焦点卡）。"""
+    return preset_focused_left(op, screen) in (
+        _PRESET_SHIFTED_X0, _PRESET_SHIFTED_X0 + _PRESET_CARD_PITCH,
+    )
 
 
 def preset_page(op, screen) -> tuple[int, int] | None:
     """预设面板标题括号里的两个数字；面板不在或读不出时返回 None。
 
     注意：``(2/5)`` 的含义没有实机证据——可能是当前页/总页数，也可能是
-    已应用件数/总件数，**不能当作可翻页的依据**。预设面板的 LS 键帽旁是
-    铅笔图标（改名键），面板没有任何已核验的翻页手段。本函数只作原始读数。
+    已应用件数/总件数，**不能当作可翻页的依据**。预设面板实际核验过的移动
+    只有 dpad_right 逐张横移；LS 键帽旁是铅笔图标（改名键）。本函数只作原始读数。
     """
     titles = [match for word in _words(op, screen, _menu(op, _PRESET_TITLE))
               if (match := re.fullmatch(r'预设组合[(（]([0-9]+)/([0-9]+)[)）]', word))]
@@ -476,25 +491,42 @@ def preset_cards(op, screen) -> list[tuple[str, str]]:
     y1, y2 = _PRESET_CARD_HEADER_Y
     if shifted:
         # 保留逻辑位置。上一张卡只剩右侧价格，用于和移动前的读数交叉核对。
+        # 左侧边缘偶带装饰图标 OCR（实机出现「🌙」），只取唯一金币数字。
         previous = _words(op, screen, _menu(op, Rect(143, y1, 276, y2)))
-        price = previous[0] if len(previous) == 1 and re.fullmatch(r'[1-9][0-9]{2,5}', previous[0]) else ''
+        prices = [word for word in previous if re.fullmatch(r'[1-9][0-9]{2,5}', word)]
+        price = prices[0] if len(prices) == 1 else ''
         cards.extend([('', ''), ('', price)])
-    for x1, x2 in _preset_card_edges(shifted):
-        band = _menu(op, Rect(x1, y1, x2, y2))
-        rows = [row for row in ocr_rows(op, screen, band) if row.data]
-        texts = [(norm_text(row.data), row) for row in rows]
-        # 数字名称、金币数和「详情」不能相互代替。多段名称不截取其中一段猜测。
-        name_end, _ = _menu_point(op, x1 + 255, y1)
-        values = [text for text, row in texts if row.center.x >= band.center.x
-                  and re.fullmatch(r'0|[1-9][0-9]{2,}', text)]
-        value = values[0] if len(values) == 1 else ''
-        names = [
-            text for text, row in texts if row.center.x < name_end and text
-            and text not in _PRESET_HEADER_NOISE and not re.fullmatch(r'[0-9]{3,}', text)
-        ]
-        name = names[0] if len(names) == 1 else ''
-        if not names and (value or x2 == 1920):
-            name = _preset_short_name(op, screen, x1)
+    edges = _preset_card_edges(shifted)
+    for index, (x1, x2) in enumerate(edges):
+        # 2026-12-17 实机：横移到第二张后，末张空卡右侧单独的 `0` 在窄裁框里
+        # 读不出；首轮保持原窄框，无值时才用带上下/右侧留白的宽框补读。
+        scans = [Rect(x1, y1, x2, y2)]
+        if shifted and index == len(edges) - 1:
+            scans.append(Rect(x1, 150, 1920, 270))
+        name, value = '', ''
+        for scan in scans:
+            band = _menu(op, scan)
+            rows = [row for row in ocr_rows(op, screen, band) if row.data]
+            texts = [(norm_text(row.data), row) for row in rows]
+            # 数字名称、金币数和「详情」不能相互代替。多段名称不截取其中一段猜测。
+            name_end, _ = _menu_point(op, x1 + 255, y1)
+            values = [text for text, row in texts if row.center.x >= band.center.x
+                      and re.fullmatch(r'0|[1-9][0-9]{2,}', text)]
+            value = values[0] if len(values) == 1 else ''
+            names = [
+                text for text, row in texts if row.center.x < name_end and text
+                and text not in _PRESET_HEADER_NOISE and not re.fullmatch(r'[0-9]{3,}', text)
+            ]
+            name = names[0] if len(names) == 1 else ''
+            if not names and (value or x2 == 1920):
+                name = _preset_short_name(op, screen, x1)
+            if name and value:
+                break
+        if len(name) == 1 and not name.isdigit():
+            # 聚焦时窄框偶把单个数字名称读成 A/S；名称栏放大复核一次。
+            short = _preset_short_name(op, screen, x1)
+            if short.isdigit():
+                name = short
         # Keep one result per physical slot. Compacting unread cards shifts the
         # indices consumed by match_preset_card and can select a different card.
         cards.append((name, value))
@@ -599,10 +631,13 @@ def preset_focused_card(op, screen) -> int | None:
     return index + 2 if shifted else index
 
 
-def preset_slot_centers(op, index: int):
+def preset_slot_centers(op, index: int, left: int | None = None):
     """仅在目标卡完整显示时读取。武备在每个头像的右方。"""
     from onedragon.base.geometry.point import Point
-    offset = _PRESET_SHIFTED_X0 - _PRESET_CARD_X0 if index == 2 else index * _PRESET_CARD_PITCH
+    if left is not None:
+        offset = left - _PRESET_CARD_X0
+    else:
+        offset = _PRESET_SHIFTED_X0 - _PRESET_CARD_X0 if index == 2 else index * _PRESET_CARD_PITCH
     centers = ((357, 412), (357, 568), (357, 725),
                (505, 400), (607, 400), (709, 400),
                (530, 613), (684, 613), (530, 742), (684, 742))
@@ -618,7 +653,13 @@ def preset_item_quantity(op, screen, center) -> int | None:
     crop = screen[y - 13:y + 13, center.x - 20:center.x + 20]
     if crop.shape != (26, 40, 3):
         return None
-    text = norm_text(op.ctx.ocr_service.ocr_matcher.run_ocr_single_line(crop))
+    matcher = op.ctx.ocr_service.ocr_matcher
+    # 40×26 原尺寸会把 2 误读成 3、漏掉 1；3× 放大后识别稳定，原图仅在放大失败时兜底。
+    text = norm_text(matcher.run_ocr_single_line(
+        cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC),
+    ))
+    if not re.fullmatch(r'[1-9][0-9]?', text):
+        text = norm_text(matcher.run_ocr_single_line(crop))
     return int(text) if re.fullmatch(r'[1-9][0-9]?', text) else None
 
 
@@ -644,6 +685,26 @@ def prepare_preset_value(op, screen) -> int | None:
             return None
         total += int(amounts[0])
     return total
+
+
+def support_loadout_visible(op, screen) -> bool:
+    """16:9 常规助战：绿色启用标志与六把白锁必须同时存在，不能只认同价自有物资。"""
+    if getattr(screen, 'shape', None) != (1080, 1920, 3):
+        return False
+    indicator = cv2.cvtColor(screen[900:946, 1398:1444], cv2.COLOR_RGB2HSV)
+    green = cv2.countNonZero(cv2.inRange(indicator, (34, 100, 100), (80, 255, 255)))
+    if not 700 <= green <= 1150:
+        return False
+    for x, y in ((1396, 332), (1396, 537), (1396, 742), (1553, 312), (1609, 533), (1777, 533)):
+        area = screen[y - 12:y + 12, x - 12:x + 12]
+        mask = cv2.inRange(area, (157, 157, 157), (255, 255, 255))
+        left, top, width, height = cv2.boundingRect(mask)
+        if (abs(left - 5) > 1 or abs(top - 3) > 1 or width not in (14, 15) or height not in (18, 19)
+                or not 170 <= cv2.countNonZero(mask) <= 210 or mask[7, 12]
+                or not (mask[12, 7] and mask[12, 17])):
+            return False
+    return (prepare_preset_value(op, screen) == 700
+            and prepare_preset_quantities(op, screen, (2, 1, None, None)) == (2, 1, None, None))
 
 
 def _pad_input_allowed(op):
@@ -1064,10 +1125,13 @@ def opening_map_back(op, screen):
 
 
 def field_visible(op, screen):
+    # 前台录制按键会让游戏 HUD 从手柄图标切到键盘图标（右下攻击键 Space），
+    # 任务仍用后台手柄打开暂停菜单；两套 HUD 都要能识别为局内画面。
     from zzz_od.application.bagel.vision.timer import read_remaining_seconds
+    pad_words = {word.upper() for word in _words(op, screen, _HUD_PAD)}
     return (read_remaining_seconds(op.ctx, screen) is not None
             and any(_CAPACITY.fullmatch(word) for word in _words(op, screen, _HUD_HEALTH))
-            and 'RB' in _words(op, screen, _HUD_PAD))
+            and bool({'RB', 'SPACE'} & pad_words))
 
 
 def pause_visible(op, screen):
@@ -1102,6 +1166,39 @@ def result_title(op, screen):
 
 def result_continue_visible(op, screen):
     return '继续' in _words(op, screen, _RESULT_CONTINUE)
+
+
+def settlement_notice(op, screen) -> tuple[str, str] | None:
+    """只取消破损出售或关闭已到账通知。连续两个通知都用 A，按通知而非按键去重。"""
+    title = _words(op, screen, _menu(op, Rect(654, 286, 1256, 364)))
+    if len(title) == 1 and title[0].rstrip('？?') == '是否确认出售下列已破损道具':
+        buttons = _words(op, screen, _menu(op, Rect(640, 778, 1270, 872)))
+        if buttons in (['B', '取消', '确认'], ['B', '取消', 'A', '确认']):
+            return '取消破损道具出售', 'b'
+        return None
+    title = ''.join(_words(op, screen, _menu(op, Rect(770, 402, 1150, 486))))
+    if title == '自动转化':
+        body = ''.join(_words(op, screen, _menu(op, Rect(520, 479, 1385, 530))))
+        if body != '已自动将背包、安全箱、撤离奖励中的齿轮硬币存放至仓储枢纽':
+            return None
+        buttons = _words(op, screen, _menu(op, Rect(796, 648, 1131, 805)))
+        if buttons not in (['确认', 'A', '选择'], ['确认', '选择']):
+            return None
+        rect = _menu(op, Rect(886, 668, 1044, 711))
+        status = '关闭齿轮硬币到账提示'
+    elif title == '获得UP代理人奖励':
+        if _words(op, screen, _menu(op, Rect(893, 690, 1057, 769))) != ['确认']:
+            return None
+        footer = _words(op, screen, _menu(op, Rect(840, 783, 1115, 849)))
+        if footer not in (['切换选中', 'A', '选择'], ['切换选中', '选择']):
+            return None
+        rect = _menu(op, Rect(887, 713, 1043, 749))
+        status = '关闭UP代理人奖励到账提示'
+    else:
+        return None
+    if focus_mask(screen[rect.y1:rect.y2, rect.x1:rect.x2]).mean() <= .55:
+        return None
+    return status, 'a'
 
 
 def warehouse_visible(op, screen):

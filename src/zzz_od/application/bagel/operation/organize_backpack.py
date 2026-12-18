@@ -31,6 +31,8 @@ from onedragon.base.operation.operation_node import operation_node
 from onedragon.utils.log_utils import log
 
 from ..defs import pad_driven
+from ..stats import format_value
+from ..status import publish_status, safe_progress
 from ..vision.item_vision import (
     ACTION_FILL,
     ACTION_STACK,
@@ -44,6 +46,8 @@ from ..vision.item_vision import (
     plan_store_moves,
     stack_icon_unchanged,
 )
+from ..vision.item_value import read_item_name, read_item_worth
+from ..vision.pad_transfer import scan_grid_item_values
 from ..vision.quantity import read_quantity
 from ..vision.slots import (
     SAFE_SLOT_CENTERS,
@@ -160,6 +164,10 @@ class BagelOrganizeBackpack(BagelOperation):
         ledger: BagelSafeLedger | None = None,
         in_search_panel: bool = False,
         pickup_at: float | None = None,
+        collect_quality: str | None = None,
+        min_profit: int = 0,
+        target_profit: int = 0,
+        earned_profit: int = 0,
     ) -> None:
         """
         Args:
@@ -169,12 +177,24 @@ class BagelOrganizeBackpack(BagelOperation):
             in_search_panel: 是否直接在已打开的容器搜查面板左栏整理；为 True 时不按 B 打开，
                 也不按 esc 关闭面板，由调用方继续关闭搜查面板。
             pickup_at: 若刚在搜查面板执行过「全部拾取」，传入点按时刻（monotonic），用于空包复核。
+            collect_quality: 只整理该品质（红品收集模式为 Z）；None 不限品质。
+            min_profit: 本局最低收益，仅用于状态栏进度显示。
+            target_profit: 本次任务累计目标收益，仅用于状态栏进度显示。
+            earned_profit: 本次任务此前已入仓的累计已核实收益。
         """
-        super().__init__(ctx, op_name='贝果-整理背包', timeout_seconds=60)
+        super().__init__(ctx, op_name='贝果-整理背包', timeout_seconds=120)
         self.blueprint_priority: bool = blueprint_priority
         self.ledger: BagelSafeLedger | None = ledger
         self.in_search_panel: bool = in_search_panel
         self._pickup_at: float | None = pickup_at
+        self.collect_quality: str | None = collect_quality
+        self.min_profit: int = max(0, int(min_profit or 0))
+        self.target_profit: int = max(0, int(target_profit or 0))
+        self.earned_profit: int = max(0, int(earned_profit or 0))
+        self._value_cache: dict[int, tuple[str, str, int | None]] = {}
+        self._name_cache: dict[int, tuple[str, str, str | None]] = {}
+        self._safe_cache: dict[int, tuple[str, str, int | None]] = {}
+        self._value_signature: tuple | None = None
         self._navigation_epoch = 0
         self._input_mode: bool | None = None
         self._input_stamp: float | None = None
@@ -197,6 +217,8 @@ class BagelOrganizeBackpack(BagelOperation):
         self._pending_source: int | None = None
         self._pending_dest: int | None = None
         self._pending_kind: str | None = None
+        self._pending_item_value: int | None = None
+        self._pending_item_name: str | None = None
         self._repeated: int = 0
         self._pressed_at: float | None = None
         self._esc_at: float | None = None
@@ -233,6 +255,10 @@ class BagelOrganizeBackpack(BagelOperation):
         self._last_header_y = None
         self._logged_unknown = set()
         self._empty_frame = None
+        self._value_cache.clear()
+        self._name_cache.clear()
+        self._safe_cache.clear()
+        self._value_signature = None
         self._clear_pending()
 
     def handle_pause(self) -> None:
@@ -392,6 +418,291 @@ class BagelOrganizeBackpack(BagelOperation):
                  count, capacity, header_y, len(centers), self._scrolls)
         return self.round_success('已定位背包格')
 
+    def _safe_progress_text(self) -> str:
+        return safe_progress(
+            self.ledger, self.min_profit,
+            earned=self.earned_profit, target_total=self.target_profit,
+        )
+
+    def _pad_unstore_safe(self, dest_index: int) -> bool:
+        """手柄模式把安全箱低价值格移回背包，确认该格空出并更新账本。"""
+        from ..vision.pad_transfer import pad_move_safe_to_backpack
+
+        base = self.last_screenshot_time
+        last_stamp = [base if type(base) in (int, float) and isfinite(base) else 0.0]
+        evicted_name: list[str] = []
+
+        def capture() -> MatLike | None:
+            stamp, frame = self.ctx.controller.screenshot()
+            if (frame is None or type(stamp) not in (int, float) or not isfinite(stamp)
+                    or stamp <= max(last_stamp[0], base if type(base) in (int, float) else 0)
+                    or getattr(frame, 'shape', None) != (1080, 1920, 3)):
+                return None
+            if not self._grid_stable(frame):
+                return None
+            last_stamp[0] = stamp
+            return frame
+
+        def press(button: str) -> bool:
+            if not self._input_active() or not pad_driven(self.ctx):
+                return False
+            from src.controls import gamepad
+            return gamepad.press(self.ctx, button)
+
+        def on_before_confirm(frame: MatLike) -> None:
+            name = read_item_name(self.ctx, frame)
+            if name:
+                evicted_name.append(name)
+
+        try:
+            sent = pad_move_safe_to_backpack(
+                self.ctx, dest_index, SAFE_SLOT_CENTERS,
+                screenshot=capture, press=press, on_before_confirm=on_before_confirm,
+            )
+        except Exception:
+            log.error('贝果整理背包：将安全箱物品移回背包失败', exc_info=True)
+            return False
+        if not sent:
+            log.warning('贝果整理背包：未能把安全箱格 %s 的物品移回背包', dest_index + 1)
+            return False
+        deadline = time.monotonic() + 5.0
+        last = last_stamp[0]
+        while time.monotonic() < deadline:
+            time.sleep(0.25)
+            try:
+                stamp, frame = self.ctx.controller.screenshot()
+            except Exception:
+                break
+            if (frame is None or type(stamp) not in (int, float) or not isfinite(stamp)
+                    or stamp <= last or getattr(frame, 'shape', None) != (1080, 1920, 3)):
+                continue
+            last = stamp
+            if not self._grid_stable(frame):
+                continue
+            safe = inspect_safe_slots(frame)
+            if safe is None or dest_index in safe.occupied:
+                continue
+            if self.ledger is not None:
+                self.ledger.clear_slot(dest_index)
+            self._used.discard(dest_index)
+            self._transfer_time = stamp
+            self._invalidate_values()
+            label = f'「{evicted_name[0]}」' if evicted_name else ''
+            log.info(
+                '贝果整理背包：安全箱格 %s %s 已移回背包，准备换入更高价值物品',
+                dest_index + 1, label,
+            )
+            publish_status(
+                f'价值比对：安全箱格 {dest_index + 1} {label}移回背包，准备换入更高价值物品'
+                f'｜安全箱 {self._safe_progress_text()}',
+                phase='价值比对', kind='bagel_exit_swap',
+            )
+            return True
+        log.warning('贝果整理背包：安全箱格 %s 移回背包后未确认格子空出', dest_index + 1)
+        return False
+
+    def _cached_backpack_value(self, mark: BagelSlotMark) -> int | None:
+        cached = self._value_cache.get(mark.index)
+        if cached is None or cached[:2] != (mark.item_type, mark.quality):
+            return None
+        return cached[2]
+
+    def _cached_backpack_name(self, mark: BagelSlotMark) -> str | None:
+        cached = self._name_cache.get(mark.index)
+        if cached is None or cached[:2] != (mark.item_type, mark.quality):
+            return None
+        return cached[2]
+
+    def _cached_safe_value(self, mark: BagelSlotMark) -> int | None:
+        """安全箱格已核实价值；优先本帧扫描值，其次本局账本，未核实时为 None。"""
+        cached = self._safe_cache.get(mark.index)
+        if cached is not None and cached[:2] == (mark.item_type, mark.quality):
+            return cached[2]
+        if self.ledger is None:
+            return None
+        return self.ledger.slot_value(mark.index, mark.item_type, mark.quality)
+
+    def _value_signature_for(
+        self, backpack: list[BagelSlotMark], safes: list[BagelSlotMark],
+    ) -> tuple[tuple[tuple[int, str, str], ...], tuple[tuple[int, str, str], ...]]:
+        return (
+            tuple((mark.index, mark.item_type, mark.quality) for mark in backpack),
+            tuple((mark.index, mark.item_type, mark.quality) for mark in safes),
+        )
+
+    def _invalidate_values(self) -> None:
+        self._value_cache.clear()
+        self._name_cache.clear()
+        self._safe_cache.clear()
+        self._value_signature = None
+
+    VALUE_CLICK_WAIT: float = 0.25
+
+    def _next_controller_frame(self, after: float) -> tuple[float, MatLike] | None:
+        """取一张严格晚于 after 的 1080p 控制器新帧；测试替身或异常时返回 None。"""
+        try:
+            stamp, frame = self.ctx.controller.screenshot()
+        except Exception:
+            return None
+        if (type(stamp) not in (int, float) or not isfinite(stamp) or stamp <= after
+                or getattr(frame, 'shape', None) != (1080, 1920, 3)):
+            return None
+        return stamp, frame
+
+    def _scan_mouse_values(self, backpack: list[BagelSlotMark], safes: list[BagelSlotMark]) -> bool:
+        """前台键鼠模式：单击各格查看详情并记录价值；不拖动、不点击动作按钮。"""
+        base = self.last_screenshot_time if type(self.last_screenshot_time) in (int, float) else 0.0
+        first = self._next_controller_frame(base)
+        if first is None:
+            return False
+        stamp, screen = first
+        if not self._grid_stable(screen):
+            return False
+        scanned: list[str] = []
+
+        def read_cell(mark: BagelSlotMark) -> tuple[bool, int | None, str | None]:
+            nonlocal stamp, screen
+            if self.ctx.controller.click(mark.center, press_time=0.08) is False:
+                return False, None, None
+            time.sleep(self.VALUE_CLICK_WAIT)
+            nxt = self._next_controller_frame(stamp)
+            if nxt is None:
+                return False, None, None
+            stamp, screen = nxt
+            if not self._grid_stable(screen):
+                return False, None, None
+            worth = read_item_worth(self.ctx, screen, mark.center)
+            if worth is None:
+                time.sleep(self.VALUE_CLICK_WAIT)
+                nxt = self._next_controller_frame(stamp)
+                if nxt is None or not self._grid_stable(nxt[1]):
+                    return False, None, None
+                stamp, screen = nxt
+                worth = read_item_worth(self.ctx, screen, mark.center)
+            return True, (worth.total if worth is not None else None), read_item_name(self.ctx, screen)
+
+        for mark in sorted(backpack, key=lambda item: item.index):
+            ok, value, name = read_cell(mark)
+            if not ok:
+                break
+            self._value_cache[mark.index] = (mark.item_type, mark.quality, value)
+            if name:
+                self._name_cache[mark.index] = (mark.item_type, mark.quality, name)
+            scanned.append(
+                f'格 {mark.index + 1} {mark.quality}{mark.item_type} = '
+                + (format_value(value) if value is not None else '未读出'),
+            )
+        for mark in sorted(safes, key=lambda item: item.index):
+            ok, value, name = read_cell(mark)
+            if not ok:
+                break
+            self._safe_cache[mark.index] = (mark.item_type, mark.quality, value)
+            if self.ledger is not None:
+                self.ledger.remember_slot(
+                    mark.index, mark.item_type, mark.quality, value, name=name,
+                )
+            scanned.append(
+                f'安全箱格 {mark.index + 1} {mark.quality}{mark.item_type} = '
+                + (format_value(value) if value is not None else '未读出'),
+            )
+        if not scanned:
+            return False
+        self._transfer_time = stamp
+        self._candidate = None
+        log.info(
+            '贝果整理背包：退出前价值比对：%s；安全箱 %s',
+            '；'.join(scanned), self._safe_progress_text(),
+        )
+        publish_status(
+            f'退出前价值比对：{"｜".join(scanned)}｜安全箱 {self._safe_progress_text()}',
+            phase='价值比对', kind='bagel_exit_value',
+        )
+        return True
+
+    def _scan_values(self, backpack: list[BagelSlotMark], safes: list[BagelSlotMark]) -> bool:
+        """退出前读取可见背包物品价值，供填空/对换按最高价值选择。
+
+        手柄模式用方向键移动焦点读取详情区，不按 A；任何一帧不稳定都中止并保留已读值。
+        已完成扫描或没有可读目标时返回 False，调用方继续原来的候选确认流程。
+        """
+        signature = self._value_signature_for(backpack, safes)
+        if signature == self._value_signature:
+            return False
+        self._value_signature = signature
+        if not pad_driven(self.ctx):
+            return self._scan_mouse_values(backpack, safes)
+        if not backpack or not self._centers:
+            return False
+        targets = tuple(sorted({
+            mark.index for mark in backpack
+            if 0 <= mark.index < len(self._centers)
+        }))
+        if not targets:
+            return False
+        rows = max(1, -(-len(self._centers) // len(_BACKPACK_XS)))
+        marks = {mark.index: mark for mark in backpack}
+        base = self.last_screenshot_time
+        last_stamp = [base if type(base) in (int, float) and isfinite(base) else 0.0]
+        names: dict[int, str | None] = {}
+
+        def capture() -> MatLike | None:
+            stamp, frame = self.ctx.controller.screenshot()
+            if (frame is None or type(stamp) not in (int, float) or not isfinite(stamp)
+                    or stamp <= max(last_stamp[0], base if type(base) in (int, float) else 0)
+                    or getattr(frame, 'shape', None) != (1080, 1920, 3)):
+                return None
+            if not self._grid_stable(frame):
+                return None
+            last_stamp[0] = stamp
+            return frame
+
+        def press(button: str) -> bool:
+            if not self._input_active() or not pad_driven(self.ctx):
+                return False
+            from src.controls import gamepad
+            return gamepad.press(self.ctx, button)
+
+        def value_reader(frame: MatLike, index: int) -> int | None:
+            mark = marks.get(index)
+            if mark is None:
+                return None
+            worth = read_item_worth(self.ctx, frame, self._centers[index])
+            value = worth.total if worth is not None else None
+            self._value_cache[index] = (mark.item_type, mark.quality, value)
+            name = read_item_name(self.ctx, frame)
+            if name:
+                names[index] = name
+                self._name_cache[index] = (mark.item_type, mark.quality, name)
+            return value
+
+        try:
+            scanned = scan_grid_item_values(
+                self.ctx, targets, tuple(self._centers), rows,
+                screenshot=capture, press=press, value_reader=value_reader,
+            )
+        except Exception:
+            log.error('贝果整理背包：退出前价值比对失败，保留原优先级', exc_info=True)
+            scanned = {}
+        if not scanned:
+            log.warning('贝果整理背包：未能读取背包物品价值，保留原优先级')
+            return False
+        self._transfer_time = last_stamp[0]
+        self._candidate = None
+        notes: list[str] = []
+        for mark in sorted(backpack, key=lambda item: item.index):
+            value = self._cached_backpack_value(mark)
+            note = f'格 {mark.index + 1} {mark.quality}{mark.item_type} = '
+            note += format_value(value) if value is not None else '未读出'
+            if mark.index in names:
+                note += f'（{names[mark.index]}）'
+            notes.append(note)
+        log.info('贝果整理背包：背包价值比对：%s；安全箱 %s', '；'.join(notes), self._safe_progress_text())
+        publish_status(
+            f'背包价值比对：{"｜".join(notes)}｜安全箱 {self._safe_progress_text()}',
+            phase='价值比对', kind='bagel_exit_value',
+        )
+        return True
+
     @node_from(from_name='定位背包格')
     @node_from(from_name='核对整理变化', status=_STATUS_NEXT)
     @operation_node(name='逐件换入安全箱')
@@ -426,14 +737,42 @@ class BagelOrganizeBackpack(BagelOperation):
         if self._actions >= self.ACTION_LIMIT:
             return self.round_success(self.STATUS_DONE)
         if choice is None:
+            # 退出前先读背包物品核实价值，空位按价值从高到低填，满箱按价值严格更高才对换。
+            if self._scan_values(backpack, safes):
+                return self.round_wait('已完成背包价值比对，等待新画面', wait=0.2)
             # 每次搬动后背包可能补位。只执行连续两帧一致的首步，已成功落格不再对换。
             targets = [] if pad_driven(self.ctx) else [m for m in safes if m.index not in self._used]
             empty = tuple(i for i in safe.empty if i not in self._used)
+            has_candidate_values = any(
+                self._cached_backpack_value(mark) is not None for mark in backpack
+            )
+            value_of = self._cached_backpack_value if has_candidate_values else None
+            safe_value_of = self._cached_safe_value if has_candidate_values else None
             if not targets and not empty:
+                if pad_driven(self.ctx) and safes and backpack and has_candidate_values:
+                    ideal = plan_store_moves(
+                        backpack, safes, (), self.blueprint_priority,
+                        value_of=value_of, safe_value_of=safe_value_of,
+                    )
+                    if ideal:
+                        step = ideal[0]
+                        target = next((m for m in safes if m.index == step.dest_index), None)
+                        log.info(
+                            '贝果整理背包：价值最高的携带方案需要把背包格 %s（%s）换入安全箱格 %s（%s），先移出低价值物品',
+                            step.source_index + 1, format_value(self._cached_backpack_value(step.mark)),
+                            step.dest_index + 1,
+                            format_value(self._cached_safe_value(target)) if target is not None else '未读出',
+                        )
+                        if not self._pad_unstore_safe(step.dest_index):
+                            return self.round_fail(
+                                '安全箱已满，手柄无法将低价值物品移回背包，停止并保留现场',
+                            )
+                        return self.round_wait('已将低价值物品移回背包，准备重新比对价值', wait=0.3)
                 return self.round_success(self.STATUS_DONE)
             plan = plan_store_moves(
                 backpack, targets, empty, self.blueprint_priority,
                 quantity=lambda mark: read_quantity(self.ctx, screen, mark.center),
+                value_of=value_of, safe_value_of=safe_value_of,
             )
             if not plan:
                 return self.round_success(self.STATUS_DONE)
@@ -448,12 +787,22 @@ class BagelOrganizeBackpack(BagelOperation):
         self._pending_safe = safe
         self._transfer_time = self.last_screenshot_time
         target = next((mark for mark in safes if mark.index == choice.dest_index), None)
+        self._pending_item_value = self._cached_backpack_value(choice.mark)
+        self._pending_item_name = self._cached_backpack_name(choice.mark)
         log.info(
-            '贝果整理背包：%s %s 背包格 %s -> 安全箱格 %s（%s）；目标=%s，蓝图优先=%s%s',
+            '贝果整理背包：%s %s 背包格 %s -> 安全箱格 %s（%s）；目标=%s，估值=%s，蓝图优先=%s%s',
             choice.mark.quality, choice.mark.item_type, choice.source_index + 1, choice.dest_index + 1,
             _KIND_LABEL[choice.kind],
             f'{target.quality} {target.item_type}' if target is not None else '空格',
+            format_value(self._pending_item_value) if self._pending_item_value is not None else '未核实',
             self.blueprint_priority, choice.quantity_note(),
+        )
+        publish_status(
+            f'携带选择：背包格 {choice.source_index + 1} {choice.mark.quality}{choice.mark.item_type} '
+            f'{format_value(self._pending_item_value) if self._pending_item_value is not None else "未核实"} '
+            f'→ 安全箱格 {choice.dest_index + 1}（{_KIND_LABEL[choice.kind]}）'
+            f'｜安全箱 {self._safe_progress_text()}',
+            phase='价值比对', kind='bagel_exit_choice',
         )
         self._pending_before = self.last_screenshot.copy()
         self._pending_source = choice.source_index
@@ -461,7 +810,9 @@ class BagelOrganizeBackpack(BagelOperation):
         self._pending_kind = choice.kind
         self._repeated = 0
         if self.ledger is not None:
-            self.ledger.start_transfer(choice.dest_index, (choice.mark.item_type, choice.mark.quality))
+            self.ledger.start_transfer(
+                choice.dest_index, (choice.mark.item_type, choice.mark.quality), action=choice.kind,
+            )
         if not self._drag(choice.source_index, choice.dest_index):
             self._skipped.add(choice.source_index)
             self._cancel_pending()
@@ -538,11 +889,12 @@ class BagelOrganizeBackpack(BagelOperation):
         if done:
             self._used.add(dest)
             if self.ledger is not None:
-                self.ledger.confirm_transfer(dest)
+                self.ledger.confirm_transfer(dest, value=self._pending_item_value, name=self._pending_item_name)
             if kind == ACTION_FILL:
                 self.moved += 1
             else:
                 self.swapped += 1
+            self._invalidate_values()
             self._clear_pending()
             return self.round_success(_STATUS_NEXT, wait=0.2)
         if (kind == ACTION_FILL and not pad and self._actions < self.ACTION_LIMIT
@@ -607,8 +959,9 @@ class BagelOrganizeBackpack(BagelOperation):
             return self.round_success(_STATUS_NEXT, wait=0.7)
         if not slot_occupied(after, source_center) or slot_appearance_changed(before, after, source_center):
             if self.ledger is not None:
-                self.ledger.confirm_transfer()
+                self.ledger.confirm_transfer(value=self._pending_item_value, name=self._pending_item_name)
             self.stacked += 1
+            self._invalidate_values()
             self._clear_pending()
             log.info('贝果整理背包：背包格 %s 已叠到安全箱第 %s 格', source + 1, dest + 1)
             return self.round_success(_STATUS_NEXT, wait=0.2)
@@ -655,6 +1008,18 @@ class BagelOrganizeBackpack(BagelOperation):
                 record_safe_items(self.ctx, self.last_screenshot, self.ledger)
             log.info('贝果整理背包：填入安全箱 %s 件，对换 %s 件，叠放 %s 件，跳过 %s 格',
                      self.moved, self.swapped, self.stacked, len(self._skipped))
+            if self.ledger is not None:
+                total, complete = self.ledger.loot_value()
+                log.info(
+                    '贝果整理背包：退出前携带价值比对结果 安全箱已核实 %s（%s）｜%s',
+                    format_value(total), '全部可核实' if complete else '含未核实项',
+                    self._safe_progress_text(),
+                )
+                publish_status(
+                    f'退出前携带方案：安全箱已核实 {format_value(total)}'
+                    f'{"（含未核实项）" if not complete else ""}｜{self._safe_progress_text()}',
+                    phase='价值比对', kind='bagel_exit_done',
+                )
             return self.round_success(
                 self.STATUS_DONE,
                 data={'moved': self.moved, 'swapped': self.swapped, 'stacked': self.stacked},
@@ -682,6 +1047,8 @@ class BagelOrganizeBackpack(BagelOperation):
                 if mark.index not in self._logged_unknown:
                     self._logged_unknown.add(mark.index)
                     log.info('贝果整理背包：背包格 %s 品质认不出（类型=%s），不拖', mark.index + 1, mark.item_type)
+                continue
+            if self.collect_quality is not None and mark.quality != self.collect_quality:
                 continue
             marks.append(mark)
         return marks
@@ -752,6 +1119,15 @@ class BagelOrganizeBackpack(BagelOperation):
             return screen
 
         from ..vision.pad_transfer import pad_store_to_safe
+
+        def on_before_confirm(frame: MatLike) -> None:
+            worth = read_item_worth(self.ctx, frame, self._centers[source])
+            if worth is not None:
+                self._pending_item_value = worth.total
+            name = read_item_name(self.ctx, frame)
+            if name:
+                self._pending_item_name = name
+
         sent, _focus = pad_store_to_safe(
             self.ctx,
             self._centers[source],
@@ -759,6 +1135,7 @@ class BagelOrganizeBackpack(BagelOperation):
             rows,
             screenshot=capture,
             press=press,
+            on_before_confirm=on_before_confirm,
         )
         return sent
 
@@ -773,4 +1150,6 @@ class BagelOrganizeBackpack(BagelOperation):
         self._pending_source = None
         self._pending_dest = None
         self._pending_kind = None
+        self._pending_item_value = None
+        self._pending_item_name = None
         self._repeated = 0

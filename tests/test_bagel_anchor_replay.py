@@ -16,6 +16,9 @@ from src.runtime.frame_geometry import FrameGeometry, normalize_bgr
 from src.navigation.bagel import result_continue_visible
 from test_bagel_entry_navigation import FIXTURES, _operation, real_ocr  # noqa: F401
 from zzz_od.application.bagel.operation.extract import BagelExtract, anchor_prompt_visible
+from zzz_od.application.bagel.operation.exit import BagelExit
+from zzz_od.application.bagel.operation.wait_warehouse import BagelWaitWarehouse
+from zzz_od.application.bagel.route.route_store import BagelRouteStore
 from zzz_od.application.bagel.vision.map_locator import (
     CROSS_MAP_SCORE, MultiMapLocator, crop_minimap, load_map_locators,
 )
@@ -151,6 +154,104 @@ def test_replay_anchor_through_victory(real_ocr, start, countdown, result):
     assert result_continue_visible(op, op.last_screenshot)
     ctx.controller.btn_press.assert_called_once_with('f', press_time=None)
     ctx.controller.btn_release.assert_called_once_with('f')
+    ctx.controller.click.assert_not_called()
+
+
+def test_live_warehouse_routes_reach_the_pad_anchor_and_victory(real_ocr, anchor_assets, tmp_path):
+    screens, layers = anchor_assets
+    ctx = _operation('常规').ctx
+    ctx.controller.frame_geometry = FrameGeometry(1920, 1080).snapshot()
+    ctx.ocr_service = OcrService(real_ocr)
+    op = BagelExtract(ctx)
+    op._after_round_wait = Mock()
+    with np.load(FIXTURES / 'warehouse-pad-live.npz') as data:
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[190:425, 1510:1760] = data['mini']
+        frame[430:760, 1150:1700] = data['prompt']
+        rect = screens.get_area('贝果-局内', '定位小地图').pc_rect
+        loc = MultiMapLocator(layers)
+        loc.lock_map('城郊幻境')
+        layer, _, center = loc.locate(crop_minimap(ctx, frame, rect))
+        routes, _ = BagelRouteStore(None, data_dir=tmp_path).load_routes()
+        stairs = [r for r in routes if r.route_id.endswith('-楼梯撤离') and r.source == 'default']
+        assert stairs
+        for route in stairs:
+            end = route.points[-1]
+            assert end.layer == layer.name and np.hypot(end.x - center[0], end.y - center[1]) <= 3
+        op.last_screenshot, op.last_screenshot_time = frame, 1
+        assert op.hold_anchor().status == '已按住撤离锚点，等待倒计时'
+        # OcrService 按图像对象缓存。不同帧不能在同一张已识别的数组上改像素。
+        frame = np.zeros_like(frame)
+        frame[150:300, 700:1220] = data['timer']
+        op.last_screenshot = frame
+        op.last_screenshot_time = 3
+        assert op.hold_anchor().status == '倒计时已出现'
+        ctx.controller.btn_release.assert_called_once_with('xbox_a')
+        frame = np.zeros_like(frame)
+        op.last_screenshot = frame
+        frame[80:255, 690:1220] = data['title']
+        frame[635:815, 500:1020] = data['area']
+        frame[883:1000, 815:1100] = data['go']
+        op.last_screenshot_time = 8
+        assert op.wait_countdown().status == '撤离成功'
+        assert result_continue_visible(op, frame)
+
+
+def test_damaged_sale_cancel_requires_live_title_and_buttons_then_waits_for_warehouse(real_ocr, anchor_assets):
+    ctx = _operation('常规').ctx
+    ctx.controller.frame_geometry = FrameGeometry(1920, 1080).snapshot()
+    ctx.screen_loader = anchor_assets[0]
+    ctx.ocr_service = OcrService(real_ocr)
+    ctx.run_context.is_context_running = True
+    op = BagelWaitWarehouse(ctx)
+    op._after_round_wait = Mock()
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    with np.load(FIXTURES / 'warehouse-pad-live.npz') as data:
+        frame[286:364, 654:1256] = data['damaged']
+        op.last_screenshot, op.last_screenshot_time = frame, 1
+        assert not op.wait_warehouse().is_success
+        ctx.controller.btn_press.assert_not_called()
+        buttons_only = np.zeros_like(frame)
+        buttons_only[778:872, 640:1270] = data['buttons']
+        op.last_screenshot, op.last_screenshot_time = buttons_only, 2
+        assert not op.wait_warehouse().is_success
+        ctx.controller.btn_press.assert_not_called()
+        op.last_screenshot = frame = np.zeros_like(buttons_only)
+        frame[286:364, 654:1256] = data['damaged']
+        frame[778:872, 640:1270] = data['buttons']
+    exit_op = BagelExit(ctx, settlement_only=True)
+    exit_op.last_screenshot = frame
+    assert exit_op.open_menu().status == '已到结算提示'
+    assert exit_op.wait_result().is_success
+    for stamp in (3, 3, 4):
+        op.last_screenshot_time = stamp
+        assert not op.wait_warehouse().is_success
+    ctx.controller.btn_press.assert_called_once_with('xbox_b', press_time=.12)
+    with np.load(FIXTURES / 'warehouse-pad-live.npz') as data:
+        credit = np.zeros_like(frame)
+        credit[402:805, 520:1385] = data['credit']
+        reward = np.zeros_like(frame)
+        reward[402:486, 770:1150] = data['reward_title']
+        reward[681:849, 806:1115] = data['reward_footer']
+    for stamp, region in [(5, np.s_[479:530]), (6, np.s_[668:711])]:
+        partial = credit.copy()
+        partial[region] = 0
+        op.last_screenshot, op.last_screenshot_time = partial, stamp
+        assert not op.wait_warehouse().is_success
+    ctx.controller.btn_press.assert_called_once_with('xbox_b', press_time=.12)
+    op.last_screenshot = credit
+    for stamp in (7, 8):
+        op.last_screenshot_time = stamp
+        assert not op.wait_warehouse().is_success
+    op.last_screenshot = reward
+    for stamp in (9, 10):
+        op.last_screenshot_time = stamp
+        assert not op.wait_warehouse().is_success
+    op.last_screenshot = normalize_bgr(cv2.imread(str(FIXTURES / 'p9-run-warehouse-169.png')))
+    for stamp in (11, 11.5, 12):
+        op.last_screenshot_time = stamp
+        assert op.wait_warehouse().is_success == (stamp == 12)
+    assert [c.args[0] for c in ctx.controller.btn_press.call_args_list] == ['xbox_b', 'xbox_a', 'xbox_a']
     ctx.controller.click.assert_not_called()
 
 

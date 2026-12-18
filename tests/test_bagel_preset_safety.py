@@ -1,6 +1,7 @@
 """手柄预设选择离线回放。P12 有卡面及备战页，无整套换装后的实录。"""
 import json
 
+import cv2
 import pytest
 from onedragon.base.matcher.ocr.ocr_service import OcrService
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
@@ -35,6 +36,16 @@ def _panel(target='0'):
 
 def _prompt(text):
     return {'text': text, 'rect': [750, 470, 250, 40]}
+
+
+def test_preset0_live_backpack_icon_matches_after_scaling():
+    card = cv2.cvtColor(
+        cv2.imread(str(FIXTURES / 'p23-preset0-backpack-icon.png')), cv2.COLOR_BGR2RGB,
+    )
+    applied = cv2.cvtColor(
+        cv2.imread(str(FIXTURES / 'p23-preset0-applied-backpack.png')), cv2.COLOR_BGR2RGB,
+    )
+    assert _same_icon(card, applied)
 
 
 def test_preset_real_ocr_applies_only_once_and_rejects_unchanged_old_equipment(real_ocr):

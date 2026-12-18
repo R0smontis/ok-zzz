@@ -105,6 +105,35 @@ def test_invalid_time_cannot_seed_panel_or_progress(stamp):
     assert progress.registered and not progress.pending
 
 
+def test_other_type_badge_confirms_without_stalling_collection_progress():
+    """角标未识别按「其他」处理时仍须确认，不能永久待确认拖到 10 秒无进展。"""
+    from onedragon.base.geometry.point import Point
+    from zzz_od.application.bagel.vision.item_vision import BagelSlotMark, ITEM_TYPE_OTHER
+    progress = BagelSearchProgress()
+    progress.observe([slots.SLOT_ITEM], 1, 1)
+    progress.observe([slots.SLOT_ITEM], 2, 2)
+    mark = BagelSlotMark(0, Point(100, 100), 'S', ITEM_TYPE_OTHER)
+    assert progress.ready_items([mark], 2) == []
+    progress.observe([slots.SLOT_ITEM], 3, 3)
+    assert progress.ready_items([mark], 3) == [mark]
+    assert not progress.pending
+    assert progress.last_progress_time == 3
+
+
+def test_drag_recheck_accepts_other_type_after_fix(monkeypatch):
+    """已确认的「其他」结果格不能卡在有效角标复核，仍走原来的选择与跳过逻辑。"""
+    from zzz_od.application.bagel.vision.item_vision import ITEM_TYPE_OTHER
+    op = _store()
+    op.last_screenshot = _grid(270)
+    op.ITEM_READY_DELAY = 0
+    op._result_centers = slots.locate_result_centers(op.last_screenshot, 2)
+    op.last_screenshot_time = 2
+    monkeypatch.setattr(op, 'screenshot', lambda: setattr(op, 'last_screenshot_time', 3))
+    op._check_search_panel = Mock(return_value=None)
+    monkeypatch.setattr(store, 'identify_type', lambda *_: ITEM_TYPE_OTHER)
+    assert op._recheck_source(0, ITEM_TYPE_OTHER) is None
+
+
 @pytest.mark.parametrize('stamp', (*_INVALID_TIMES, 1, 2))
 def test_old_or_invalid_frame_is_ignored_without_losing_observations(stamp):
     panel = SearchPanelGuard()

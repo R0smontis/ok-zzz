@@ -16,6 +16,7 @@ logs/
 *.spec.bak
 .log/
 .pytest_cache/
+.pytest-run-codex/
 cache/
 # Per-instance runtime state written by the app and tests.
 config/[0-9][0-9]/

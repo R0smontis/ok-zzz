@@ -52,6 +52,9 @@ KEYCARD_DOOR: str = 'keycard_door'
 
 EXTRACT: str = 'extract'
 
+LOST_ITEM: str = 'lost_item'
+"""小拾遗：交互并回收遗失物，不打开搜查面板。"""
+
 
 POINT_KIND_LIST: list[tuple[str, str]] = [
     (BEACON, '途径点'),
@@ -92,6 +95,7 @@ KIND_ALIASES: dict[str, str] = {
 
 KIND_LABELS: dict[str, str] = dict(POINT_KIND_LIST)
 KIND_LABELS.update(BOX_CATEGORIES)
+KIND_LABELS[LOST_ITEM] = '小拾遗'
 """类型标识到中文名，供界面与网页显示；普通箱子的具体类别也在这里。"""
 
 KIND_COLORS: dict[str, str] = {
@@ -104,6 +108,7 @@ KIND_COLORS: dict[str, str] = {
     ELEVATOR: '#bc2f5e',
     KEYCARD_DOOR: '#518a10',
     EXTRACT: '#997000',
+    LOST_ITEM: '#2d8f9e',
 }
 """类型标识到标注色，与网页画点用的颜色是同一套。
 

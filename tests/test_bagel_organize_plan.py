@@ -333,3 +333,222 @@ def test_stale_candidate_fails_even_after_return_to_hud(organizer):
     result = op.close_backpack()
     assert result.is_fail and result.status == '整理目标持续不稳定'
     op._drag.assert_not_called()
+
+
+def test_value_plan_fills_highest_value_then_swaps_only_strict_gains():
+    backpack = [mark(0, 'C'), mark(1, 'A'), mark(2, 'S'), mark(3, 'Z')]
+    safe = [mark(0, 'Z'), mark(1, 'S')]
+    values = {0: 10_000, 1: 9000, 2: 8000, 3: 100}
+    safe_values = {0: 3000, 1: 8000}
+
+    plan = plan_store_moves(
+        backpack, safe, (),
+        value_of=lambda mark: values.get(mark.index),
+        safe_value_of=lambda mark: safe_values.get(mark.index),
+    )
+
+    assert [(step.kind, step.source_index, step.dest_index) for step in plan] == [
+        (ACTION_SWAP, 0, 0),
+        (ACTION_SWAP, 1, 1),
+    ]
+    assert plan[0].dest_type == '贵重物品' and plan[0].dest_quality == 'Z'
+
+
+def test_value_plan_fills_empty_slots_by_value_not_quality():
+    backpack = [mark(0, 'S'), mark(1, 'C'), mark(2, 'A')]
+    values = {0: 1000, 1: 9000, 2: 5000}
+    plan = plan_store_moves(
+        backpack, [], (4, 5),
+        value_of=lambda mark: values.get(mark.index), safe_value_of=lambda _: None,
+    )
+    assert [(step.kind, step.source_index, step.dest_index) for step in plan] == [
+        (ACTION_FILL, 1, 4),
+        (ACTION_FILL, 2, 5),
+    ]
+
+
+@pytest.mark.parametrize('candidate,safe', [(5000, 5000), (4000, 5000), (None, 5000), (9000, None)])
+def test_value_plan_never_swaps_equal_or_unverified_items(candidate, safe):
+    backpack = [mark(0, 'S')]
+    safe_marks = [mark(1, 'C')]
+    plan = plan_store_moves(
+        backpack, safe_marks, (),
+        value_of=lambda _: candidate,
+        safe_value_of=lambda _: safe,
+    )
+    assert plan == []
+
+
+def test_pad_exit_organizer_fills_highest_value_candidate(organizer):
+    op = organizer
+    op.ctx.controller.background_mode = True
+    op.items = [mark(0, 'S'), mark(1, 'A'), mark(2, 'B')]
+    op.targets = []
+    op.empty = (2,)
+    op._value_cache = {
+        0: ('贵重物品', 'S', 1000),
+        1: ('贵重物品', 'A', 9000),
+        2: ('贵重物品', 'B', 2000),
+    }
+    op._value_signature = op._value_signature_for(op._backpack_marks(), [])
+
+    assert op.store_next().result.name == 'WAIT'
+    op.last_screenshot_time += 1
+    assert op.store_next().is_success
+    op._drag.assert_called_once_with(1, 2)
+    assert op._pending_item_value == 9000
+
+
+def test_mouse_exit_organizer_scans_values_before_fill(organizer, monkeypatch):
+    from zzz_od.application.bagel.operation import organize_backpack as module
+    from zzz_od.application.bagel.vision.item_value import ItemWorth
+
+    op = organizer
+    op.ctx.controller.background_mode = False
+    op.items = [mark(0, 'S'), mark(1, 'A')]
+    op.targets = []
+    op.empty = (2,)
+    op._centers = ()
+    op.last_screenshot_time = 1
+    stamp = [10.0]
+
+    def screenshot():
+        stamp[0] += 1
+        return stamp[0], np.zeros((1080, 1920, 3), np.uint8)
+
+    op.ctx.controller.screenshot.side_effect = screenshot
+    op.ctx.controller.click.return_value = True
+    values = {op.items[0].center.tuple(): 1000, op.items[1].center.tuple(): 9000}
+    monkeypatch.setattr(module, 'read_item_worth', lambda ctx, frame, center: ItemWorth(
+        values[center.tuple()], 1, values[center.tuple()],
+    ))
+    monkeypatch.setattr(module, 'read_item_name', lambda ctx, frame: None)
+    monkeypatch.setattr(module.time, 'sleep', lambda *_: None)
+
+    first = op.store_next()
+    assert first.result.name == 'WAIT' and '价值比对' in first.status
+    assert op.ctx.controller.click.call_count == 2
+    assert op._value_cache[1][2] == 9000
+
+    op.last_screenshot_time = 14
+    assert op.store_next().result.name == 'WAIT'
+    op.last_screenshot_time = 15
+    assert op.store_next().is_success
+    op._drag.assert_called_once_with(1, 2)
+    assert op._pending_item_value == 9000
+
+
+def test_pad_exit_organizer_moves_lowest_safe_item_back_before_refill(organizer):
+    op = organizer
+    op.ctx.controller.background_mode = True
+    op.items = [mark(0, 'B')]
+    op.targets = [mark(0, 'S')]
+    op.empty = ()
+    op.ledger.remember_slot(0, '贵重物品', 'S', 2000)
+    op._value_cache = {0: ('贵重物品', 'B', 9000)}
+    op._value_signature = op._value_signature_for(op._backpack_marks(), op.targets)
+    op._pad_unstore_safe = Mock(return_value=True)
+
+    result = op.store_next()
+    assert result.result.name == 'WAIT' and '移回背包' in result.status
+    op._pad_unstore_safe.assert_called_once_with(0)
+    op._drag.assert_not_called()
+
+    op._pad_unstore_safe = Mock(return_value=False)
+    op._value_signature = None
+    op.last_screenshot_time += 1
+    result = op.store_next()
+    assert result.result.name == 'FAIL' and '无法将低价值物品移回背包' in result.status
+
+
+def _pad_focus_frame(center=None, button_focus=None):
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    yellow = (198, 202, 0)
+    if center is not None:
+        cx, cy = int(center.x), int(center.y)
+        frame[cy - 56:cy + 56, cx - 46:cx + 46] = 0
+        frame[cy - 56:cy - 48, cx - 46:cx + 46] = yellow
+        frame[cy + 48:cy + 56, cx - 46:cx + 46] = yellow
+        frame[cy - 56:cy + 56, cx - 46:cx - 38] = yellow
+        frame[cy - 56:cy + 56, cx + 38:cx + 46] = yellow
+    if button_focus is not None:
+        cx, cy = button_focus
+        frame[cy - 22:cy - 17, cx - 90:cx + 90] = yellow
+        frame[cy + 17:cy + 22, cx - 90:cx + 90] = yellow
+        frame[cy - 22:cy + 22, cx - 90:cx - 85] = yellow
+        frame[cy - 22:cy + 22, cx + 85:cx + 90] = yellow
+    return frame
+
+
+def _ocr_rows(*specs):
+    from onedragon.base.geometry.rectangle import Rect
+    rows = []
+    for text, cx, cy in specs:
+        row = Mock()
+        row.data = text
+        row.rect = Rect(cx - 40, cy - 14, cx + 40, cy + 14)
+        row.center = Point(cx, cy)
+        rows.append(row)
+    return rows
+
+
+def test_pad_move_safe_to_backpack_verifies_focus_and_button(monkeypatch):
+    from zzz_od.application.bagel.vision import pad_transfer
+    from zzz_od.application.bagel.vision.pad_transfer import pad_move_safe_to_backpack
+    from zzz_od.application.bagel.vision.slots import SAFE_SLOT_CENTERS
+
+    monkeypatch.setattr(pad_transfer.time, 'sleep', lambda *_: None)
+    monkeypatch.setattr(pad_transfer, 'STEP_WAIT_SECONDS', 0)
+    rows = _ocr_rows(('放入背包', 868, 779), ('丢弃', 1070, 779))
+    frames = [
+        _pad_focus_frame(),
+        _pad_focus_frame(SAFE_SLOT_CENTERS[0]),
+        _pad_focus_frame(SAFE_SLOT_CENTERS[0]),
+        _pad_focus_frame(button_focus=(868, 779)),
+    ]
+    pressed = []
+
+    def screenshot():
+        return frames.pop(0) if len(frames) > 1 else frames[-1]
+
+    def press(key):
+        pressed.append(key)
+        return True
+
+    ctx = Mock()
+    ctx.ocr_service.get_ocr_result_list.return_value = rows
+    assert pad_move_safe_to_backpack(
+        ctx, 0, SAFE_SLOT_CENTERS, screenshot=screenshot, press=press,
+    ) is True
+    assert pressed == ['dpad_down', 'r_thumb', 'a']
+
+
+def test_pad_move_safe_to_backpack_never_presses_a_without_target_focus(monkeypatch):
+    from zzz_od.application.bagel.vision import pad_transfer
+    from zzz_od.application.bagel.vision.pad_transfer import pad_move_safe_to_backpack
+    from zzz_od.application.bagel.vision.slots import SAFE_SLOT_CENTERS
+
+    monkeypatch.setattr(pad_transfer.time, 'sleep', lambda *_: None)
+    monkeypatch.setattr(pad_transfer, 'STEP_WAIT_SECONDS', 0)
+    rows = _ocr_rows(('放入背包', 868, 779), ('丢弃', 1070, 779))
+    frames = [
+        _pad_focus_frame(),
+        _pad_focus_frame(SAFE_SLOT_CENTERS[0]),
+        _pad_focus_frame(SAFE_SLOT_CENTERS[0]),
+        _pad_focus_frame(button_focus=(1070, 779)),
+    ]
+    pressed = []
+
+    def screenshot():
+        return frames.pop(0) if len(frames) > 1 else frames[-1]
+
+    def press(key):
+        pressed.append(key)
+        return True
+
+    ctx = Mock()
+    ctx.ocr_service.get_ocr_result_list.return_value = rows
+    assert pad_move_safe_to_backpack(
+        ctx, 0, SAFE_SLOT_CENTERS, screenshot=screenshot, press=press,
+    ) is False
+    assert 'a' not in pressed

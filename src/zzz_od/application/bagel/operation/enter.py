@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import time
 from math import isfinite
 from typing import TYPE_CHECKING
 
@@ -21,6 +22,7 @@ from ..defs import (
     DEFAULT_CLEAN_FILTER_GROUPS,
     DEFAULT_DIFFICULTY,
     DIFFICULTY_HAZARD,
+    DIFFICULTY_NORMAL,
     DIFFICULTY_RECOMMENDED_VALUES,
     MAPS,
     MAP_JANUS,
@@ -28,6 +30,7 @@ from ..defs import (
     RECOMMENDED_VALUE,
     pad_driven,
 )
+from ..red_collection import STATUS_RED_DONE
 from ..vision.screen import (
     complete_containers,
     empty_capacity,
@@ -52,6 +55,7 @@ from .store_carried import read_carried_backpack
 from .transfer import carried_slot_state
 
 if TYPE_CHECKING:
+    from ..red_collection import RedCollectionTracker
     from .loadout import BagelChooseLoadout
     from onedragon.base.operation.operation_round_result import OperationRoundResult
     from zzz_od.context.zzz_context import ZContext
@@ -78,15 +82,20 @@ def _parse_value_warning(text: str) -> tuple[str, str] | None:
     if len(tokens) != 2 or not all(token.isdecimal() for token in tokens):
         return None
     value, recommended = tokens
-    compact = _VALUE_PUNCTUATION.sub('', text)
-    template = f'当前装备价值为{value}未达到推荐价值{recommended}将会面临极大挑战是否继续前往'
+    # 实机常规/困难弹窗会写「将会面临挑战」，旧帧写「将会面临极大挑战」；
+    # 两处只是同一固定提示的可选强调词，去掉后再做单字符容错比对。
+    compact = _VALUE_PUNCTUATION.sub('', text).replace('极大', '')
+    template = f'当前装备价值为{value}未达到推荐价值{recommended}将会面临挑战是否继续前往'
     if str_utils.levenshtein_distance(compact, template) > 1:
         return None
     return value, recommended
 # 入场前能读到提示片段就要拦截。请求入场后，只有完整的出战问句才能授权按确认。
 _DEPLOY_WARNING = re.compile(
     r'(?:(?:当前)?(?:代理人)?队伍未满编|存在未装备武备的代理人|未装备武备|'
-    r'未穿戴队伍装备(?:[（(][異异昇]体刃、抗蚀器[）)])?)[，,]?是否直接出战[？?]?'
+    # 实机 OCR 曾把「刃」读成「刀」（2 字框 1290 宽的真实弹窗），两者都放行。
+    r'未穿戴队伍装备(?:[（(][異异昇]体[刃刀]、抗蚀器[）)])?|'
+    # 同一实机弹窗的左右括号会分别被 OCR 读成半角或全角，括号内只接受已核实的说明。
+    r'未装备[\[【［（(]?抗蚀器[\]】］)）]?(?:[（(]抗蚀器可以提高代理人的生存能力[）)])?)[，,]?是否直接出战[？?]?'
 )
 
 
@@ -105,7 +114,8 @@ class BagelEnter(BagelOperation):
         recovery_filter_groups: tuple[tuple[str, ...], ...] | None = None,
         difficulty: str = DEFAULT_DIFFICULTY, map_name: str = MAP_JANUS, carry_card: bool = False,
         card_room_name: str | None = None, card_template: str | None = None, card_reserve: int = 0,
-        loadout_preset: str | None = None, card_in_safe: bool = False,
+        loadout_preset: str | None = None, card_in_safe: bool = False, support_only: bool = False,
+        red_tracker: 'RedCollectionTracker | None' = None,
     ) -> None:
         """正式应用首次入场允许清空并重建快捷手册入口；独立工具默认复用现有贝果页。
 
@@ -119,9 +129,13 @@ class BagelEnter(BagelOperation):
             card_in_safe: 上局已留卡或已在仓库挑卡，允许带一格物资离开结算页。
             loadout_preset: 撤离模式：要应用的预设组合显示名；非 None 时跳过零携带核对，
                 改为在备战页选择预设。用户必须先把预设改成唯一名字。
+            support_only: 常规战斗只允许游戏预置的六格助战物资，不卸装也不自动改变助战设置。
+            red_tracker: 红品收集模式；给定且尚未扫描时，在打开选图前扫描图鉴。
         """
         timeout = 660 if allow_clear_loadout else 240
-        super().__init__(ctx, op_name='贝果-入场', timeout_seconds=timeout + (300 if carry_card else 0) + (120 if loadout_preset else 0))
+        super().__init__(ctx, op_name='贝果-入场', timeout_seconds=timeout + (300 if carry_card else 0) + (120 if loadout_preset else 0) + (300 if red_tracker else 0))
+        self.red_tracker: 'RedCollectionTracker | None' = red_tracker
+        self._red_scanned: bool = False
         self.card_room_name: str | None = card_room_name
         self.card_template: str | None = card_template
         self.card_reserve: int = card_reserve
@@ -136,6 +150,7 @@ class BagelEnter(BagelOperation):
         """目标难度的推荐价值；两张地图共用同一张表。"""
         self.loadout_preset: str | None = loadout_preset
         """撤离模式要应用的预设名；None 表示零携带核对（跑刀/开房卡）。"""
+        self.support_only = support_only
         self._loadout: BagelChooseLoadout | None = None
         """撤离模式的预设选择推进器（BagelChooseLoadout）；进场核对时创建。"""
         self._loadout_done: bool = False
@@ -179,6 +194,7 @@ class BagelEnter(BagelOperation):
         """重复运行时清除上一局的确认状态。"""
         super().handle_init()
         self.world_recovery_attempted = False
+        self._red_scanned = False
         self.zero_checked = False
         self.confirmed_warnings.clear()
         self.investment_confirmed = False
@@ -275,7 +291,7 @@ class BagelEnter(BagelOperation):
 
         if not self.allow_clear_loadout:
             return self.round_success()
-        if self.is_bagel_result() or self._has('标题', '贝果-拟态单质提示'):
+        if self.is_bagel_result() or self._has_settlement_notice():
             result = BagelExit(self.ctx, settlement_only=True).execute()
             self.screenshot()
             return self.round_by_op_result(result)
@@ -470,6 +486,31 @@ class BagelEnter(BagelOperation):
 
     @node_from(from_name='从快捷手册进入贝果')
     @node_from(from_name='打开贝果主页面')
+    @operation_node(name='扫描红色图鉴', timeout_seconds=300, screenshot_before_round=False)
+    def scan_red_compendium(self) -> OperationRoundResult:
+        """红品模式首次入场前扫描图鉴；其他模式直接进入打开选图节点。"""
+        if self.red_tracker is None or self._red_scanned:
+            return self.round_success('无需扫描图鉴')
+        self._red_scanned = True
+        from .scan_compendium import BagelScanCompendium
+        operation = BagelScanCompendium(self.ctx, self.red_tracker)
+        result = operation.execute()
+        if operation.last_screenshot is not None:
+            self.last_screenshot = operation.last_screenshot
+            self.last_screenshot_time = operation.last_screenshot_time
+        if not result.success:
+            return self.round_fail(
+                f'红色图鉴扫描未完成：{result.status}'
+                + (f'；{result.data}' if result.data else ''),
+            )
+        if self.red_tracker.complete:
+            log.info('贝果红色图鉴：%s，任务结束', self.red_tracker.summary_text())
+            return self.round_success(STATUS_RED_DONE, data=self.red_tracker.summary_text())
+        time.sleep(0.2)
+        self.screenshot()
+        return self.round_success('红品图鉴扫描完成', data=self.red_tracker.summary_text())
+
+    @node_from(from_name='扫描红色图鉴')
     @operation_node(name='打开贝果选图', timeout_seconds=20)
     def open_map(self) -> OperationRoundResult:
         """只接受主页面或选图页，不从未知备战直接进局。"""
@@ -488,6 +529,13 @@ class BagelEnter(BagelOperation):
             self.last_screenshot, '贝果计划-主页面', '前往空洞',
             until_find_all=[('贝果-选图', '前往备战')], success_wait=1, retry_wait=1,
         )
+
+    @node_from(from_name='扫描红色图鉴', status=STATUS_RED_DONE)
+    @operation_node(name='红色图鉴已齐', screenshot_before_round=False)
+    def red_collection_finished(self) -> OperationRoundResult:
+        """扫描确认当前可收集红品已全部拥有：不进场，直接结束任务并从主页面返回。"""
+        summary = self.red_tracker.summary_text() if self.red_tracker is not None else ''
+        return self.round_success(STATUS_RED_DONE, data=summary)
 
     @node_from(from_name='打开贝果主页面', status='已在备战')
     @node_from(from_name='核对零携带', status='重新核对选图')
@@ -626,12 +674,16 @@ class BagelEnter(BagelOperation):
             return self.round_fail(f'无法完整识别携带，停止并保留现场 {values}，槽位 {states}')
         self.loadout_misses = 0
         carrying = not zero_containers(values) or any(states)
-        if (carrying and self.loadout_preset is None and self.allow_clear_loadout
+        if self.support_only:
+            if not self._support_verified(use_pad, values, states):
+                return self.round_fail('常规战斗仅接受完整助战物资，请开启助战预使用并清空自有物资')
+            log.info('贝果战斗：六格助战物资已锁定，装备价值 700，背包和安全箱为空')
+        elif (carrying and self.loadout_preset is None and self.allow_clear_loadout
                 and not self.clear_attempted and not self.card_picked):
             # 只为跑刀和开房卡卸装。预设直接换装，容器有物资时留在备战页。
             # 挑过卡后安全箱里的就是挑中的卡，不能再清空，否则会清空、挑卡循环。
             return self.round_success('需要清空启动战备')
-        if self.carry_card:
+        elif self.carry_card:
             problem = self._card_loadout_problem(values, states)
             if problem == self.STATUS_NEED_CARD:
                 return self.round_success(self.STATUS_NEED_CARD)
@@ -655,6 +707,13 @@ class BagelEnter(BagelOperation):
         self._entry_use_pad = use_pad
         self.zero_checked = True
         return self.round_success()
+
+    def _support_verified(self, use_pad: bool, values: dict[str, str], states: list[bool | None]) -> bool:
+        from src.navigation.bagel import support_loadout_visible
+        return (use_pad and self.difficulty == DIFFICULTY_NORMAL and not self.carry_card
+                and self.loadout_preset is None and zero_containers(values)
+                and states == [True, True, True, True, False, False, True, True, False, False]
+                and support_loadout_visible(self, self.last_screenshot))
 
     def _read_carry(self, use_pad: bool) -> tuple[dict[str, str], list[bool | None]]:
         from src.navigation.bagel import prepare_containers
@@ -783,8 +842,8 @@ class BagelEnter(BagelOperation):
         """清空成功后重新截图核对携带，不能直接设置已核验或跳过投资。"""
         if self._resume_check:
             return self.round_fail('清空战备前已暂停，请重新核对选图与携带')
-        if self.loadout_preset is not None:
-            return self.round_fail('预设模式禁止清空启动战备')
+        if self.loadout_preset is not None or self.support_only:
+            return self.round_fail('预设或助战模式禁止清空启动战备')
         if not self.allow_clear_loadout or self.clear_attempted:
             return self.round_fail('本次入场不允许再次清空战备')
         self.clear_attempted = True
@@ -905,7 +964,11 @@ class BagelEnter(BagelOperation):
         if warning == '零装备价值' or '装备价值' in text or '推荐价值' in text:
             match = _parse_value_warning(text)
             recommended = self.target_recommended_value
-            if self.loadout_preset is not None:
+            if self.support_only:
+                if match != ('700', recommended) or self.difficulty != DIFFICULTY_NORMAL:
+                    return self.round_fail('入场装备价值与助战物资不符，停止入场')
+                warning = '助战物资低于推荐价值'
+            elif self.loadout_preset is not None:
                 value = self._loadout.applied_value if self._loadout_done and self._loadout else ''
                 if (match != (value, recommended)
                         or not 0 < int(value) < int(recommended)):
@@ -921,11 +984,18 @@ class BagelEnter(BagelOperation):
                 warning = '零装备价值'
         elif warning is not None and not _DEPLOY_WARNING.fullmatch(text):
             return self.round_fail('未核对完整出战提示，停止并保留现场')
-        if self.loadout_preset is not None and warning in ('未装备武备', '未穿戴队伍装备'):
+        if self.support_only and warning in ('未装备武备', '未穿戴队伍装备', '代理人队伍未满编'):
+            return self.round_fail(f'出战提示「{warning}」与助战物资不符，停止入场')
+        if self.loadout_preset is not None and warning in ('未装备武备', '未穿戴队伍装备', '未装备抗蚀器'):
             # 前三格为代理人武备，队伍装备提示只涉及第 4、5 格，不含背包。
             states = self._preset_slot_states
-            relevant = states[:3] if warning == '未装备武备' else states[3:5]
-            if not self._loadout_done or len(states) != len(LOADOUT_CENTERS) or all(relevant):
+            if warning == '未装备抗蚀器':
+                relevant = states[4:5]
+                mismatch = not relevant or relevant[0] is not False
+            else:
+                relevant = states[:3] if warning == '未装备武备' else states[3:5]
+                mismatch = all(relevant)
+            if not self._loadout_done or len(states) != len(LOADOUT_CENTERS) or mismatch:
                 self.zero_checked = False
                 return self.round_fail(f'出战提示「{warning}」与预设核对结果不符，已停止入场')
         if warning is not None:
@@ -1107,7 +1177,9 @@ class BagelEnter(BagelOperation):
             values, states = self._read_carry(use_pad)
             if not complete_containers(values) or None in states:
                 return self.round_retry('出发前携带识别不完整，重新核对', wait=0.5)
-            if self.carry_card:
+            if self.support_only:
+                changed = not self._support_verified(use_pad, values, states)
+            elif self.carry_card:
                 changed = self._card_loadout_problem(values, states) is not None
             else:
                 changed = any(states) or not zero_containers(values)

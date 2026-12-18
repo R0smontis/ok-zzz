@@ -750,3 +750,93 @@ msgstr "撤离"
 
 msgid "combat"
 msgstr "战斗"
+
+msgid "min_profit"
+msgstr "最低收益"
+
+msgid "target_profit"
+msgstr "目标收益"
+
+msgid "red"
+msgstr "红色品质收集"
+
+msgid "default:巴哈姆特仓库_东-楼梯撤离"
+msgstr "巴哈姆特仓库_东-楼梯撤离（试验）"
+
+msgid "default:巴哈姆特仓库_北-仓库撤离"
+msgstr "巴哈姆特仓库_北-仓库撤离（试验）"
+
+msgid "default:巴哈姆特仓库_北-楼梯撤离"
+msgstr "巴哈姆特仓库_北-楼梯撤离（试验）"
+
+msgid "default:野人镇_东-楼梯撤离"
+msgstr "野人镇_东-楼梯撤离（试验）"
+
+msgid "default:野人镇_东-街边机械保险箱"
+msgstr "野人镇_东-街边机械保险箱"
+
+msgid "default:野人镇_西-楼梯撤离"
+msgstr "野人镇_西-楼梯撤离（试验）"
+
+msgid "default:野人镇_西-街边机械保险箱"
+msgstr "野人镇_西-街边机械保险箱"
+
+msgid "default:风蚀公路_低-旅馆外箱"
+msgstr "风蚀公路_低-旅馆外箱"
+
+msgid "default:风蚀公路_低-旅馆至公路撤离"
+msgstr "风蚀公路_低-旅馆至公路撤离（首领区试验）"
+
+msgid "default:风蚀公路_高-旅馆外箱"
+msgstr "风蚀公路_高-旅馆外箱"
+
+msgid "default:风蚀公路_高-旅馆至公路撤离"
+msgstr "风蚀公路_高-旅馆至公路撤离（首领区试验）"
+
+msgid "custom:custom_bahamut_east_extract"
+msgstr "巴哈姆特仓库_东-仓库撤离（试验）"
+
+msgid "custom:custom_bbtown_east_extract"
+msgstr "野人镇_东-仓库撤离（试验）"
+
+msgid "custom:custom_town_east_recover_stairs"
+msgstr "野人镇_东-拾遗并楼梯撤离（试验）"
+
+msgid "custom:custom_bbtown_west_extract"
+msgstr "野人镇_西-仓库撤离（试验）"
+
+msgid "custom:custom_windworn_low_east_probe"
+msgstr "风蚀公路_低-东出口探路（试验）"
+
+msgid "custom:custom_windworn_low_extract"
+msgstr "风蚀公路_低-公路撤离（试验）"
+
+msgid "custom:custom_windworn_low_rift"
+msgstr "风蚀公路_低-空间裂隙（试验）"
+
+msgid "custom:custom_windworn_low_combat"
+msgstr "风蚀公路_低-避障撤离（试验）"
+
+msgid "custom:custom_windworn_high_east_probe"
+msgstr "风蚀公路_高-东出口探路（试验）"
+
+msgid "custom:custom_windworn_high_extract"
+msgstr "风蚀公路_高-公路撤离（试验）"
+
+msgid "custom:custom_windworn_high_rift"
+msgstr "风蚀公路_高-空间裂隙（试验）"
+
+msgid "phoenix"
+msgstr "菲欧妮"
+
+msgid "severian"
+msgstr "赛维里安"
+
+msgid "sunbringer"
+msgstr "挽昼"
+
+msgid "robin"
+msgstr "知更鸟"
+
+msgid "kafka"
+msgstr "卡芙卡"

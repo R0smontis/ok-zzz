@@ -11,7 +11,7 @@ from src.tasks.app_option_ui import option_schema
 from test_bagel_entry_navigation import FIXTURES, real_ocr  # noqa: F401
 from zzz_od.application.bagel import bagel_app
 from zzz_od.application.bagel.operation.extract import anchor_prompt_visible
-from zzz_od.application.bagel.route import route_store, route_walker
+from zzz_od.application.bagel.route import route_stats, route_store, route_walker
 from zzz_od.application.bagel.route.route_model import BEACON, EXTRACT
 from zzz_od.application.bagel.route.route_store import BagelRouteStore
 from zzz_od.application.bagel.vision.map_locator import MultiMapLocator, load_map_locators
@@ -44,7 +44,8 @@ def test_north_route_opt_in_only(store, route, monkeypatch):
             assert labels.get(str(route.ref)) == (NAME + '（试验）' if area == '城郊幻境' else None)
     ctx = Mock()
     ctx.controller.background_mode = True
-    cfg = Mock(is_record=False, is_keycard=False, is_combat=False, uses_loadout=True, map='城郊幻境',
+    cfg = Mock(is_record=False, is_keycard=False, is_combat=False, is_red_collection=False,
+               uses_loadout=True, map='城郊幻境',
                route_override=str(route.ref))
     app = bagel_app.BagelApp(ctx, cfg, None)
     assert app.check_ready().is_success and app._selected_route == route.ref
@@ -53,6 +54,64 @@ def test_north_route_opt_in_only(store, route, monkeypatch):
     assert bagel_app.BagelApp(ctx, cfg, None).check_ready().is_fail
     store.set_active_route(route.spawn_id, route.ref)
     assert bagel_app.BagelApp(ctx, cfg, None).check_ready().is_success
+
+
+def test_outskirts_extraction_can_cover_every_spawn_without_changing_defaults(store):
+    catalog = store.load_catalog()
+    area = '城郊幻境'
+    spawns = [s for s in catalog.spawns if s.map_id == area]
+    before = {s.spawn_id: catalog.active_ref(s.spawn_id) for s in spawns}
+    assert not any(before.values())
+    choices = {}
+    for spawn in spawns:
+        end = '旅馆至公路撤离' if spawn.name.startswith('风蚀公路') else '楼梯撤离'
+        route = next(r for r in catalog.routes if r.route_id == f'{spawn.name}-{end}')
+        choices[spawn.spawn_id] = catalog.selected_run(str(route.ref), area, require_extract=True)
+    store.save_map_routes(area, choices, previous=before, require_extract=True)
+    for spawn in spawns:
+        route = store.active_route(spawn.spawn_id)
+        assert route.spawn_id == spawn.spawn_id and route.points[-1].kind == EXTRACT
+        transitions = [(a, b) for a, b in zip(route.points, route.points[1:]) if a.layer != b.layer]
+        if spawn.name.startswith('野人镇'):
+            (lift, landing), = transitions
+            assert lift.kind == 'elevator' and landing.layer == LAYER
+        else:
+            assert not transitions
+        if route.points[-1].layer == LAYER:
+            # 同一分层上下楼叠图，轨迹必须经过两次转向，再从货架南侧绕回西行道。
+            track = np.array([(p.x, p.y) for p in route.points])
+            i = 0
+            for observed in [(1018, 674), (989, 675), (986, 663), (1019, 660),
+                             (1021, 692), (1019, 703), (1007, 707), (1001, 689), (982, 689)]:
+                hits = np.flatnonzero(np.linalg.norm(track[i:] - observed, axis=1) <= route_walker.ARRIVE_RADIUS)
+                assert hits.size, (spawn.name, observed)
+                i += hits[0] + 1
+
+
+def test_ground_loot_and_combat_income_without_opening_a_container(store, route, real_ocr, monkeypatch):
+    ctx = Mock()
+    ctx.screen_loader = ScreenContext()
+    ctx.screen_loader.reload()
+    ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    ctx.controller.background_mode = True
+    ctx.controller.frame_geometry = FrameGeometry(1920, 1080).snapshot()
+    ctx.controller.game_config.turn_dx = 1.0
+    monkeypatch.setattr(route_walker, 'BagelInputWorker', Mock())
+    walker = route_walker.BagelRouteWalker(ctx, budget=Mock())
+    walker.routes = [route]
+    walker._enter_point(0, len(route.points))
+    walker._after_round_wait = Mock()
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    with np.load(FIXTURES / 'warehouse-pad-live.npz') as data:
+        frame[355:405, 1785:1915] = data['survey']
+        clock = data['clock']
+    walker.last_screenshot = frame
+    assert walker.finish_route().is_success and walker.survey_value is None
+    walker.last_screenshot = frame.copy()
+    walker.last_screenshot[60:103, 1598:1762] = clock
+    assert walker.finish_route().is_success
+    assert walker.survey_value == 2519
+    assert walker.ledger.loot_value()[0] == 0
 
 
 def test_segment_joins_and_polyline_match_measured_track(route):
@@ -119,7 +178,9 @@ def test_all_north_waypoints_and_anchor_using_native_minimaps(monkeypatch, store
     show(1)
     assert walker.anchor().is_success and walker.spawn.spawn_id == route.spawn_id
     assert walker.routes[0].points[-1].kind == BEACON
+    assert walker.source_route is not None and walker.source_route.points[-1].kind == EXTRACT
     assert store.load_catalog().route(route.ref).points[-1].kind == EXTRACT
+    assert route_stats.route_version(walker.source_route) == route_stats.route_version(route)
     for index, point in enumerate(route.points):
         # 夹具省略途中的小地图，跳点超出局部追踪半径。每张独立跨层搜索，不借用上一次定位。
         walker.locator = MultiMapLocator(layers)
@@ -137,3 +198,31 @@ def test_all_north_waypoints_and_anchor_using_native_minimaps(monkeypatch, store
     worker.hold_forward.assert_not_called()
     worker.hold_interact.assert_not_called()
     worker.tap_interact.assert_not_called()
+
+
+def test_extract_route_record_matches_catalog_version_in_report(store, route):
+    """撤离路线运行时会把末点改写为途径点，但统计记录必须保持原始目录版本号。"""
+    store.set_active_route(route.spawn_id, route.ref)
+    runtime_copy = route.copy()
+    runtime_copy.points[-1] = route_walker.BagelRoutePoint(
+        runtime_copy.points[-1].x, runtime_copy.points[-1].y, runtime_copy.points[-1].layer, BEACON,
+    )
+    assert route_stats.route_version(runtime_copy) != route_stats.route_version(route)
+    record = route_stats.BagelRouteRecord(
+        ended_at='2026-12-17T22:30:21+08:00',
+        instance=1,
+        map_id=route.map_id,
+        spawn_id=route.spawn_id,
+        route_source=route.source,
+        route_id=route.route_id,
+        route_name=route.name,
+        route_version=route_stats.route_version(route),
+        outcome='成功入仓',
+        seconds=374.1,
+        income=1177,
+    )
+    lines = route_stats.report_lines([record], store.load_catalog())
+    matched = [line for line in lines if route.name in line]
+    assert len(matched) == 1
+    assert '1 局' in matched[0] and '成功率 100%' in matched[0] and '1.2K' in matched[0]
+    assert '暂无记录' not in matched[0]

@@ -244,23 +244,45 @@ def choose_store_action(
     blueprint_priority: bool = True,
     stack_target: Callable[[BagelSlotMark], int | None] | None = None,
     quantity: Callable[[BagelSlotMark], int | None] | None = None,
+    value_of: Callable[[BagelSlotMark], int | None] | None = None,
+    safe_value_of: Callable[[BagelSlotMark], int | None] | None = None,
+    preferred_of: Callable[[BagelSlotMark], int] | None = None,
 ) -> StoreChoice | None:
-    """用同一优先级选择非金币候选和箱内目标；满箱时仅严格更优才对换。
+    """选择非金币候选和箱内目标；满箱时仅严格更优才对换。
 
     传了 ``stack_target`` 时，先按同一优先级逐个找能叠放的格子；叠放不占新
     格子，优先于填空和对换。找不到才走原来的填空或对换。
 
     传了 ``quantity`` 时，满箱且最好的候选与箱内最差的一格优先级相同，再比件数：
     见 `_swap_by_quantity`。只有走到这一步才读数量，平时不多做 OCR。
+
+    传了 ``value_of`` 时，填优先选已核实总价值更高的物品；值未知的候选退到
+    已知价值之后，再按原优先级排。提供了 ``safe_value_of`` 且两边都有核实值时，
+    满箱只在候选价值严格高于箱内最差格时才对换。
+
+    传了 ``preferred_of`` 时，其返回值优先于价值与类型/品质排序；红品收集
+    模式用它将未拥有的红色物品排在已拥有物品和更高价值物品之前。
     """
+    def preferred(mark: BagelSlotMark) -> int:
+        return int(preferred_of(mark)) if preferred_of is not None else 0
+
     candidates = [mark for mark in results if mark.item_type != ITEM_TYPE_CURRENCY]
     if not candidates:
         return None
-    ordered = sorted(
-        candidates,
-        key=lambda mark: (*mark.priority(blueprint_priority), -mark.index),
-        reverse=True,
-    )
+
+    def priority_key(mark: BagelSlotMark) -> tuple[int, int, int, int, int]:
+        return (preferred(mark), *mark.priority(blueprint_priority), -mark.index)
+
+    legacy_ordered = sorted(candidates, key=priority_key, reverse=True)
+    ordered = legacy_ordered
+    if value_of is not None:
+        def value_key(mark: BagelSlotMark) -> tuple[int, int, int, int, int, int, int]:
+            value = value_of(mark)
+            if value is None:
+                return (preferred(mark), 0, 0, *mark.priority(blueprint_priority), -mark.index)
+            return (preferred(mark), 1, value, *mark.priority(blueprint_priority), -mark.index)
+
+        ordered = sorted(candidates, key=value_key, reverse=True)
     if stack_target is not None:
         for mark in ordered:
             destination = stack_target(mark)
@@ -270,6 +292,21 @@ def choose_store_action(
     if safe_empty:
         return StoreChoice(ACTION_FILL, candidate.index, safe_empty[0], candidate)
     if safes:
+        if value_of is not None and safe_value_of is not None:
+            candidate_value = value_of(candidate)
+            known_safes = [
+                (value, mark) for mark in safes
+                if (value := safe_value_of(mark)) is not None
+            ]
+            if candidate_value is not None and known_safes:
+                worst_value, worst = min(
+                    known_safes,
+                    key=lambda pair: (pair[0], *pair[1].priority(blueprint_priority), pair[1].index),
+                )
+                if candidate_value > worst_value:
+                    return StoreChoice(ACTION_SWAP, candidate.index, worst.index, candidate)
+                return None
+        candidate = legacy_ordered[0]
         worst = min(
             safes,
             key=lambda mark: (*mark.priority(blueprint_priority), mark.index),
@@ -277,7 +314,9 @@ def choose_store_action(
         if is_strictly_better(candidate, worst, blueprint_priority):
             return StoreChoice(ACTION_SWAP, candidate.index, worst.index, candidate)
         if quantity is not None:
-            return _swap_by_quantity(ordered, safes, worst.priority(blueprint_priority), blueprint_priority, quantity)
+            return _swap_by_quantity(
+                legacy_ordered, safes, worst.priority(blueprint_priority), blueprint_priority, quantity,
+            )
     return None
 
 
@@ -307,8 +346,15 @@ def plan_store_moves(
     safe_empty: Sequence[int],
     blueprint_priority: bool = True,
     quantity: Callable[[BagelSlotMark], int | None] | None = None,
+    value_of: Callable[[BagelSlotMark], int | None] | None = None,
+    safe_value_of: Callable[[BagelSlotMark], int | None] | None = None,
 ) -> list[StoreChoice]:
-    """只消费原始安全箱格，每个源格和目标格最多使用一次。"""
+    """只消费原始安全箱格，每个源格和目标格最多使用一次。
+
+    传了 ``value_of`` 或 ``safe_value_of`` 且至少读到一边的核实价值时，按价值
+    从高到低填空、按候选价值严格高于箱内最低价值才对换；未知价值不会被已知
+    价值物品换出。完全没有核实价值时保留原有的品质/类型优先级与件数规则。
+    """
     candidates = {m.index: m for m in results
                   if m.item_type != ITEM_TYPE_CURRENCY and m.quality != QUALITY_UNKNOWN}
     occupied = {m.index: m for m in safes}
@@ -316,6 +362,8 @@ def plan_store_moves(
     # 未知品质仍占格，但不能按最低品质换出。
     occupied = {i: m for i, m in occupied.items() if m.quality != QUALITY_UNKNOWN}
     counts: dict[int, int | None] = {}
+    candidate_values: dict[int, int | None] = {}
+    safe_values: dict[int, int | None] = {}
 
     def count(mark: BagelSlotMark) -> int | None:
         # 两侧格号可相同，按本帧标记对象缓存，包括识别失败的结果。
@@ -324,6 +372,59 @@ def plan_store_moves(
         if id(mark) not in counts:
             counts[id(mark)] = quantity(mark)
         return counts[id(mark)]
+
+    def candidate_value(mark: BagelSlotMark) -> int | None:
+        if value_of is None:
+            return None
+        if id(mark) not in candidate_values:
+            candidate_values[id(mark)] = value_of(mark)
+        return candidate_values[id(mark)]
+
+    def safe_value(mark: BagelSlotMark) -> int | None:
+        if safe_value_of is None:
+            return None
+        if id(mark) not in safe_values:
+            safe_values[id(mark)] = safe_value_of(mark)
+        return safe_values[id(mark)]
+
+    has_known_value = any(candidate_value(mark) is not None for mark in candidates.values()) or any(
+        safe_value(mark) is not None for mark in occupied.values()
+    )
+    if has_known_value:
+        plan: list[StoreChoice] = []
+
+        def candidate_order(mark: BagelSlotMark) -> tuple[bool, int, int, int, int, int]:
+            value = candidate_value(mark)
+            return (value is not None, value or 0, *mark.priority(blueprint_priority), -mark.index)
+
+        # 空位阶段：已知价值越高越先填；未知价值排在已知之后，仍可填满空格。
+        while candidates and empty:
+            mark = max(candidates.values(), key=candidate_order)
+            plan.append(StoreChoice(ACTION_FILL, mark.index, empty.pop(0), mark))
+            del candidates[mark.index]
+
+        # 满箱阶段：只在候选与箱内目标都有核实价值且候选严格更高时对换。
+        while candidates and occupied:
+            known_candidates = [m for m in candidates.values() if candidate_value(m) is not None]
+            known_safes = [m for m in occupied.values() if safe_value(m) is not None]
+            if not known_candidates or not known_safes:
+                break
+            best = max(known_candidates, key=candidate_order)
+            worst = min(
+                known_safes,
+                key=lambda mark: (safe_value(mark), *mark.priority(blueprint_priority), mark.index),
+            )
+            best_value = candidate_value(best)
+            worst_value = safe_value(worst)
+            if best_value is None or worst_value is None or best_value <= worst_value:
+                break
+            plan.append(StoreChoice(
+                ACTION_SWAP, best.index, worst.index, best,
+                dest_type=worst.item_type, dest_quality=worst.quality,
+            ))
+            del candidates[best.index]
+            del occupied[worst.index]
+        return plan
 
     def pick(slots: dict[int, BagelSlotMark], *, source: bool, tied: bool = False) -> BagelSlotMark | None:
         level = (max if source else min)(m.priority(blueprint_priority) for m in slots.values())

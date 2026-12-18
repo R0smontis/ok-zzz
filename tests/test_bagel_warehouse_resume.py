@@ -147,7 +147,8 @@ def test_startup_storage_requires_both_readings(monkeypatch, used, capacity, exp
 @pytest.fixture
 def app(monkeypatch):
     config = SimpleNamespace(
-        is_keycard=True, is_record=False, uses_loadout=False, run_difficulty='高危', map='城郊幻境',
+        is_keycard=True, is_record=False, is_red_collection=False, uses_loadout=False,
+        run_difficulty='高危', map='城郊幻境',
         auto_clean_warehouse=False, clean_filter_groups=lambda: (), sell_interval=5,
         max_consecutive_failures=3, keycard_template=None, keycard_reserve=1, auto_buy_keycard=False,
     )

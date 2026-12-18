@@ -41,11 +41,17 @@ MINIMAP_MIN_TEXTURE = 200.0
 ACCEPT_SCORE = 0.18
 """当前层继续命中的分数门槛。"""
 
+EDGE_ACCEPT_SCORE = 0.15
+"""当前层在底图边缘追踪时的较低门槛；小地图窗口一部分落在底图外，正确匹配分数会降到 0.18 附近。"""
+
 CROSS_MAP_SCORE = 0.22
 """切换到其它层所需的分数门槛，比留在当前层更严格。"""
 
 NEAR_RADIUS = 10
 """追踪时在上一帧圆心附近搜索的半径。"""
+
+OVERLAP_ACCEPT_RADIUS = 12
+"""室内覆盖层与期望层圆心接近时，可借用覆盖层的坐标继续追踪。"""
 
 LONG_MISS_SECONDS = 1.0
 """连续丢失超过此时长后放开全部层搜索。"""
@@ -166,6 +172,15 @@ class MapLocator:
         nearest_x = min(max(center[0], left), left + self.width - 1)
         nearest_y = min(max(center[1], top), top + self.height - 1)
         return (center[0] - nearest_x) ** 2 + (center[1] - nearest_y) ** 2 <= radius ** 2
+
+    def near_boundary(self, center: tuple[int, int], margin: int) -> bool:
+        """以 center 为中心的方形窗口是否超出本层底图边界。"""
+        local_x = center[0] - self.origin[0]
+        local_y = center[1] - self.origin[1]
+        return (
+            local_x - margin < 0 or local_y - margin < 0
+            or local_x + margin >= self.width or local_y + margin >= self.height
+        )
 
     def locate(
         self,
@@ -308,13 +323,20 @@ class MultiMapLocator:
         self._last_center = None
         self._last_hit_time = 0.0
 
-    def locate(self, minimap_rgb: MatLike) -> tuple[MapLocator, float, tuple[int, int]] | None:
+    def locate(
+        self,
+        minimap_rgb: MatLike,
+        preferred_layers: tuple[str, ...] | None = None,
+    ) -> tuple[MapLocator, float, tuple[int, int]] | None:
         """比较当前位置附近相交的楼层，丢失满一秒再搜索全部层。
 
-        锁定地图后，“全部层”只含该地图的层。
+        锁定地图后，“全部层”只含该地图的层。路线执行器给出当前点与上一
+        点所在层时，只在这些层中定位：重叠的室内层即使分数略高，也不能
+        把同一段路线带离期望层。
 
         Args:
             minimap_rgb: 小地图 RGB 图。
+            preferred_layers: 路线执行器允许的完整分层名；None 表示全部层。
 
         Returns:
             (命中的层, 评分, 全局坐标圆心)，无法定位时返回 None。
@@ -322,21 +344,78 @@ class MultiMapLocator:
         texture, _ = minimap_texture(minimap_rgb)
         if float(np.abs(texture).sum()) < MINIMAP_MIN_TEXTURE:
             return None
+        margin = min(texture.shape[:2]) // 2
+        if preferred_layers:
+            indices = [
+                index for index, locator in enumerate(self.locators)
+                if locator.name in preferred_layers
+                and (self._map_id is None or locator.map_id == self._map_id)
+            ]
+            if not indices:
+                return None
+            reference = self._last_center
+            if reference is not None:
+                near = [
+                    index for index in indices
+                    if self.locators[index].intersects(reference, self.near_radius)
+                ]
+                best = self._search_explicit(
+                    near, texture, reference, self.near_radius,
+                    allow_edge=True, margin=margin,
+                )
+                if best is not None:
+                    return self._accept(best[0], (best[1], best[2]))
+            best = self._search_explicit(indices, texture, None, None)
+            if best is not None:
+                return self._accept(best[0], (best[1], best[2]))
+            # 仓库室内等覆盖层会遮住底图少量纹理，使期望层分数短暂落到门槛下。
+            # 若期望层原始命中仍存在，且相邻另一层在同一圆心附近高分命中，
+            # 借用其更稳的圆心但保持期望层身份，避免路线层校验持续丢定位。
+            raw: list[tuple[int, float, tuple[int, int]]] = []
+            for index in indices:
+                hit = self.locators[index].search_with_texture(texture, None, None)
+                if hit is not None:
+                    raw.append((index, hit[0], hit[1]))
+            if raw:
+                preferred_index, _preferred_score, preferred_center = max(
+                    raw, key=lambda item: item[1],
+                )
+                others = [
+                    index for index, locator in enumerate(self.locators)
+                    if index not in indices
+                    and (self._map_id is None or locator.map_id == self._map_id)
+                ]
+                overlap = self._search_explicit(
+                    others, texture, preferred_center, OVERLAP_ACCEPT_RADIUS,
+                )
+                if overlap is not None:
+                    return self._accept(
+                        preferred_index, (overlap[1], overlap[2]),
+                    )
+            return None
         current = self._current
         reference = self._last_center
         if current is not None and reference is not None:
-            # 旅馆上下层共享墙面，已上二楼时一楼仍能达到 0.329。只比较圆心
-            # 能落入本次搜索范围的层，分数相同仍保留当前层。
-            indices = [current] + [
-                index for index, locator in enumerate(self.locators)
-                if index != current and locator.map_id == self.locators[current].map_id
-                and locator.intersects(reference, self.near_radius)
-            ]
-            best = self._search(indices, texture, reference, self.near_radius)
-            if best is not None:
-                return self._accept(best[0], (best[1], best[2]))
+            # 当前层仍能稳定命中时不得被重叠层的微弱高分带走：仓库室内外两层
+            # 仅差 0.01 分，切错层后路线执行器会把它当作层不匹配而持续丢定位。
+            layer = self.locators[current]
+            hit = layer.search_with_texture(texture, reference, self.near_radius)
+            if hit is not None:
+                threshold = ACCEPT_SCORE
+                if (hit[0] < threshold and hit[0] >= EDGE_ACCEPT_SCORE
+                        and isinstance(layer, MapLocator)
+                        and layer.near_boundary(hit[1], margin)):
+                    threshold = EDGE_ACCEPT_SCORE
+                if hit[0] >= threshold:
+                    return self._accept(current, hit)
             if time.monotonic() - self._last_hit_time < LONG_MISS_SECONDS:
-                return None
+                indices = [
+                    index for index, locator in enumerate(self.locators)
+                    if index != current and locator.map_id == layer.map_id
+                    and locator.intersects(reference, self.near_radius)
+                ]
+                best = self._search(indices, texture, reference, self.near_radius)
+                return None if best is None else self._accept(best[0], (best[1], best[2]))
 
         indices = [
             index for index, locator in enumerate(self.locators)
@@ -358,6 +437,29 @@ class MultiMapLocator:
             hit = self.locators[index].search_with_texture(texture, reference, radius)
             threshold = ACCEPT_SCORE if index == self._current else CROSS_MAP_SCORE
             if hit is None or hit[0] < threshold:
+                continue
+            if best is None or hit[0] > best[1]:
+                best = (index, hit[0], hit[1])
+        return best
+
+    def _search_explicit(
+        self, indices: list[int], texture: MatLike,
+        reference: tuple[int, int] | None, radius: int | None,
+        *, allow_edge: bool = False, margin: int = 0,
+    ) -> tuple[int, float, tuple[int, int]] | None:
+        """在路线明确允许的层中取最高分，不再套用跨层切换门槛。"""
+        best: tuple[int, float, tuple[int, int]] | None = None
+        for index in indices:
+            locator = self.locators[index]
+            hit = locator.search_with_texture(texture, reference, radius)
+            if hit is not None and hit[0] < ACCEPT_SCORE:
+                if not (
+                    allow_edge and hit[0] >= EDGE_ACCEPT_SCORE
+                    and isinstance(locator, MapLocator)
+                    and locator.near_boundary(hit[1], margin)
+                ):
+                    hit = None
+            if hit is None:
                 continue
             if best is None or hit[0] > best[1]:
                 best = (index, hit[0], hit[1])

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 from onedragon.utils.log_utils import log
 
-from .vision.item_vision import TYPE_RANK
+from .vision.item_vision import ACTION_SWAP, TYPE_RANK
 
 OUTCOME_SUCCESS: str = '成功入仓'
 OUTCOME_EMPTY: str = '空箱'
@@ -77,6 +77,8 @@ class BagelItemRecord:
     quality: str
     quantity: int | None
     """格子下方读到的数量；只读红色物品，其余品质和装箱中途结束时为 None。"""
+    value: int | None = None
+    """本局装入该格物资的已核实价值；None 表示价值未知。"""
 
 
 class BagelSafeLedger:
@@ -90,40 +92,167 @@ class BagelSafeLedger:
     def __init__(self) -> None:
         self.slot_items: dict[int, tuple[str, str, int | None]] = {}
         """安全箱格号 -> （类型, 品质, 数量）。"""
+        self.slot_values: dict[int, int | None] = {}
+        """本局装入安全箱各格的物资价值；键存在且值为 None 表示价值未核实。"""
+        self.slot_names: dict[int, str | None] = {}
+        """本局装入安全箱各格的物品名（OCR 读到才记录），供红品收集更新图鉴。"""
         self._pending: list[tuple[int, tuple[str, str] | None]] = []
         """已发出、尚未确认的拖拽：（安全箱格号, 拖入的物品）。"""
+        self._pending_actions: list[str | None] = []
+        self._pending_names: list[str | None] = []
 
-    def start_transfer(self, slot: int, item: tuple[str, str] | None) -> None:
+    def start_transfer(
+        self, slot: int, item: tuple[str, str] | None, *, action: str | None = None,
+        name: str | None = None,
+    ) -> None:
         """拖拽发出前登记。
 
         Args:
             slot: 安全箱目标格号，从 0 开始。
             item: 拖入的物品（类型, 品质）；不明为 None。
+            action: 本次动作（fill / stack / swap）；用于确认叠放时累加价值。
+            name: 本次拖入物品的 OCR 名称；未读到为 None。
         """
         self._pending.append((slot, item))
+        self._pending_actions.append(action)
+        self._pending_names.append(name)
 
-    def confirm_transfer(self, actual_slot: int | None = None) -> None:
-        """最近一次拖拽已确认入箱，该格换成拖入的物品。"""
+    def confirm_transfer(
+        self, actual_slot: int | None = None, *, value: int | None = None,
+        name: str | None = None,
+    ) -> None:
+        """最近一次拖拽已确认入箱，该格换成拖入的物品并记入已核实价值。
+
+        同种物品叠放到本账本已登记的格时累加价值；换入新物品则替换该格价值。
+        装入价值传 None 时保留「未知」标记，由退出前的最低收益守卫拒绝猜值。
+        """
         if not self._pending:
             return
         slot, item = self._pending.pop()
+        action = self._pending_actions.pop() if self._pending_actions else None
+        pending_name = self._pending_names.pop() if self._pending_names else None
+        chosen_name = name if name else pending_name
         if actual_slot is not None:
             slot = actual_slot
-        if item is not None:
-            self.slot_items[slot] = (*item, None)
-        else:
+        if item is None:
             self.slot_items.pop(slot, None)
+            self.slot_values.pop(slot, None)
+            self.slot_names.pop(slot, None)
+            return
+        previous = self.slot_items.get(slot)
+        tracked = slot in self.slot_values
+        same_stack = (
+            tracked and previous is not None and previous[:2] == item
+            and action != ACTION_SWAP
+        )
+        # 同一格已有同种物品时（显式叠放或手柄自动选到已有格）累加本次装入价值；
+        # 换入不同物品则视为原价值已离开安全箱，只保留本次装入价值。
+        if same_stack and previous is not None and previous[:2] == item:
+            old_value = self.slot_values.get(slot)
+            if old_value is None or value is None:
+                self.slot_values[slot] = None
+            else:
+                self.slot_values[slot] = old_value + value
+        else:
+            self.slot_values[slot] = value
+        if same_stack and self.slot_names.get(slot) is not None and chosen_name is None:
+            chosen_name = self.slot_names.get(slot)
+        self.slot_items[slot] = (*item, None)
+        self.slot_names[slot] = chosen_name
 
     def cancel_transfer(self) -> None:
         """最近一次拖拽没进安全箱，撤销登记。"""
         if self._pending:
             self._pending.pop()
+            if self._pending_actions:
+                self._pending_actions.pop()
+            if self._pending_names:
+                self._pending_names.pop()
+
+    def record_visible_items(self, items: dict[int, tuple[str, str, int | None]]) -> None:
+        """按当前画面覆盖安全箱物品，保留类型和品质未变的已核实价值。
+
+        画面显示该格仍有物但类型/品质对不上时不能沿用旧值，也不能直接丢弃
+        当 0，标成未知交给退出前守卫。
+        """
+        previous = self.slot_items
+        previous_names = self.slot_names
+        self.slot_items = dict(items)
+        self.slot_names = {}
+        for slot, item in self.slot_items.items():
+            if previous.get(slot) is not None and previous[slot][:2] == item[:2]:
+                self.slot_names[slot] = previous_names.get(slot)
+        for slot in list(self.slot_values):
+            if slot not in self.slot_items:
+                # 该格已空：本局放入的物资已离开安全箱，不再计入。
+                self.slot_values.pop(slot, None)
+            elif previous.get(slot) is None or previous[slot][:2] != self.slot_items[slot][:2]:
+                self.slot_values[slot] = None
+
+    def slot_value(self, slot: int, item_type: str, quality: str) -> int | None:
+        """读取指定安全箱格的已核实价值；格内物品不匹配或未核实时返回 None。"""
+        item = self.slot_items.get(slot)
+        if item is None or item[:2] != (item_type, quality):
+            return None
+        return self.slot_values.get(slot)
+
+    def remember_slot_value(self, slot: int, value: int | None, *, name: str | None = None) -> None:
+        """记录退出前扫描到的安全箱格已核实价值；不改变占用与类型信息。"""
+        if value is None or value <= 0:
+            return
+        self.slot_values[slot] = value
+        if name:
+            self.slot_names[slot] = name
+
+    def remember_slot(
+        self, slot: int, item_type: str, quality: str, value: int | None, *,
+        name: str | None = None,
+    ) -> None:
+        """记录界面扫描到的安全箱格：核对类型/品质后保存已读出的价值或未知标记。"""
+        previous = self.slot_items.get(slot)
+        if previous is None or previous[:2] != (item_type, quality):
+            self.slot_items[slot] = (item_type, quality, None)
+            self.slot_names[slot] = name
+        elif name:
+            self.slot_names[slot] = name
+        if value is not None and value > 0:
+            self.slot_values[slot] = value
+        elif slot not in self.slot_values:
+            self.slot_values[slot] = None
+
+    def clear_slot(self, slot: int) -> None:
+        """安全箱格已确认空出或物品移回背包：从本局携带账本移除该格。"""
+        self.slot_items.pop(slot, None)
+        self.slot_values.pop(slot, None)
+        self.slot_names.pop(slot, None)
+
+    def loot_value(self) -> tuple[int, bool]:
+        """返回本局已核实的安全箱物资总价值与是否全部可核实。"""
+        total = 0
+        complete = True
+        for slot, value in self.slot_values.items():
+            if slot not in self.slot_items:
+                continue
+            if value is None:
+                complete = False
+            else:
+                total += value
+        return total, complete
+
+    def loot_names(self) -> list[str]:
+        """返回当前仍在安全箱中、读到了名称的物品（按格号去重保持顺序）。"""
+        names: list[str] = []
+        for slot in sorted(self.slot_items):
+            name = self.slot_names.get(slot)
+            if name and name not in names:
+                names.append(name)
+        return names
 
     def report(self) -> list[BagelItemRecord]:
         """按格号列出本局带出的物品。"""
         return [
-            BagelItemRecord(item_type, quality, quantity)
-            for _, (item_type, quality, quantity) in sorted(self.slot_items.items())
+            BagelItemRecord(item_type, quality, quantity, self.slot_values.get(slot))
+            for slot, (item_type, quality, quantity) in sorted(self.slot_items.items())
         ]
 
 
@@ -186,6 +315,10 @@ class BagelRunStats:
         if self.current is not None:
             self.finish_round()
         self.current = BagelRound(attempt=attempt, started=self._now())
+
+    def cancel_round(self) -> None:
+        """丢弃尚未实际入场的空登记（例如图鉴扫描后直接判定已完成）。"""
+        self.current = None
 
     def pause(self) -> None:
         """任务暂停；重复调用只按第一次计时。"""

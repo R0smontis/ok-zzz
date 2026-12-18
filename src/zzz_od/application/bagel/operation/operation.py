@@ -327,6 +327,11 @@ class BagelOperation(ZOperation):
                 return True
         return False
 
+    def _has_settlement_notice(self) -> bool:
+        from src.navigation.bagel import settlement_notice
+        return (self._has('标题', '贝果-拟态单质提示')
+                or (pad_driven(self.ctx) and settlement_notice(self, self.last_screenshot) is not None))
+
     def _at_main_page(self) -> bool:
         """核对是否停在贝果计划-主页面。
 

@@ -73,8 +73,8 @@ class BagelExit(BagelOperation):
     @operation_node(name='打开贝果暂停菜单', is_start_node=True, timeout_seconds=15)
     def open_menu(self) -> OperationRoundResult:
         """由调用方确认贝果流程；普通攻击按钮出现后打开菜单，再核对专用退出提示。"""
-        if self._has('标题', '贝果-拟态单质提示'):
-            return self.round_success('已到拟态单质提示')
+        if self._has_settlement_notice():
+            return self.round_success('已到结算提示')
         if self._at_settle_warehouse():
             return self.round_success('已到结算仓库')
         if self.settlement_only:
@@ -174,7 +174,7 @@ class BagelExit(BagelOperation):
         """撤离和失败结算都点到「继续」消失，再交给下一节点等仓库。"""
         if pad_driven(self.ctx):
             from src.navigation.bagel import continue_result
-            if self._at_settle_warehouse() or self._has('标题', '贝果-拟态单质提示'):
+            if self._at_settle_warehouse() or self._has_settlement_notice():
                 return self.round_success('已继续结算')
             # 不再按「已按过一次」空等：结算页入场动画会吃掉第一次点按，
             # continue_result 自己按间隔补按并在页面消失后停止点按。
@@ -191,7 +191,7 @@ class BagelExit(BagelOperation):
 
     @node_from(from_name='等待贝果结算')
     @node_from(from_name='打开贝果暂停菜单', status='已到结算仓库')
-    @node_from(from_name='打开贝果暂停菜单', status='已到拟态单质提示')
+    @node_from(from_name='打开贝果暂停菜单', status='已到结算提示')
     @operation_node(name='等待结算仓库', screenshot_before_round=False)
     def wait_warehouse(self) -> OperationRoundResult:
         """持续处理延迟提示；仓库确认后由调用者核对物资，不提前入仓。"""

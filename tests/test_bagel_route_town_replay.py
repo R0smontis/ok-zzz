@@ -108,7 +108,8 @@ def test_town_run_choices_can_be_restored_without_allowing_an_empty_run(monkeypa
         config = {'map': map_id, 'mode': mode}
         return option_schema('bagel', 'route_override', config=config)['option_labels']
 
-    cfg = Mock(is_record=False, is_keycard=False, is_combat=False, uses_loadout=False, map='城郊幻境')
+    cfg = Mock(is_record=False, is_keycard=False, is_combat=False, is_red_collection=False,
+               uses_loadout=False, map='城郊幻境')
     selected = initial.copy()
     for side in ('东', '西'):
         name = f'野人镇_{side}-街边机械保险箱'

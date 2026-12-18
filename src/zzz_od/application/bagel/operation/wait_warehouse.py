@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 class BagelWaitWarehouse(BagelOperation):
-    """处理结算后的拟态单质提示，确认仓库持续可见后交给物资操作。"""
+    """取消破损物品出售、处理拟态单质提示，仓库稳定后再交给入仓操作。"""
 
     def __init__(self, ctx: ZContext) -> None:
         """最多等待三十秒；提示处理与仓库确认共用同一时限。"""
@@ -26,11 +26,13 @@ class BagelWaitWarehouse(BagelOperation):
         self._warehouse_since: float | None = None
         self._last_observed: float | None = None
         self._warehouse_frames: int = 0
+        self._handled_notices: set[str] = set()
 
     def handle_init(self) -> None:
         """重复执行时清除前次仓库观察。"""
         super().handle_init()
         self._last_observed = None
+        self._handled_notices.clear()
         self._reset_warehouse()
 
     def handle_pause(self) -> None:
@@ -50,6 +52,23 @@ class BagelWaitWarehouse(BagelOperation):
         if self._last_observed is not None and stamp <= self._last_observed:
             return self.round_wait('等待结算仓库的新截图', wait=0.5)
         self._last_observed = stamp
+        if pad_driven(self.ctx):
+            from src.controls.gamepad import press
+            from src.navigation.bagel import settlement_notice
+            paused = self.pause_total_time
+            notice = settlement_notice(self, self.last_screenshot)
+            if notice is not None:
+                self._reset_warehouse()
+                status, button = notice
+                if status in self._handled_notices:
+                    return self.round_wait('等待结算提示关闭', wait=0.5)
+                if (not self.ctx.run_context.is_context_running or paused != self.pause_total_time
+                        or not pad_driven(self.ctx)):
+                    return self.round_wait('等待重新核对结算提示', wait=0.25)
+                if not press(self.ctx, button):
+                    return self.round_fail('结算提示按键未送达，停止并保留现场')
+                self._handled_notices.add(status)
+                return self.round_wait(status, wait=0.5)
         if self._has('标题', '贝果-拟态单质提示'):
             self._reset_warehouse()
             clicked = self.round_by_find_and_click_area(

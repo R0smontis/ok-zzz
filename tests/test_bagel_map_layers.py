@@ -4,11 +4,12 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from zzz_od.application.bagel.route.route_store import BagelRouteStore
 from zzz_od.application.bagel.route.spawn import SPAWN_HIT, match_spawn
 from zzz_od.application.bagel.vision.map_locator import (
-    ACCEPT_SCORE, CROSS_MAP_SCORE, MultiMapLocator, load_map_locators,
+    ACCEPT_SCORE, CROSS_MAP_SCORE, EDGE_ACCEPT_SCORE, MultiMapLocator, load_map_locators,
 )
 
 
@@ -21,6 +22,12 @@ def layers():
 def images():
     with np.load(Path(__file__).parent / 'fixtures/bagel/map-layers.npz', allow_pickle=False) as images:
         yield images
+
+
+@pytest.fixture(scope='module')
+def town_edge_minimap():
+    path = Path(__file__).parent / 'fixtures/bagel/town-edge-minimap.png'
+    return np.asarray(Image.open(path).convert('RGB'))
 
 
 @pytest.mark.parametrize('image,spawn_id', [
@@ -39,7 +46,7 @@ def test_janus_minimaps_locate_the_registered_spawn(images, layers, tmp_path, im
     assert (match.spawn.x, match.spawn.y) == center
 
 
-def test_motel_changes_floor_despite_good_match_downstairs(images, layers):
+def test_current_floor_kept_while_still_matching_and_reset_switches(images, layers):
     tracker = MultiMapLocator(layers)
     tracker.lock_map('城郊幻境')
     lower = next(i for i, m in enumerate(layers) if m.name == '城郊幻境/Custom3')
@@ -48,11 +55,47 @@ def test_motel_changes_floor_despite_good_match_downstairs(images, layers):
     old_score, old_position = layers[lower].locate(tile, (152, 317), tracker.near_radius)
     assert old_score >= ACCEPT_SCORE
     layer, score, position = tracker.locate(tile)
-    assert position == old_position == (149, 313) and score > old_score
-    assert layer.name == '城郊幻境/Custom3_1' and tracker.current is layer
+    assert layer.name == '城郊幻境/Custom3' and score >= ACCEPT_SCORE
+    assert position == old_position == (149, 313)
     tracker.reset_tracking()
     assert tracker.current is None and tracker.map_id == '城郊幻境'
-    assert tracker.locate(tile)[0] is layer
+    layer, score, position = tracker.locate(tile)
+    assert layer.name == '城郊幻境/Custom3_1' and position == (149, 313)
+
+
+def test_preferred_layers_ignore_higher_overlapping_floor(images):
+    current = Mock(map_id='城郊幻境')
+    other = Mock(map_id='城郊幻境')
+    current.name = '城郊幻境/05_1_0'
+    other.name = '城郊幻境/Custom1_1'
+    current.search_with_texture.return_value = (.188, (1119, 737))
+    other.search_with_texture.return_value = (.277, (1116, 738))
+    current.intersects.return_value = True
+    other.intersects.return_value = True
+    tracker = MultiMapLocator([current, other])
+    tracker.lock_map('城郊幻境')
+    tracker._accept(0, (.5, (1120, 743)))
+    layer, score, center = tracker.locate(
+        images['minimap_motel_2f'], preferred_layers=('城郊幻境/05_1_0',),
+    )
+    assert layer is current and score == pytest.approx(.188) and center == (1119, 737)
+    other.search_with_texture.assert_not_called()
+
+
+def test_preferred_layers_use_adjacent_overlay_coordinate_when_expected_score_dips(images):
+    current = Mock(map_id='城郊幻境')
+    other = Mock(map_id='城郊幻境')
+    current.name = '城郊幻境/05_1_0'
+    other.name = '城郊幻境/Custom1_1'
+    current.search_with_texture.return_value = (.174, (1117, 739))
+    other.search_with_texture.return_value = (.258, (1114, 740))
+    tracker = MultiMapLocator([current, other])
+    tracker.lock_map('城郊幻境')
+    tracker._accept(0, (.5, (1124, 747)))
+    layer, score, center = tracker.locate(
+        images['minimap_motel_2f'], preferred_layers=('城郊幻境/05_1_0',),
+    )
+    assert layer is current and score == pytest.approx(.258) and center == (1114, 740)
 
 
 def test_covered_minimap_never_locks_to_padded_border(images, layers):
@@ -64,7 +107,10 @@ def test_covered_minimap_never_locks_to_padded_border(images, layers):
     assert tracker.locate(images['minimap_unlock_covered']) is None and tracker.current is None
 
 
-@pytest.mark.parametrize('base,other,expected', [(.2, .21, 0), (.4, .4, 0), (.21, .22, 1), (.3, .23, 0)])
+@pytest.mark.parametrize('base,other,expected', [
+    (.2, .21, 0), (.4, .4, 0), (.21, .22, 0), (.3, .23, 0),
+    (.17, .23, 1), (.17, .21, None),
+])
 def test_nearby_layers_must_beat_current_and_cross_threshold(images, base, other, expected):
     floors = [Mock(map_id=m) for m in ('城郊幻境', '城郊幻境', '雅努斯幻境', '城郊幻境')]
     for layer, score in zip(floors, (base, other, .99, .99)):
@@ -73,6 +119,26 @@ def test_nearby_layers_must_beat_current_and_cross_threshold(images, base, other
     floors[-1].intersects.return_value = False
     tracker = MultiMapLocator(floors)
     tracker._accept(0, (.5, (152, 317)))
-    assert tracker.locate(images['minimap_motel_2f'])[0] is floors[expected]
+    result = tracker.locate(images['minimap_motel_2f'])
+    if expected is None:
+        assert result is None
+    else:
+        assert result[0] is floors[expected]
     for layer in floors[2:]:
         layer.search_with_texture.assert_not_called()
+
+
+@pytest.mark.parametrize('preferred', [None, ('城郊幻境/05_1_0',)])
+def test_boundary_tracking_tolerates_lower_score_without_global_fallback(
+    layers, town_edge_minimap, preferred,
+):
+    tracker = MultiMapLocator(layers)
+    tracker.lock_map('城郊幻境')
+    index = next(i for i, layer in enumerate(layers) if layer.name == '城郊幻境/05_1_0')
+    tracker._accept(index, (0.5, (864, 707)))
+    layer, score, center = tracker.locate(town_edge_minimap, preferred_layers=preferred)
+    assert layer.name == '城郊幻境/05_1_0'
+    assert EDGE_ACCEPT_SCORE <= score < ACCEPT_SCORE
+    assert abs(center[0] - 863) <= 2 and abs(center[1] - 707) <= 2
+    tracker.reset_tracking()
+    assert tracker.locate(town_edge_minimap, preferred_layers=preferred) is None

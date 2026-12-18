@@ -47,7 +47,8 @@ OPTION_LABELS = {
     'matrix_agent_3': '主战角色三',
     'mode': '运行模式', 'map': '地图', 'difficulty': '难度',
     'max_success_rounds': '成功局数上限', 'max_consecutive_failures': '连续失败上限',
-    'blueprint_priority': '图纸优先', 'auto_clean_warehouse': '自动出售',
+    'blueprint_priority': '图纸优先', 'min_profit': '最低收益', 'target_profit': '目标收益',
+    'auto_clean_warehouse': '自动出售',
     'sell_interval': '出售间隔局数', 'clean_mode': '出售规则', 'clean_steps': '出售步骤',
     'keycard_room': '房卡房间', 'keycard_reserve': '房卡保留数',
     'auto_buy_keycard': '自动购买房卡', 'buy_keycard_count': '每次购买房卡数',
@@ -239,10 +240,12 @@ def configure_app_options(task):
     if task.app_id == 'bagel' and 'record_keys_text' in task.config_type:
         from zzz_od.application.bagel import defs
         task.config_type['mode']['sub_configs'] = {
-            defs.MODE_RUN: ['difficulty', 'route_override'],
+            defs.MODE_RUN: ['difficulty', 'route_override', 'min_profit', 'target_profit'],
+            defs.MODE_RED: ['difficulty', 'route_override', 'min_profit', 'target_profit'],
             defs.MODE_RECORD: ['difficulty', 'record_keys_text', 'record_overlay_show'],
-            defs.MODE_KEYCARD: ['keycard_room', 'keycard_reserve', 'auto_buy_keycard'],
-            **{mode: ['difficulty', 'loadout_preset', 'route_override'] for mode in defs.LOADOUT_MODES},
+            defs.MODE_KEYCARD: ['keycard_room', 'keycard_reserve', 'auto_buy_keycard', 'min_profit', 'target_profit'],
+            **{mode: ['difficulty', 'loadout_preset', 'route_override', 'min_profit', 'target_profit']
+               for mode in defs.LOADOUT_MODES},
         }
         task.config_type['auto_buy_keycard'] = {'sub_configs': {True: ['buy_keycard_count']}}
         task.config_type['auto_clean_warehouse'] = {'sub_configs': {True: ['sell_interval', 'clean_mode']}}
