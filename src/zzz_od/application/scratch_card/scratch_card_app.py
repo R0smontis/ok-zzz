@@ -30,6 +30,14 @@ class ScratchCardApp(ZApplication):
             op_name=scratch_card_const.APP_NAME,
         )
 
+    def handle_init(self) -> None:
+        super().handle_init()
+        self._scratch_rounds = 0
+        self._scratch_opens = 0
+        self._scratch_dialogue = 0
+        self._signin_taken = False
+        self._signin_confirms = 0
+
     @operation_node(name='传送', is_start_node=True)
     def transport(self) -> OperationRoundResult:
         op = Transport(self.ctx, '六分街', '报刊亭', wait_at_last=False)

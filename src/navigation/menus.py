@@ -131,6 +131,22 @@ def label_focused(screen, center, half_width=150):
     return bool(part.size) and np.mean(focus_mask(part))>.35
 
 
+CENTER_REWARD_BUTTON = Rect(915, 705, 1040, 758)
+
+
+def obtained_confirm(op, screen):
+    """只返回同一帧「获得」弹窗中的唯一确认按钮，不在识别时操作手柄。"""
+    rows = ocr_rows(op, screen, Rect(600, 380, 1320, 760))
+    if not any(norm_text(row.data) == '获得' for row in rows):
+        return None
+    buttons = [row for row in rows if norm_text(row.data) == '确认']
+    # 缩放后的黄绿底黑字容易漏读。仅对已高亮的居中按钮复读，仍需完整匹配「确认」。
+    if not buttons and label_focused(screen, CENTER_REWARD_BUTTON.center):
+        dark_text = ocr_rows(op, screen, CENTER_REWARD_BUTTON, color_range=[[0, 0, 0], [70, 70, 70]])
+        buttons = [row for row in dark_text if norm_text(row.data) == '确认']
+    return buttons[0] if len(buttons) == 1 else None
+
+
 def go_focused(screen, y):
     """Whether the 前往 button at row y carries the controller focus; unfocused buttons are near black."""
     part=screen[max(0,y-28):y+28,1330:1610]
@@ -524,6 +540,23 @@ def main_menu_target(op, target, *, labels=None):
     return op.round_wait(f'手柄选择主菜单：{current} → {target}',wait=.6)
 
 
+def _compendium_positions(op, screen):
+    # 四页签手册没有「目标」，四列间距约 235，五列约 188。五列漏读首项不能当作四列。
+    for rect in (Rect(690, 105, 1660, 235), Rect(700, 128, 1650, 222)):
+        positions = {norm_text(row.data): row.center for row in ocr_rows(op, screen, rect)
+                     if norm_text(row.data) in TABS and 105 < row.center.y < 220}
+        if len(positions) == len(TABS):
+            return positions
+        if positions.keys() == set(TABS[1:]):
+            centers = [positions[name] for name in TABS[1:]]
+            if all(210 <= right.x - left.x <= 260 and abs(right.y - left.y) < 20
+                   for left, right in zip(centers, centers[1:])):
+                return positions
+        if len(positions) < 3:
+            break
+    return {}
+
+
 def compendium_tab(op, screen, target):
     targets={f'快捷手册-{name}':name for name in TABS}
     returning = target == '大世界-普通'
@@ -531,17 +564,13 @@ def compendium_tab(op, screen, target):
         return None
     if not isinstance(screen,np.ndarray):
         return op.round_retry('快捷手册画面无效，未操作',wait=.5)
-    # On taller clients the centered handbook shrinks inward from both ends.
-    # Include whole glyphs during OCR, even when their centers still pass the gate.
-    rows=ocr_rows(op, screen, Rect(690,105,1660,235))
-    positions={norm_text(row.data):row.center for row in rows
-               if norm_text(row.data) in TABS and 105<row.center.y<220}
-    if len(positions)!=len(TABS):
+    positions = _compendium_positions(op, screen)
+    if not positions or (not returning and targets[target] not in positions):
         return op.round_retry('快捷手册页签不完整，未操作',wait=.5)
     active=[]
     for name,center in positions.items():
         part=screen[max(0,center.y-32):center.y+32,max(0,center.x-65):center.x+65]
-        if part.size and np.mean((part[:,:,0]>170)&(part[:,:,1]>140)&(part[:,:,2]<100))>.2:
+        if part.size and np.mean(focus_mask(part))>.2:
             active.append(name)
     if len(active)!=1:
         return op.round_retry('未核验唯一选中页签，未操作',wait=.5)

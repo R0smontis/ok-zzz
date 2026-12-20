@@ -50,6 +50,46 @@ def test_real_tab_switch_requires_complete_header_and_unique_selected_tab(missin
         op.ctx.controller.btn_press.assert_not_called()
 
 
+def test_four_tab_handbook_daily_training_and_return_require_fresh_highlight():
+    op = operation(Transport)
+    screen = op.last_screenshot
+    rows = [SimpleNamespace(data=name, center=Rect(x, 178, x, 178).center)
+            for name, x in zip(('日常', '训练', '作战', '战术'), (822, 1057, 1292, 1525))]
+    op.ctx.ocr_service = SimpleNamespace(get_ocr_result_list=Mock(return_value=rows))
+    screen[146:210, 758:886] = (245, 212, 0)
+    assert compendium_tab(op, screen, '快捷手册-日常').is_success
+    assert compendium_tab(op, screen, '快捷手册-目标').result == R.RETRY
+    op.ctx.controller.btn_press.assert_not_called()
+    assert compendium_tab(op, screen, '快捷手册-训练').result == R.WAIT
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_rb', press_time=.12)
+    screen[146:210, 992:1122] = (147, 188, 0)
+    assert compendium_tab(op, screen, '快捷手册-训练').result == R.RETRY
+    screen[146:210, 758:886] = 0
+    assert compendium_tab(op, screen, '快捷手册-训练').is_success
+    assert compendium_tab(op, screen, '快捷手册-日常').result == R.WAIT
+    assert compendium_tab(op, screen, '大世界-普通').result == R.WAIT
+    assert [c.args[0] for c in op.ctx.controller.btn_press.call_args_list] == ['xbox_rb', 'xbox_lb', 'xbox_b']
+
+
+def test_partial_handbook_header_is_reread_before_switching():
+    op, rows = compendium_fixture()
+    read = op.ctx.ocr_service.get_ocr_result_list
+    read.side_effect = [[row for row in rows if row.data != '训练'], rows]
+    assert compendium_tab(op, op.last_screenshot, '快捷手册-训练').result == R.WAIT
+    first, second = read.call_args_list
+    assert first.kwargs['image'] is second.kwargs['image'] is op.last_screenshot
+    assert first.kwargs['rect'].y1 < second.kwargs['rect'].y1
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_lb', press_time=.12)
+
+
+@pytest.mark.parametrize('missing', ['目标', '日常', '训练', '作战', '战术'])
+def test_five_tab_handbook_missing_one_label_is_not_a_four_tab_layout(missing):
+    op, rows = compendium_fixture()
+    rows[:] = [row for row in rows if row.data != missing]
+    assert compendium_tab(op, op.last_screenshot, '快捷手册-日常').result == R.RETRY
+    op.ctx.controller.btn_press.assert_not_called()
+
+
 def test_tall_client_training_tab_moves_to_combat():
     op = operation(Transport)
     path = Path(__file__).parent / 'fixtures/bagel/handbook-letterboxed.png'

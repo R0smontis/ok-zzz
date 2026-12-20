@@ -8,7 +8,8 @@ with a focused 确认 that A accepts.
 from onedragon.base.geometry.point import Point
 from onedragon.base.geometry.rectangle import Rect
 from src.controls.gamepad import press as pad
-from src.navigation.common import norm_text, ocr_rows
+from src.navigation.common import in_rect, norm_text, ocr_rows
+from src.navigation.menus import CENTER_REWARD_BUTTON, label_focused, obtained_confirm
 
 DIALOGUE_OPTIONS = ('叫醒他', '叫醒嗷呜', '只是来看刮刮卡和报纸')
 ALREADY_DONE = '按钮-同类型确认'
@@ -83,18 +84,24 @@ def _trigram_swipe(op):
 def scratch_step(op, screen):
     """The 刮刮卡 page prints 「R 刮一刮」: right-stick strokes scrape the coating (live 2026-10-13).
 
-    A circular pass may leave the centre covered. Only a cleared card loses the scratch
-    prompt and moves 「B 返回」 to the centre.
+    A circular pass may leave the centre covered. Completion shows either the reward popup
+    or the cleared card with 「B 返回」 in the centre.
     """
     card = op.round_by_find_area(screen, '报刊亭', '每日可刮取一次').is_success
+    count = op.__dict__.get('_scratch_rounds', 0)
     if not card:
+        if count:
+            # 首次领奖会遮住卡面，交给下一节点「返回大世界」在新帧上核验焦点并关闭。
+            confirm = obtained_confirm(op, screen)
+            if (confirm is not None and in_rect(confirm.center, CENTER_REWARD_BUTTON)
+                    and label_focused(screen, confirm.center)):
+                return op.round_success('已核验刮刮卡奖励')
         return op.round_retry('等待刮刮卡画面，未操作', wait=1)
     prompts = ocr_rows(op, screen, Rect(760, 700, 1160, 780))
     if not any('刮一刮' in _text(row.data) for row in prompts):
         if any('返回' in _text(row.data) and 920 <= row.center.x <= 1020 for row in prompts):
             return op.round_success('刮刮卡已刮开')
         return op.round_retry('等待刮刮卡提示，未操作', wait=1)
-    count = op.__dict__.get('_scratch_rounds', 0)
     if count >= 4:
         return op.round_fail('手柄刮刮卡未生效')
     op._scratch_rounds = count + 1

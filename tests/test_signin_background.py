@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
+import pytest
 
 from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
@@ -107,6 +108,66 @@ def test_missing_scratch_text_does_not_turn_off_center_back_into_success():
 def test_scratch_waits_for_the_card_before_any_stroke():
     op, screen = frame('scratch-stuck')
     assert scratch_step(op, screen).result == R.RETRY and pressed(op) == []
+
+
+def test_new_run_does_not_inherit_scratch_or_reward_state():
+    op, screen = frame('scratch-stuck')
+    op.run_record = None
+    op.app_id = 'scratch_card'
+    op.ctx.run_context = SimpleNamespace(is_app_need_notify=lambda _: False)
+    op.ctx.dispatch_event = lambda *_: None
+    op._scratch_rounds = 2
+    op._scratch_opens = op._signin_confirms = 3
+    op._scratch_dialogue = 6
+    op._signin_taken = True
+    op.handle_init()
+    assert op._scratch_rounds == op._scratch_dialogue == op._signin_confirms == 0
+    assert newsstand_step(op, screen).result == R.WAIT
+    assert pressed(op) == ['xbox_x']
+
+
+@pytest.mark.parametrize('missing', [None, 'wide_ocr', 'strokes', 'title', 'confirm', 'focus', 'ambiguous', 'off_center'])
+def test_scratch_reward_hands_off_to_world_return_only_after_verified_strokes(missing):
+    from test_world_recovery import recovery
+
+    op, screen = frame('scratch-stuck')
+    op._scratch_rounds = 0 if missing == 'strokes' else 2
+    screen[:] = 0
+    x = 1130 if missing == 'off_center' else 978
+    if missing != 'focus':
+        screen[699:760, x-150:x+125] = (145, 187, 0)
+    labels = [('获得', 961, 423), ('8888', 960, 597), ('丁尼', 960, 626), ('确认', x, 728)]
+    if missing == 'title':
+        labels.pop(0)
+    if missing == 'confirm':
+        labels[-1] = ('前往', x, 728)
+    if missing == 'ambiguous':
+        labels.append(('确认', 825, 728))
+    def read(image, rect, color_range=None, **_):
+        results = []
+        for text, cx, cy in labels:
+            if not (rect.x1 <= cx < rect.x2 and rect.y1 <= cy < rect.y2):
+                continue
+            if missing == 'wide_ocr' and text == '确认' and color_range is None:
+                text = '爱认'
+            results.append(SimpleNamespace(data=text, center=Rect(cx, cy, cx, cy).center))
+        return results
+
+    op.ctx.ocr_service.get_ocr_result_list = read
+    result = op.scratch()
+    assert not pressed(op)
+    if missing not in (None, 'wide_ocr'):
+        assert result.result == R.RETRY
+        return
+    assert result.is_success
+    back = recovery()
+    back.ctx.ocr_service = op.ctx.ocr_service
+    back.last_screenshot = screen
+    assert back.check_screen_and_run().result == R.RETRY
+    assert pressed(back) == ['xbox_a']
+    back.check_and_update_current_screen.return_value = '大世界-普通'
+    assert back.check_screen_and_run().is_success
+    assert pressed(back) == ['xbox_a']
 
 
 def test_back_button_prompt_ends_the_scrape_without_a_second_press(monkeypatch):

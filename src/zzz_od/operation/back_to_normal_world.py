@@ -121,11 +121,9 @@ class BackToNormalWorld(ZOperation):
                 self._background_menu_back=requests+1
                 return self.round_retry('确认已开始营业的结果，等待实际菜单',wait=1)
             # 获得 popup (e.g. food after 实战模拟室): A only on a verified focused 确认; 前往 would leave elsewhere.
-            from src.navigation.menus import label_focused
-            obtained_rows=self.ctx.ocr_service.get_ocr_result_list(image=self.last_screenshot,rect=Rect(600,380,1320,760))
-            obtained_rows=obtained_rows if isinstance(obtained_rows,(list,tuple)) else []
-            confirm=next((r for r in obtained_rows if str(r.data).strip()=='确认'),None)
-            if confirm is not None and any(str(r.data).strip()=='获得' for r in obtained_rows):
+            from src.navigation.menus import label_focused, obtained_confirm
+            confirm = obtained_confirm(self, self.last_screenshot)
+            if confirm is not None:
                 requests=getattr(self,'_background_menu_back',0)
                 if requests>=6:
                     return self.round_fail('获得弹窗确认未关闭')
