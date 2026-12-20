@@ -128,6 +128,25 @@ def test_coffee_never_orders_without_actual_free_label_and_name():
     assert not op.had_coffee_list
 
 
+def test_engagement_recovers_once_from_newsstand_and_rechecks_handbook(monkeypatch):
+    from zzz_od.application.engagement_reward import engagement_reward_app as module
+    from test_signin_background import frame
+
+    op = operation(EngagementRewardApp)
+    op.handle_init()
+    op.round_by_goto_screen = Mock(return_value=op.round_retry(op.STATUS_SCREEN_UNKNOWN))
+    back = Mock()
+    back.return_value.execute.return_value = SimpleNamespace(success=True)
+    monkeypatch.setattr(module, 'BackToNormalWorld', back)
+    frame('scratch-page', op)
+    assert op.goto_compendium_daily().result == R.WAIT
+    assert op.goto_compendium_daily().result == R.RETRY
+    back.return_value.execute.assert_called_once_with()
+    op.round_by_goto_screen.return_value = op.round_success('快捷手册-日常')
+    assert op.goto_compendium_daily().is_success
+    op.ctx.controller.btn_press.assert_not_called()
+
+
 def test_engagement_requires_real_reward_popup_and_returned_daily_state():
     op=operation(EngagementRewardApp);op.handle_init()
     fixture(op,'engagement-before-claim')

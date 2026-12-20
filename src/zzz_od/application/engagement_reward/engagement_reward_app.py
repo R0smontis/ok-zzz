@@ -39,6 +39,7 @@ class EngagementRewardApp(ZApplication):
     def handle_init(self):
         self._pad_claims=0
         self._pad_reward_seen=False
+        self._newsstand_recovery_used = False
 
     @operation_node(name='返回大世界', is_start_node=True)
     def back_at_first(self) -> OperationRoundResult:
@@ -48,7 +49,18 @@ class EngagementRewardApp(ZApplication):
     @node_from(from_name='返回大世界')
     @operation_node(name='快捷手册-日常')
     def goto_compendium_daily(self) -> OperationRoundResult:
-        return self.round_by_goto_screen(screen_name='快捷手册-日常')
+        result = self.round_by_goto_screen(screen_name='快捷手册-日常')
+        # 报刊亭偶遇结束后有时会短暂显示街景，随后又进入店铺。
+        if (result.status == self.STATUS_SCREEN_UNKNOWN and not self._newsstand_recovery_used
+                and getattr(self.ctx.controller, 'background_mode', False)
+                and any(self.round_by_find_area(self.last_screenshot, '报刊亭', area).is_success
+                        for area in ('每日可刮取一次', '刮刮卡'))):
+            self._newsstand_recovery_used = True
+            back = BackToNormalWorld(self.ctx).execute()
+            if not back.success:
+                return self.round_by_op_result(back)
+            return self.round_wait('已离开报刊亭，重新打开快捷手册', wait=.5)
+        return result
 
     @node_from(from_name='快捷手册-日常')
     @node_from(from_name='查看奖励结果', success=False)
