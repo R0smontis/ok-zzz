@@ -10,6 +10,26 @@ from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.zzz_operation import ZOperation
 
 
+def wait_world_round(op: ZOperation, *, check_once: bool = False) -> OperationRoundResult:
+    """在调用节点的当前帧判断是否落地，加载中由该节点负责重试。"""
+    world_screens = ['大世界-普通', '大世界-勘域']
+    current = op.check_and_update_current_screen(op.last_screenshot, screen_name_list=world_screens)
+    if current in world_screens:
+        return op.round_success(status=current)
+
+    result = op.round_by_find_area_binary(op.last_screenshot, '大世界', '信息')
+    if result.is_success:
+        return op.round_success(result.status)
+
+    result = op.round_by_find_area(op.last_screenshot, '大世界', '星期')
+    if result.is_success:
+        return op.round_success(result.status)
+
+    if check_once:
+        return op.round_fail('未到达大世界')
+    return op.round_retry('未到达大世界', wait=1)
+
+
 class WaitNormalWorld(ZOperation):
 
     def __init__(self, ctx: ZContext, check_once: bool = False):
@@ -25,29 +45,4 @@ class WaitNormalWorld(ZOperation):
 
     @operation_node(name='画面识别', is_start_node=True, node_max_retry_times=60)
     def check_screen(self) -> OperationRoundResult:
-        """
-        识别游戏画面
-        :return:
-        """
-        # 大世界有两种画面：大世界-普通 / 大世界-勘域
-        world_screens = ['大世界-普通', '大世界-勘域']
-        current = self.check_and_update_current_screen(
-            self.last_screenshot,
-            screen_name_list=world_screens,
-        )
-        if current in world_screens:
-            return self.round_success(status=current)
-
-        result = self.round_by_find_area_binary(self.last_screenshot, '大世界', '信息')
-        if result.is_success:
-            return self.round_success(result.status)
-
-        result = self.round_by_find_area(self.last_screenshot, '大世界', '星期')
-        if result.is_success:
-            return self.round_success(result.status)
-
-        # 只检测一次直接返回
-        if self.check_once:
-            return self.round_fail('未到达大世界')
-
-        return self.round_retry('未到达大世界', wait=1)
+        return wait_world_round(self, check_once=self.check_once)

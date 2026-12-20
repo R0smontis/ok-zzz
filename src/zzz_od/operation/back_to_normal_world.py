@@ -3,12 +3,14 @@
 # 来源: https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon
 # 路径: zzz_od/operation/back_to_normal_world.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
+import numpy as np
 from cv2.typing import MatLike
 
+from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_round_result import OperationRoundResult
-from onedragon.utils import str_utils
+from onedragon.utils import cv2_utils, str_utils
 from onedragon.utils.i18_utils import gt
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.game_data.agent import AgentEnum
@@ -17,6 +19,8 @@ from zzz_od.hollow_zero.hollow_exit_by_menu import HollowExitByMenu
 from zzz_od.operation.map_transport import MapTransport
 from zzz_od.operation.zzz_operation import ZOperation
 from src.controls.gamepad import press as pad
+from src.navigation.common import bump, focus_mask, has_cjk, in_rect, norm_text, ocr_rows
+from src.navigation.dialogue import SENSITIVE_OPTIONS
 
 
 class BackToNormalWorld(ZOperation):
@@ -42,6 +46,7 @@ class BackToNormalWorld(ZOperation):
         self.click_exit_battle: bool = False  # 是否点击了退出战斗
         self.prefer_dialog_confirm: bool = False  # 第一次优先取消，后续确认/取消轮流点击
         self._background_menu_back = 0
+        self._agent_dialog_steps = 0
         self._normal_arrival_waits = 0
         for key in tuple(self.__dict__):
             if key.startswith(('_map_open_', '_quick_nav_')):
@@ -90,6 +95,9 @@ class BackToNormalWorld(ZOperation):
             return battle_result
 
         if getattr(self.ctx.controller, 'background_mode', False):
+            dialogue = self._agent_dialog_by_gamepad(self.last_screenshot)
+            if dialogue is not None:
+                return dialogue
             from src.navigation.menus import lost_void_gateway_visible
             # This gamepad gateway has a top-left back icon and no textual
             # footer. A mouse click on that icon does not operate this menu.
@@ -103,7 +111,6 @@ class BackToNormalWorld(ZOperation):
             map_result = return_from_map(self, self.last_screenshot)
             if map_result is not None:
                 return map_result
-            from onedragon.base.geometry.rectangle import Rect
             popup_rows=self.ctx.ocr_service.get_ocr_result_list(image=self.last_screenshot,rect=Rect(650,450,1300,750))
             popup_words=[str(r.data).strip().replace(' ','') for r in popup_rows] if isinstance(popup_rows,(list,tuple)) else []
             if any(any(label in w for label in ('生意兴隆','诚信经营','丁尼为本')) for w in popup_words) and '确认' in popup_words:
@@ -241,7 +248,6 @@ class BackToNormalWorld(ZOperation):
         background = getattr(self.ctx.controller, 'background_mode', False)
         if getattr(self, 'click_exit_battle', False):
             if background:
-                from onedragon.base.geometry.rectangle import Rect
                 from src.navigation.menus import label_focused
                 rows = self.ctx.ocr_service.get_ocr_result_list(image=screen, rect=Rect(600, 380, 1320, 760))
                 rows = rows if isinstance(rows, (list, tuple)) else []
@@ -268,7 +274,6 @@ class BackToNormalWorld(ZOperation):
             self._exit_confirm_sent = False
 
         if background:
-            from onedragon.base.geometry.rectangle import Rect
             from src.navigation.menus import press_labelled
             button = press_labelled(self, screen, '退出战斗', Rect(0, 0, 1920, 1080))
             if button:
@@ -295,7 +300,6 @@ class BackToNormalWorld(ZOperation):
 
     def _back_by_gamepad(self) -> OperationRoundResult:
         """Controller fallback: the click fallbacks below report success while the game ignores them."""
-        from onedragon.base.geometry.rectangle import Rect
         from src.navigation.menus import press_labelled
         screen = self.last_screenshot
         # Result screens show their actual controller button glyph.
@@ -344,6 +348,50 @@ class BackToNormalWorld(ZOperation):
             return quick_nav(self, self.last_screenshot)
         op = MapTransport(self.ctx, '录像店', '房间')
         return self.round_by_op_result(op.execute())
+
+    def _agent_dialog_by_gamepad(self, screen: MatLike) -> OperationRoundResult | None:
+        """离开商店时可能触发代理人偶遇，B 无法推进这类对话。"""
+        body = Rect(460, 860, 1460, 980)
+        if not cv2_utils.is_in_gray_mask(screen, body, percent_rate=.85):
+            return None
+        rows = ocr_rows(self, screen, Rect(390, 780, 1540, 1050))
+        speakers = {gt(agent.value.agent_name, 'game') for agent in AgentEnum} | {'小黑'}
+        title = Rect(850, 790, 1070, 840)
+        if not any(norm_text(r.data) in speakers and in_rect(r.center, title) for r in rows):
+            return None
+        if not any(has_cjk(r, 1) and in_rect(r.center, body) for r in rows):
+            return None
+        if bump(self, '_agent_dialog_steps', 20):
+            return self.round_fail('代理人对话未结束')
+
+        # 右侧场景招牌也会被 OCR 读成文字，只接受有深色底或高亮底的选项。
+        options = []
+        focused = []
+        for row in ocr_rows(self, screen, Rect(1390, 540, 1920, 804)):
+            if not has_cjk(row, 1):
+                continue
+            y = row.center.y
+            strip = screen[y-22:y+22, 1430:1840]
+            if np.mean(focus_mask(strip)) > .35:
+                focused.append(row)
+            elif np.mean(strip.max(axis=2) < 100) <= .5:
+                continue
+            options.append(row)
+
+        if any(word in norm_text(r.data) for r in options for word in SENSITIVE_OPTIONS):
+            return self.round_fail('代理人对话包含需人工确认的选项')
+        if options and len(focused) != 1:
+            if not focused:
+                pad(self.ctx, 'dpad_down')
+            return self.round_retry('等待代理人对话选项焦点', wait=.6)
+        if not options:
+            # 对话框右下角的手柄 A 或键鼠继续箭头。
+            hint = screen[970:1018, 1450:1512]
+            green = (hint[:, :, 0] < 90) & (hint[:, :, 1] > 100) & (hint[:, :, 2] < 160)
+            if green.sum() < 60 and (hint.min(axis=2) > 180).sum() < 25:
+                return self.round_retry('等待代理人对话继续提示', wait=.5)
+        pad(self.ctx, 'a')
+        return self.round_retry('确认代理人对话选项' if options else '手柄继续代理人对话', wait=.8)
 
     def _check_agent_dialog(self, screen: MatLike) -> bool:
         """

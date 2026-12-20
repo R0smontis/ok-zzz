@@ -7,6 +7,9 @@ from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
 from test_lost_void_background_menus import operation
 from zzz_od.operation.back_to_normal_world import BackToNormalWorld
+from zzz_od.application.coffee.coffee_app import CoffeeApp
+from zzz_od.application.scratch_card.scratch_card_app import ScratchCardApp
+from zzz_od.operation.wait_normal_world import WaitNormalWorld
 
 
 def recovery(background=True, ensure=True):
@@ -24,6 +27,65 @@ def recovery(background=True, ensure=True):
     op.ctx.screen_loader = SimpleNamespace(current_screen_name=None)
     op.ctx.world_patrol_service = SimpleNamespace(cut_mini_map=lambda _: SimpleNamespace(play_mask_found=True))
     return op
+
+
+@pytest.mark.parametrize('app', [ScratchCardApp, CoffeeApp])
+def test_transport_loading_retries_on_the_parent_frame(app, monkeypatch):
+    op = operation(app)
+    op.round_by_find_area = Mock(return_value=op.round_retry())
+    op.round_by_find_area_binary = Mock(return_value=op.round_retry())
+    op.check_and_update_current_screen = Mock(side_effect=[None, '大世界-普通'])
+    monkeypatch.setattr(WaitNormalWorld, 'execute', Mock(side_effect=AssertionError))
+    assert op.wait_world().result == R.RETRY
+    assert op.wait_world().status == '大世界-普通'
+    op.round_by_find_area.return_value = op.round_success('店铺')
+    assert op.wait_world().status == '店铺'
+    assert op.check_and_update_current_screen.call_count == 2
+
+
+def agent_encounter():
+    op = recovery()
+    rows = []
+    def add(text, x, y):
+        rows.append(SimpleNamespace(data=text, center=SimpleNamespace(x=x, y=y)))
+    add('妮可', 959, 815)
+    add('哎呀，是你？真巧~', 958, 927)
+    op.ctx.ocr_service.get_ocr_result_list = lambda image, rect, **_: [
+        r for r in rows if rect.x1 <= r.center.x < rect.x2 and rect.y1 <= r.center.y < rect.y2]
+    return op, add
+
+
+def test_agent_encounter_after_newsstand_advances_only_with_continue_hint():
+    op, add = agent_encounter()
+    add('界鼻鼻鼻', 1629, 745)  # OCR of a sign behind the speaker.
+    op.last_screenshot[690:800, 1430:1840] = (90, 120, 230)
+    assert op.check_screen_and_run().result == R.RETRY
+    op.ctx.controller.btn_press.assert_not_called()
+    op.last_screenshot[985:1000, 1475:1490] = (0, 180, 95)
+    assert op.check_screen_and_run().result == R.RETRY
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=.12)
+    op._agent_dialog_steps = 20
+    assert op.check_screen_and_run().is_fail
+    op.check_and_update_current_screen.return_value = '大世界-普通'
+    assert op.check_screen_and_run().is_success
+    assert op.ctx.controller.btn_press.call_count == 1
+
+
+def test_agent_encounter_waits_for_unique_focus_and_rejects_sensitive_options():
+    op, add = agent_encounter()
+    add('听说了', 1515, 588)
+    add('没听说', 1523, 665)
+    assert op.check_screen_and_run().result == R.RETRY
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_dpad_down', press_time=.12)
+    op.last_screenshot[560:615, 1430:1840] = (142, 184, 5)
+    assert op.check_screen_and_run().result == R.RETRY
+    assert op.ctx.controller.btn_press.call_args.args == ('xbox_a',)
+    op.last_screenshot[640:690, 1430:1840] = (255, 220, 0)
+    assert op.check_screen_and_run().result == R.RETRY
+    add('购买', 1580, 745)
+    assert op.check_screen_and_run().is_fail
+    assert op.ctx.controller.btn_press.call_count == 2
+    op.ctx.controller.click.assert_not_called()
 
 
 def test_still_exploring_after_transport_waits_for_verified_normal_destination():

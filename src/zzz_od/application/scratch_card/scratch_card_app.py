@@ -14,7 +14,7 @@ from zzz_od.application.zzz_application import ZApplication
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.back_to_normal_world import BackToNormalWorld
 from zzz_od.operation.transport import Transport
-from zzz_od.operation.wait_normal_world import WaitNormalWorld
+from zzz_od.operation.wait_normal_world import wait_world_round
 from src.navigation import signin
 
 
@@ -42,12 +42,7 @@ class ScratchCardApp(ZApplication):
         if result.is_success:
             return self.round_success(result.status)
 
-        op = WaitNormalWorld(self.ctx, check_once=True)
-        result = self.round_by_op_result(op.execute())
-        if result.is_success:
-            return self.round_success(result.status)
-
-        return self.round_retry(status=result.status, wait=1)
+        return wait_world_round(self)
 
     @node_from(from_name='等待加载')
     @operation_node(name='移动交互')
