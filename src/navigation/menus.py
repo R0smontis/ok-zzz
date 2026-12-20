@@ -450,7 +450,7 @@ def selected_tab(op, rect, names):
             continue
         x,y=row.center.x,row.center.y
         part=op.last_screenshot[max(0,y-25):y+25,max(0,x-65):x+65]
-        if part.size and np.mean((part[:,:,0]>150)&(part[:,:,1]>140)&(part[:,:,2]<100))>.3:
+        if part.size and np.mean(focus_mask(part))>.3:
             active.append(name)
     return active[0] if len(active)==1 else None
 

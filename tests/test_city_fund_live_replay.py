@@ -12,6 +12,23 @@ from test_bagel_entry_navigation import real_ocr  # noqa: F401
 from test_daily_menu_results import operation, fixture, CityFundApp
 
 
+def test_level_tab_pulses_yellow_green_but_still_requires_one_highlight():
+    op = operation(CityFundApp)
+    rows = fixture(op, 'city-task-tab')
+    op.last_screenshot[:110] = 0
+    for label in ('等级回馈', '成长任务'):
+        center = next(r.center for r in rows if r.data == label and r.center.y < 90)
+        op.last_screenshot[center.y-22:center.y+22, center.x-65:center.x+65] = (142, 184, 5)
+        if label == '等级回馈':
+            assert selected_fund_tab(op) == label
+            op.click_task()
+            op.ctx.controller.btn_press.assert_called_once_with('xbox_rb', press_time=.12)
+        else:
+            assert selected_fund_tab(op) is None
+            op.click_task()
+            assert op.ctx.controller.btn_press.call_count == 1
+
+
 def test_missing_tight_header_recovers_only_from_verified_wide_header():
     op = operation(CityFundApp)
     fixture(op, 'city-task-tab')
