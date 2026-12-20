@@ -8,7 +8,7 @@ import cv2
 from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
 from onedragon.base.screen.screen_loader import ScreenContext
-from src.navigation.signin import ALREADY_DONE, newsstand_step
+from src.navigation.signin import ALREADY_DONE, newsstand_step, scratch_step
 from zzz_od.application.scratch_card.scratch_card_app import ScratchCardApp
 from test_lost_void_background_menus import operation
 
@@ -71,7 +71,6 @@ def test_trigrams_divines_with_a_and_accepts_the_taken_reward():
 
 
 def test_scratch_card_is_scratched_with_right_stick_strokes():
-    from src.navigation.signin import scratch_step
     op, screen = frame('scratch-page')
     assert scratch_step(op, screen).result == R.WAIT
     assert pressed(op) == ['xbox_rs_up', 'xbox_rs_right', 'xbox_rs_down', 'xbox_rs_left'] * 3
@@ -80,8 +79,32 @@ def test_scratch_card_is_scratched_with_right_stick_strokes():
     assert scratch_step(op, screen).is_success
 
 
+def test_partially_scraped_card_requires_another_pass_and_verified_completion():
+    op, screen = frame('scratch-page')
+    op._scratch_rounds = 1
+    # 12/20 报刊亭：中央约 17% 仍是黑色涂层，底部同时有「刮一刮」和「返回」。
+    screen[530:615, 810:1110] = 200
+    screen[530:615, 935:985] = 0
+    assert scratch_step(op, screen).result == R.WAIT
+    assert pressed(op) == ['xbox_rs_left', 'xbox_rs_right', 'xbox_rs_up', 'xbox_rs_down'] * 3
+    op._scratch_rounds = 4
+    assert scratch_step(op, screen).is_fail
+    op, screen = frame('scratch-stuck', op)
+    assert scratch_step(op, screen).result == R.RETRY
+    op, screen = frame('scratch-what', op)
+    assert scratch_step(op, screen).is_success
+    assert len(pressed(op)) == 12
+
+
+def test_missing_scratch_text_does_not_turn_off_center_back_into_success():
+    op, screen = frame('scratch-page')
+    read = op.ctx.ocr_service.get_ocr_result_list
+    op.ctx.ocr_service.get_ocr_result_list = lambda **kw: [r for r in read(**kw) if '刮一刮' not in r.data]
+    assert scratch_step(op, screen).result == R.RETRY
+    assert not pressed(op)
+
+
 def test_scratch_waits_for_the_card_before_any_stroke():
-    from src.navigation.signin import scratch_step
     op, screen = frame('scratch-stuck')
     assert scratch_step(op, screen).result == R.RETRY and pressed(op) == []
 
@@ -89,7 +112,6 @@ def test_scratch_waits_for_the_card_before_any_stroke():
 def test_back_button_prompt_ends_the_scrape_without_a_second_press(monkeypatch):
     """手柄提示为「B 返回」（无「刮一刮」）时按已刮开处理，不再无限等待。"""
     import numpy as np
-    from src.navigation.signin import scratch_step
     op = operation(ScratchCardApp)
     screen = np.full((1080, 1920, 3), 255, np.uint8)  # 涂层未刮开：不是黑屏
     op.round_by_find_area = lambda *args, **kwargs: SimpleNamespace(is_success=True)
