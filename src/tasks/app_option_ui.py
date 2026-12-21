@@ -54,6 +54,7 @@ OPTION_LABELS = {
     'auto_buy_keycard': '自动购买房卡', 'buy_keycard_count': '每次购买房卡数',
     'route_override': '指定路线',
     'loadout_preset': '预设组合名称',
+    'max_loadout_value': '预设装备总价上限',
     'record_keys_text': '录制按键绑定', 'record_overlay_show': '录制悬浮窗',
     'Dodge Key': '闪避按键', 'Normal Attack Key': '普通攻击按键',
     'Special Attack Key': '特殊技按键', 'Ultimate Key': '终结技按键',
@@ -244,7 +245,7 @@ def configure_app_options(task):
             defs.MODE_RED: ['difficulty', 'route_override', 'min_profit', 'target_profit'],
             defs.MODE_RECORD: ['difficulty', 'record_keys_text', 'record_overlay_show'],
             defs.MODE_KEYCARD: ['keycard_room', 'keycard_reserve', 'auto_buy_keycard', 'min_profit', 'target_profit'],
-            **{mode: ['difficulty', 'loadout_preset', 'route_override', 'min_profit', 'target_profit']
+            **{mode: ['difficulty', 'loadout_preset', 'max_loadout_value', 'route_override', 'min_profit', 'target_profit']
                for mode in defs.LOADOUT_MODES},
         }
         task.config_type['auto_buy_keycard'] = {'sub_configs': {True: ['buy_keycard_count']}}

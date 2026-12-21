@@ -234,8 +234,10 @@ def test_bagel_panel_selects_recording_and_saved_route(ui_task, monkeypatch, tmp
         mode.setCurrentText(name)
         assert fields['buy_keycard_count'].isHidden() and fields['keycard_room'].isHidden()
         assert not fields['loadout_preset'].isHidden() and not fields['difficulty'].isHidden()
+        assert not fields['max_loadout_value'].isHidden()
     mode.setCurrentText('跑刀')
     assert fields['loadout_preset'].isHidden() and not fields['route_override'].isHidden()
+    assert fields['max_loadout_value'].isHidden()
     assert task.config['auto_buy_keycard'] is True
     # 同一个组合框重复刷新，确保前一个弹窗已销毁且新路线仍能选中。
     for name in ('新录制路线', '再次录制路线'):

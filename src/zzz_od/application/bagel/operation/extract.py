@@ -176,7 +176,7 @@ class BagelExtract(BagelOperation):
     STATUS_CLEAR_BATTLE: str = '锚点被战斗占用'
 
     def __init__(self, ctx: ZContext, combat: 'BagelCombatGuard | None' = None) -> None:
-        """创建有界撤离流程；战斗模式传入守卫，锚点被敌人锁住时先清场。"""
+        """战斗或带预设撤离时，锚点被敌人锁住就先清场。"""
         super().__init__(
             ctx, op_name='贝果-撤离锚点', timeout_seconds=300 if combat is not None else 60,
         )
@@ -388,6 +388,12 @@ class BagelExtract(BagelOperation):
             return self.round_fail(self.STATUS_FRAME_LOST)
         if outcome == 'timeout':
             return self.round_fail('撤离前战斗超时，保留现场')
+        if outcome == 'defeated':
+            return self.round_fail(self.STATUS_DEFEATED, data='锚点战斗中出现 DEFEAT 结算')
+        if outcome == 'extracted':
+            return self.round_success('已到贝果结算')
+        if outcome != 'cleared':
+            return self.round_fail('撤离前战斗结果未确认，保留现场')
         log.info('贝果撤离：锚点前战斗结束（%s），重新核验锚点', outcome)
         return self.round_success('战斗已清场')
 

@@ -49,6 +49,7 @@ def test_parse_glued_item_header_value_and_quantity(text, quantity, expected):
 
 @pytest.mark.parametrize('text,quantity', [
     ('', 1), ('3420', 1), ('34201/1', 2), ('6000x2', 2), ('1/0', 1), ('not-a-number', 1),
+    ('600012/9999', None), ('34202/1', None), ('34202/1', 2), ('34201/1', 0),
 ])
 def test_parse_item_header_rejects_ambiguous_or_invalid_text(text, quantity):
     if text == '3420':
@@ -78,6 +79,46 @@ def test_real_ocr_reads_fixture_item_value_and_container_total(real_ocr, name, u
     worth = read_item_worth(SimpleNamespace(ocr=real_ocr), screen, centers[0])
     assert worth == ItemWorth(unit_value=unit, count=1, total=unit)
     assert read_container_value(SimpleNamespace(ocr=real_ocr), screen) == container
+
+
+@pytest.mark.parametrize('second,expected', [('3150011', None), ('315001/1', ItemWorth(31500, 1, 31500))])
+def test_missing_quantity_separator_cannot_inflate_value(monkeypatch, second, expected):
+    from zzz_od.application.bagel.vision import item_value, quantity
+    monkeypatch.setattr(item_value, '_ocr_line', Mock(side_effect=['3150011', second]))
+    monkeypatch.setattr(quantity, 'read_quantity', lambda *_: 1)
+    assert read_item_worth(None, None, Point(1353, 245)) == expected
+
+
+def test_narrow_quantity_rechecks_full_width_before_value_comparison():
+    from zzz_od.application.bagel.vision.quantity import read_quantity
+    ocr = Mock()
+    ocr.run_ocr_single_line.side_effect = ['', '1', '12']
+    ctx = SimpleNamespace(ocr=ocr)
+    screen = _screen('p14-store-detail-live')
+    assert read_quantity(ctx, screen, Point(360, 898)) == 1
+    assert read_quantity(ctx, screen, Point(360, 898)) == 12
+    assert [call.args[0].shape[:2] for call in ocr.run_ocr_single_line.call_args_list] == [
+        (30, 90), (90, 270), (30, 90),
+    ]
+
+
+def test_result_scan_excludes_price_above_container_total(monkeypatch):
+    from zzz_od.application.bagel.operation import store
+
+    op = store.BagelStoreSafe(Mock())
+    op._result_centers = (Point(1353, 245), Point(1453, 245))
+    op._result_rows = lambda: 1
+    marks = [BagelSlotMark(i, p, 'S', '战术道具') for i, p in enumerate(op._result_centers)]
+    monkeypatch.setattr(store, 'pad_driven', lambda _: True)
+    monkeypatch.setattr(store, 'read_container_value', lambda *_: 36500)
+    monkeypatch.setattr(store, 'read_item_name', lambda *_: None)
+    monkeypatch.setattr(store, 'read_item_worth', Mock(side_effect=[
+        ItemWorth(3150011, 1, 3150011), ItemWorth(5000, 1, 5000),
+    ]))
+    monkeypatch.setattr(store, 'scan_grid_item_values',
+                        lambda *_, value_reader, **kwargs: {i: value_reader(None, i) for i in range(2)})
+    op._ensure_result_values(marks)
+    assert [op._cached_result_value(mark) for mark in marks] == [None, 5000]
 
 
 def test_value_ranking_prefers_verified_total_over_blueprint_priority():

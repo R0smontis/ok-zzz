@@ -438,7 +438,8 @@ def test_mouse_exit_organizer_scans_values_before_fill(organizer, monkeypatch):
     assert op._pending_item_value == 9000
 
 
-def test_pad_exit_organizer_moves_lowest_safe_item_back_before_refill(organizer):
+@pytest.fixture
+def full_safe(organizer):
     op = organizer
     op.ctx.controller.background_mode = True
     op.items = [mark(0, 'B')]
@@ -448,17 +449,103 @@ def test_pad_exit_organizer_moves_lowest_safe_item_back_before_refill(organizer)
     op._value_cache = {0: ('贵重物品', 'B', 9000)}
     op._value_signature = op._value_signature_for(op._backpack_marks(), op.targets)
     op._pad_unstore_safe = Mock(return_value=True)
+    op._find_header = Mock(return_value=(400, 1, 15))
+    return op
+
+
+@pytest.mark.parametrize('header', [None, (400, 15, 15)])
+def test_pad_no_eviction_without_backpack_space(full_safe, header):
+    op = full_safe
+    op._find_header.return_value = header
+    assert op.store_next().result.name == 'WAIT'
+    op.last_screenshot_time += 1
+    assert op.store_next().status == op.STATUS_DONE
+    op._pad_unstore_safe.assert_not_called()
+    assert op.ledger.loot_value() == (2000, True)
+
+
+def test_pad_unconfirmed_eviction_keeps_scene(full_safe):
+    op = full_safe
+    op._pad_unstore_safe.return_value = False
+    assert op.store_next().result.name == 'WAIT'
+    op._pad_unstore_safe.assert_not_called()
+    op.last_screenshot_time += 1
+    result = op.store_next()
+    assert result.is_fail and '无法将低价值物品移回背包' in result.status
+    assert op.refill_pending
+    op.result_fail_status = Mock(return_value=None)
+    assert op.close_backpack().is_fail
+    op.ctx.controller.btn_press.assert_not_called()
+
+
+@pytest.fixture
+def vacated_safe(full_safe):
+    op = full_safe
+    assert op.store_next().result.name == 'WAIT'
+    op._pad_unstore_safe.assert_not_called()
+    op.last_screenshot_time += 1
 
     result = op.store_next()
     assert result.result.name == 'WAIT' and '移回背包' in result.status
-    op._pad_unstore_safe.assert_called_once_with(0)
+    op._pad_unstore_safe.assert_called_once()
+    assert op._pad_unstore_safe.call_args.args[0].slot == 0
     op._drag.assert_not_called()
+    op.targets = []
+    op.empty = (0,)
+    op.ledger.clear_slot(0)
+    op._value_signature = op._value_signature_for(op.items, [])
+    op.last_screenshot_time += 1
+    return op
 
-    op._pad_unstore_safe = Mock(return_value=False)
-    op._value_signature = None
+
+@pytest.mark.parametrize('value', [None, 100, 2000, 8999])
+def test_pad_refill_stops_if_new_scan_loses_value(vacated_safe, value):
+    op = vacated_safe
+    op._value_cache[0] = ('贵重物品', 'B', value)
+    assert op.store_next().is_fail
+    op._drag.assert_not_called()
+    assert op.refill_pending
+
+
+@pytest.mark.parametrize('outcome', ['success', 'rejected', 'unchanged', 'wrong_item'])
+def test_pad_refill_requires_transfer_and_verified_result(vacated_safe, outcome):
+    op = vacated_safe
+    op._drag.return_value = outcome != 'rejected'
+    assert op.store_next().result.name == 'WAIT'
     op.last_screenshot_time += 1
     result = op.store_next()
-    assert result.result.name == 'FAIL' and '无法将低价值物品移回背包' in result.status
+    op._drag.assert_called_once_with(0, 0)
+    if outcome == 'rejected':
+        assert result.is_fail and op.refill_pending
+    elif outcome == 'unchanged':
+        op.last_screenshot_time += 1
+        assert op.confirm_transfer().result.name == 'WAIT'
+        op.last_screenshot_time += 1
+        assert op.confirm_transfer().is_fail and op.refill_pending
+    elif outcome == 'wrong_item':
+        op.targets = [mark(0, 'S')]
+        op.empty = ()
+        for _ in range(op.PANEL_WAIT_LIMIT):
+            op.last_screenshot_time += 1
+            result = op.confirm_transfer()
+        assert result.is_fail and op.refill_pending
+    else:
+        assert result.is_success
+        op.targets = [mark(0, 'B')]
+        op.empty = ()
+        op.last_screenshot_time += 1
+        assert op.confirm_transfer().is_success
+        assert not op.refill_pending and op.swapped == 1
+        assert op.ledger.loot_value() == (9000, True)
+        return
+    assert not op.ledger.slot_values and not op.swapped
+
+
+def test_mouse_unknown_candidate_cannot_replace_known_safe_item(organizer):
+    op = organizer
+    op.ledger.remember_slot(0, '贵重物品', 'C', 10000)
+    assert op.store_next().status == op.STATUS_DONE
+    op._drag.assert_not_called()
 
 
 def _pad_focus_frame(center=None, button_focus=None):
@@ -480,6 +567,22 @@ def _pad_focus_frame(center=None, button_focus=None):
     return frame
 
 
+def test_grid_value_retry_does_not_credit_a_different_slot(monkeypatch):
+    from zzz_od.application.bagel.vision import pad_transfer
+
+    monkeypatch.setattr(pad_transfer.time, 'sleep', lambda _: None)
+    centers = (Point(250, 600), Point(370, 600))
+    frames = iter(_pad_focus_frame(center) for center in centers)
+    read = Mock(side_effect=[None, 99999])
+    press = Mock()
+    values = pad_transfer.scan_grid_item_values(
+        Mock(), [0, 1], centers, 1, screenshot=lambda: next(frames), press=press, value_reader=read,
+    )
+    assert values == {0: None}
+    read.assert_called_once()
+    press.assert_not_called()
+
+
 def _ocr_rows(*specs):
     from onedragon.base.geometry.rectangle import Rect
     rows = []
@@ -492,7 +595,62 @@ def _ocr_rows(*specs):
     return rows
 
 
-def test_pad_move_safe_to_backpack_verifies_focus_and_button(monkeypatch):
+@pytest.mark.parametrize('scenario', ['vacated', 'locked', 'backpack_filled'])
+def test_pad_eviction_checks_space_again_and_requires_a_real_empty_slot(full_safe, monkeypatch, scenario):
+    from src.controls import gamepad
+    from zzz_od.application.bagel.operation import organize_backpack as module
+    from zzz_od.application.bagel.vision.slots import SAFE_SLOT_CENTERS, SafeSlotIndices
+
+    op = full_safe
+    del op._pad_unstore_safe
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(module, 'read_item_name', lambda *_: None)
+    pressed = []
+    monkeypatch.setattr(gamepad, 'press', lambda _, key: pressed.append(key) or True)
+    focused = _pad_focus_frame(SAFE_SLOT_CENTERS[0])
+    button = _pad_focus_frame(button_focus=(868, 779))
+    after = _pad_focus_frame()
+    op.last_screenshot = _pad_focus_frame()
+    op.ctx.ocr_service.get_ocr_result_list.return_value = _ocr_rows(
+        ('放入背包', 868, 779), ('丢弃', 1070, 779),
+    )
+    op.ctx.controller.screenshot.side_effect = [(3, focused), (4, focused), (5, button), (6, after)]
+    op._find_header.side_effect = [(400, 1, 15), (400, 15 if scenario == 'backpack_filled' else 1, 15)]
+    before = SafeSlotIndices((0,), (), (4,))
+    changed = SafeSlotIndices((), (), (0, 4)) if scenario == 'locked' else SafeSlotIndices((), (0,), (4,))
+    monkeypatch.setattr(module, 'inspect_safe_slots', lambda frame: changed if frame is after else before)
+    assert op.store_next().result.name == 'WAIT'
+    op.last_screenshot_time += 1
+    result = op.store_next()
+    assert pressed == (['r_thumb'] if scenario == 'backpack_filled' else ['r_thumb', 'a'])
+    if scenario == 'vacated':
+        assert result.result.name == 'WAIT' and op.refill_pending
+        assert not op.ledger.slot_values and not op._value_cache
+    else:
+        assert result.is_fail and op.ledger.loot_value() == (2000, True)
+
+
+@pytest.mark.parametrize('value,allowed', [(None, False), (100, False), (9000, True)])
+def test_pad_refill_button_rechecks_item_value(vacated_safe, monkeypatch, value, allowed):
+    from zzz_od.application.bagel.operation import organize_backpack as module
+    from zzz_od.application.bagel.vision import pad_transfer
+    from zzz_od.application.bagel.vision.slots import SafeSlotIndices
+
+    op = vacated_safe
+    op._centers = (Point(250, 600),)
+    op._pending_safe = SafeSlotIndices((), (0,), (4,))
+    op._pending_item_value = 9000
+    monkeypatch.setattr(module, 'read_item_worth', lambda *_: None if value is None else Mock(total=value))
+    monkeypatch.setattr(module, 'read_item_name', lambda *_: None)
+    monkeypatch.setattr(pad_transfer, 'pad_store_to_safe',
+                        lambda *args, **kwargs: (kwargs['on_before_confirm'](op.last_screenshot), 0))
+    assert op._pad_store(0) is allowed
+
+
+@pytest.mark.parametrize('check,allowed', [
+    (None, True), (lambda _: False, False), (Mock(side_effect=ValueError), False),
+])
+def test_pad_move_safe_to_backpack_verifies_focus_and_button(monkeypatch, check, allowed):
     from zzz_od.application.bagel.vision import pad_transfer
     from zzz_od.application.bagel.vision.pad_transfer import pad_move_safe_to_backpack
     from zzz_od.application.bagel.vision.slots import SAFE_SLOT_CENTERS
@@ -518,9 +676,9 @@ def test_pad_move_safe_to_backpack_verifies_focus_and_button(monkeypatch):
     ctx = Mock()
     ctx.ocr_service.get_ocr_result_list.return_value = rows
     assert pad_move_safe_to_backpack(
-        ctx, 0, SAFE_SLOT_CENTERS, screenshot=screenshot, press=press,
-    ) is True
-    assert pressed == ['dpad_down', 'r_thumb', 'a']
+        ctx, 0, SAFE_SLOT_CENTERS, screenshot=screenshot, press=press, on_before_confirm=check,
+    ) is allowed
+    assert pressed == ['dpad_down', 'r_thumb'] + (['a'] if allowed else [])
 
 
 def test_pad_move_safe_to_backpack_never_presses_a_without_target_focus(monkeypatch):

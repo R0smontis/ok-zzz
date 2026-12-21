@@ -840,3 +840,6 @@ msgstr "知更鸟"
 
 msgid "kafka"
 msgstr "卡芙卡"
+
+msgid "max_loadout_value"
+msgstr "预设装备总价上限"

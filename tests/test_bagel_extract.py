@@ -89,7 +89,7 @@ def test_extract_entry_uses_zero_checks_without_a_preset(monkeypatch, preset):
     from zzz_od.application.bagel import bagel_app
 
     config = BagelConfig(99, 'one_dragon')
-    config.data.update(mode=MODE_EXTRACT, difficulty='常规', loadout_preset=preset)
+    config.data.update(mode=MODE_EXTRACT, difficulty='常规', loadout_preset=preset, max_loadout_value=100)
     config.validate()
     app = bagel_app.BagelApp(_operation('常规').ctx, config, None)
     app.screenshot = Mock()
@@ -99,6 +99,7 @@ def test_extract_entry_uses_zero_checks_without_a_preset(monkeypatch, preset):
     monkeypatch.setattr(bagel_app, 'BagelEnter', begin)
     assert app.enter().is_fail
     assert begin.call_args.kwargs['loadout_preset'] == (preset.strip() or None)
+    assert begin.call_args.kwargs['max_loadout_value'] == (100 if preset.strip() else 0)
     assert app._extraction_budget().threshold == 420
 
 
@@ -106,6 +107,14 @@ def test_corrupted_preset_does_not_silently_start_empty():
     config = BagelConfig(99, 'one_dragon')
     config.data.update(mode=MODE_EXTRACT, difficulty='常规', loadout_preset=0)
     with pytest.raises(ValueError, match='预设组合名称必须是文本'):
+        config.validate()
+
+
+@pytest.mark.parametrize('limit', [True, -1, 1000000, '100', 100.0])
+def test_extract_rejects_invalid_loadout_limit(limit):
+    config = BagelConfig(99, 'one_dragon')
+    config.data.update(mode=MODE_EXTRACT, difficulty='常规', loadout_preset='2', max_loadout_value=limit)
+    with pytest.raises(ValueError, match='预设装备总价上限'):
         config.validate()
 
 
@@ -300,6 +309,19 @@ def test_loadout_verified_focus_presses_a(monkeypatch):
     assert outcome is None  # 按 A 后等待面板关闭
     assert presses == [('a', .12)]
     assert not any(btn in ('y', 'ls_right', 'ls_left') for btn, _ in presses)
+
+
+@pytest.mark.parametrize('limit,allowed', [(0, True), (6600, True), (6599, False)])
+def test_loadout_limit_checked_before_apply(monkeypatch, limit, allowed):
+    loadout, op, presses = _loadout_harness(
+        monkeypatch, [('跑刀套', '6600'), ('备用', '100'), ('第三套', '200')], 0,
+    )
+    loadout.max_value = limit
+    result = loadout.step(op, None)
+    if allowed:
+        assert result is None and presses == [('a', .12)]
+    else:
+        assert '超过上限' in result and not presses and not loadout.applied_value
 
 
 def test_loadout_direction_step_stalled_aborts(monkeypatch):
@@ -499,6 +521,20 @@ def test_clear_battle_success_returns_to_anchor_verification():
     result = op.clear_battle()
     assert result.status == '战斗已清场'
     op.combat.fight.assert_called_once_with(op, op._game_in_foreground)
+
+
+@pytest.mark.parametrize('outcome,success,status', [
+    ('defeated', False, BagelExtract.STATUS_DEFEATED),
+    ('extracted', True, '已到贝果结算'),
+    ('unknown', False, '撤离前战斗结果未确认，保留现场'),
+])
+def test_anchor_battle_terminal_outcomes_do_not_resume_hold(outcome, success, status):
+    op = _extract_op()
+    op.combat = Mock()
+    op.combat.fight.return_value = outcome
+    result = op.clear_battle()
+    assert result.is_success == success and result.status == status
+    op._press_interact_hold.assert_not_called()
 
 
 def test_clear_battle_timeout_keeps_scene():

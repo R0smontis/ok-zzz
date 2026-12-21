@@ -57,26 +57,26 @@ def parse_item_header(text: str, quantity: int | None = None) -> tuple[int, int 
         prefix, limit = match.groups()
         if len(prefix) < 2 or int(limit) <= 0:
             return None
-        if quantity is not None and quantity > 0:
+        if quantity is not None and quantity <= 0:
+            return None
+        if quantity is not None:
             suffix = str(quantity)
             if not prefix.endswith(suffix) or len(prefix) == len(suffix):
                 return None
             unit = int(prefix[: -len(suffix)])
             count = quantity
         else:
-            # 没有数量旁证时只接受上限为 1 的单件，或把末位当个位份数后仍有单价。
-            if int(limit) == 1:
-                count = 1
-                unit = int(prefix[:-1])
-            else:
-                count = int(prefix[-1])
-                unit = int(prefix[:-1])
-        if unit <= 0 or unit > MAX_ITEM_VALUE or count <= 0:
+            # 上限允许多位数量时，不能把数量十位拼到单价上。
+            if int(limit) >= 10:
+                return None
+            count = int(prefix[-1])
+            unit = int(prefix[:-1])
+        if unit <= 0 or unit > MAX_ITEM_VALUE or not 0 < count <= int(limit):
             return None
         return unit, count
     if compact.isdigit():
         unit = int(compact)
-        if unit <= 0 or unit > MAX_ITEM_VALUE:
+        if unit <= 0 or unit > MAX_ITEM_VALUE or (quantity is not None and quantity <= 0):
             return None
         return unit, quantity
     return None
@@ -127,6 +127,12 @@ def read_item_worth(ctx: ZContext, screen: MatLike, center: Point) -> ItemWorth 
     text = _ocr_line(ctx, screen, DETAIL_HEADER_RECT)
     if not text:
         return None
+    # 详情栏同时显示单价和件数。斜杠漏读时，31500 和 1/1 会被拼成 3150011。
+    # 只接受带件数分隔符的读数，避免在换出之前就把候选高估百倍。
+    if '/' not in text:
+        text = _ocr_line(ctx, screen, (805, 180, 1080, 224))
+        if not text or '/' not in text:
+            return None
     quantity = read_quantity(ctx, screen, center)
     parsed = parse_item_header(text, quantity)
     if parsed is None:

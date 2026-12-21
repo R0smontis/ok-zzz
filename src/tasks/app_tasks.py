@@ -26,6 +26,7 @@ class App_Bagel(AppTaskBase):
             'loadout_preset': '',
             'map': '雅努斯幻境',
             'max_consecutive_failures': 5,
+            'max_loadout_value': 0,
             'max_success_rounds': 1,
             'min_profit': 0,
             'mode': 'run',
@@ -43,7 +44,7 @@ class App_Bagel(AppTaskBase):
             'mode': {'type': 'drop_down', 'options': ['run', 'red', 'keycard', 'record', 'extract', 'combat']},
             'record_keys_text': {'type': 'text_edit'},
         })
-        self._option_keys = ['auto_buy_keycard', 'auto_clean_warehouse', 'blueprint_priority', 'buy_keycard_count', 'clean_mode', 'clean_steps', 'difficulty', 'keycard_reserve', 'keycard_room', 'loadout_preset', 'map', 'max_consecutive_failures', 'max_success_rounds', 'min_profit', 'mode', 'record_keys_text', 'record_overlay_show', 'route_override', 'sell_interval', 'target_profit']
+        self._option_keys = ['auto_buy_keycard', 'auto_clean_warehouse', 'blueprint_priority', 'buy_keycard_count', 'clean_mode', 'clean_steps', 'difficulty', 'keycard_reserve', 'keycard_room', 'loadout_preset', 'map', 'max_consecutive_failures', 'max_loadout_value', 'max_success_rounds', 'min_profit', 'mode', 'record_keys_text', 'record_overlay_show', 'route_override', 'sell_interval', 'target_profit']
 
 
 class App_AutoBattle(AppTaskBase):

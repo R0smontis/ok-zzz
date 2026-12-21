@@ -124,15 +124,17 @@ class BagelChooseLoadout:
     #: 成功结束的标记。
     DONE: str = 'done'
 
-    def __init__(self, ctx: ZContext, preset_name: str) -> None:
+    def __init__(self, ctx: ZContext, preset_name: str, *, max_value: int = 0) -> None:
         """只支持后台手柄模式；前台键鼠的预设选择没有实现。
 
         Args:
             ctx: 运行上下文。
             preset_name: 目标预设在面板打开时可见且唯一的显示名，支持数字名。
+            max_value: 应用前允许的装备总价上限，0 表示不限。
         """
         self.ctx: ZContext = ctx
         self.preset_name: str = preset_name
+        self.max_value = max_value
         # 方向步进状态：None 无在途步进；否则为 (按下的键, 按前的焦点)。
         # 每按一次方向键，下一帧必须核验焦点按方向移动一格才允许继续；
         # 保留首次核验失败原因，后续调用不再发送输入。
@@ -527,6 +529,12 @@ class BagelChooseLoadout:
     def _press_apply(self) -> str | None:
         """焦点已在当前帧核实在目标卡：按 A 应用。绝不按 Y（覆盖预设）或 LS（改名）。"""
         from src.controls.gamepad import press
+        if self.max_value:
+            value = self._target_card[1]
+            if not re.fullmatch(r'[1-9][0-9]{2,5}', value):
+                return '目标预设价值不明，未应用预设'
+            if int(value) > self.max_value:
+                return f'预设装备总价 {value} 超过上限 {self.max_value}，未应用预设'
         if not press(self.ctx, 'a'):
             return '应用预设输入未确认送达，停止并保留现场'
         self.applied_value = self._target_card[1]

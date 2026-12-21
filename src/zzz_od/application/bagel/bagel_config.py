@@ -115,6 +115,21 @@ class BagelConfig(ApplicationConfig):
         self.update('loadout_preset', value.strip())
 
     @property
+    def max_loadout_value(self) -> int:
+        """预设装备总价上限，0 表示不限。"""
+        return self.get('max_loadout_value', 0)
+
+    @max_loadout_value.setter
+    def max_loadout_value(self, value: int) -> None:
+        self._check_loadout_limit(value)
+        self.update('max_loadout_value', value)
+
+    @staticmethod
+    def _check_loadout_limit(value: int) -> None:
+        if type(value) is not int or not 0 <= value <= 999999:
+            raise ValueError('预设装备总价上限必须是 0 至 999999 的整数')
+
+    @property
     def route_override(self) -> str:
         """可选的单条路线引用；留空使用各出生点的开启路线。"""
         return self.get('route_override', '')
@@ -572,6 +587,7 @@ class BagelConfig(ApplicationConfig):
             label = '战斗' if self.is_combat else '撤离'
             if not isinstance(self.get('loadout_preset', ''), str):
                 raise ValueError('预设组合名称必须是文本')
+            self._check_loadout_limit(self.max_loadout_value)
             if self.is_combat and self.difficulty == DIFFICULTY_HARD and not self.loadout_preset:
                 raise ValueError('困难战斗必须填写预设组合名称；助战物资仅限常规战斗')
             if self.get('difficulty', self.difficulty) not in MODE_DIFFICULTIES[self.mode]:

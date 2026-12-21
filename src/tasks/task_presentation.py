@@ -76,6 +76,7 @@ OPTION_DESCRIPTIONS = {
     'max_success_rounds': '成功入仓达到该局数后结束；0 表示不限',
     'max_consecutive_failures': '全局或同一路线连续失败达到该局数后结束；成功入仓后清零',
     'blueprint_priority': '蓝图先于全部非蓝图物品放入安全箱',
+    'max_loadout_value': '预设装备总价超过上限时停止换装，0 表示不限',
     'min_profit': '安全箱带出物资价值达到该数值才正常退出或撤离；0 表示不限制，未达标时停止并保留局内现场',
     'target_profit': '成功入仓的已核实带出价值累计达到该金币数后任务才结束；0 表示不设目标，设置后忽略成功局数上限',
     'auto_clean_warehouse': '按出售规则清理仓库；关闭时只入仓不出售',

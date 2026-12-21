@@ -116,6 +116,7 @@ class BagelEnter(BagelOperation):
         card_room_name: str | None = None, card_template: str | None = None, card_reserve: int = 0,
         loadout_preset: str | None = None, card_in_safe: bool = False, support_only: bool = False,
         red_tracker: 'RedCollectionTracker | None' = None,
+        max_loadout_value: int = 0,
     ) -> None:
         """正式应用首次入场允许清空并重建快捷手册入口；独立工具默认复用现有贝果页。
 
@@ -130,6 +131,7 @@ class BagelEnter(BagelOperation):
             loadout_preset: 撤离模式：要应用的预设组合显示名；非 None 时跳过零携带核对，
                 改为在备战页选择预设。用户必须先把预设改成唯一名字。
             support_only: 常规战斗只允许游戏预置的六格助战物资，不卸装也不自动改变助战设置。
+            max_loadout_value: 应用预设前核对的装备总价上限，0 表示不限。
             red_tracker: 红品收集模式；给定且尚未扫描时，在打开选图前扫描图鉴。
         """
         timeout = 660 if allow_clear_loadout else 240
@@ -149,6 +151,7 @@ class BagelEnter(BagelOperation):
         self.target_recommended_value: str = DIFFICULTY_RECOMMENDED_VALUES.get(difficulty, RECOMMENDED_VALUE)
         """目标难度的推荐价值；两张地图共用同一张表。"""
         self.loadout_preset: str | None = loadout_preset
+        self.max_loadout_value = max_loadout_value
         """撤离模式要应用的预设名；None 表示零携带核对（跑刀/开房卡）。"""
         self.support_only = support_only
         self._loadout: BagelChooseLoadout | None = None
@@ -760,7 +763,7 @@ class BagelEnter(BagelOperation):
             return self.round_wait('等待预设新画面', wait=0.4)
         self._preset_frame_time = self.last_screenshot_time
         if self._loadout is None:
-            self._loadout = BagelChooseLoadout(self.ctx, self.loadout_preset)
+            self._loadout = BagelChooseLoadout(self.ctx, self.loadout_preset, max_value=self.max_loadout_value)
         outcome = self._loadout.step(self, self.last_screenshot)
         if not self._input_active(True):
             return self.round_fail('预设选择中断，请重新核对选图与携带')

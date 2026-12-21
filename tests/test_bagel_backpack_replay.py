@@ -63,6 +63,24 @@ def test_large_inventory_after_scroll(op, frame, count, capacity, x, rows):
     op.ctx.controller.btn_press.assert_not_called()
 
 
+@pytest.mark.parametrize('changed', [True, False])
+def test_pick_all_switches_from_container_to_backpack_only_once(op, monkeypatch, changed):
+    _load(op, 'A4590')
+    assert op.open_backpack().is_success
+    results = tuple(organizer.Point(1353 + i * 100, 245) for i in range(5))
+    monkeypatch.setattr(organizer, 'locate_result_centers', lambda *_: results)
+    left = False
+    monkeypatch.setattr(organizer, 'grid_focus_index',
+                        lambda _, centers, rows: 0 if (centers is results) != left else None)
+    assert op.locate_grid().result.name == 'WAIT'
+    assert op.locate_grid().result.name == 'WAIT'
+    op.last_screenshot_time += 1
+    left = changed
+    result = op.locate_grid()
+    assert result.is_success if changed else result.is_fail
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_ls_left', press_time=.12)
+
+
 def test_open_and_close_backpack_on_pad_frames(op, monkeypatch):
     clock = [10.]
     monkeypatch.setattr(organizer.time, 'monotonic', lambda: clock[0])
@@ -86,6 +104,22 @@ def test_open_and_close_backpack_on_pad_frames(op, monkeypatch):
     assert op.ctx.controller.btn_press.call_args_list == [
         call('xbox_back', press_time=.8), call('xbox_b', press_time=.12),
     ]
+
+
+def test_pad_exposes_three_rows_before_full_safe_swap(op, monkeypatch):
+    # 15 格背包：在半遮挡的末排上移动会改变整个左栏的 y 坐标。
+    op.last_screenshot = normalize_bgr(cv2.imread(str(FIXTURES / 'p16-btn-focus-backpack.png')))
+    assert op.open_backpack().is_success
+    original = organizer._backpack_centers
+    monkeypatch.setattr(organizer, '_backpack_centers', lambda *args: original(*args)[:10])
+    monkeypatch.setattr(organizer, 'grid_focus_index', lambda *_: 0)
+    monkeypatch.setattr(organizer, 'inspect_safe_slots', lambda _: Mock(empty=(), occupied=(0, 1)))
+    assert op.locate_grid().status == '等待背包滚动后重新定位'
+    assert op.locate_grid().result.name == 'WAIT'
+    op.last_screenshot_time += 1
+    monkeypatch.setattr(organizer, '_backpack_centers', original)
+    assert op.locate_grid().is_success and len(op._centers) == 15
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_dpad_down', press_time=.12)
 
 
 @pytest.mark.parametrize('frame, y', [('B1365', 80), ('B3270', 112)])

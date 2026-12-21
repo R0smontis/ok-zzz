@@ -510,6 +510,7 @@ class BagelStoreSafe(BagelOperation):
         expected = tuple(point.tuple() for point in centers)
         last_stamp = self.last_screenshot_time
         marks_by_index = {mark.index: mark for mark in missing}
+        container_value = read_container_value(self.ctx, self.last_screenshot)
 
         def capture():
             nonlocal last_stamp
@@ -534,6 +535,10 @@ class BagelStoreSafe(BagelOperation):
             if mark is not None and name:
                 self._name_cache[index] = (mark.item_type, mark.quality, name)
             worth = read_item_worth(self.ctx, frame, centers[index])
+            if worth is not None and container_value is not None and worth.total > container_value:
+                log.warning('贝果结果格 %s 估值 %s 超过容器产出 %s，忽略本次读数',
+                            index + 1, worth.total, container_value)
+                return None
             if worth is not None or name:
                 item = f'{mark.quality}{mark.item_type} ' if mark is not None else ''
                 name_note = f'「{name}」' if name else ''

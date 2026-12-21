@@ -94,10 +94,13 @@ def test_unconfirmed_extraction_cannot_fall_back_to_pause_exit(app, reason):
 
 
 def test_verified_extraction_only_continues_the_result_page(app):
+    app.config.is_combat = False
+    app._round_combat = Mock()
     extract.BagelExtract.return_value.execute.return_value = OperationResult(True, '撤离成功')
     bagel_app.BagelExit.return_value.execute.return_value = OperationResult(True, '已继续结算')
     result = app.exit_after_success()
     assert result.is_success and app._get_next_node(result).cn == '结算仓库'
+    extract.BagelExtract.assert_called_once_with(app.ctx, combat=app._round_combat)
     bagel_app.BagelExit.assert_called_once_with(app.ctx, settlement_only=True)
     app._record_round_income.assert_called_once_with(read_hud=False)
     assert app.success_rounds == 0

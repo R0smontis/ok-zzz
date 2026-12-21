@@ -163,7 +163,7 @@ class BagelApp(ZApplication):
         self._round_route: BagelRoute | None = None
         """本局的地图、出生点和执行的路线；没定位或没跑路线时为 None。"""
         self._round_combat = None
-        """本局战斗模式的战斗守卫；锚点被战斗占用时继续交给它清场。"""
+        """战斗或带预设撤离时，路线和锚点共用本局战斗守卫。"""
         self._route_rounds: int = 0
         """本次任务写入的路线数据记录局数；为 0 时不输出汇总表。"""
         self._route_reported: bool = False
@@ -377,6 +377,7 @@ class BagelApp(ZApplication):
 
     def _reset_round_route(self) -> None:
         """新的一局开始前清空地图、出生点和路线。"""
+        self._round_combat = None
         self._round_map_id = None
         self._round_spawn = None
         self._round_route = None
@@ -404,6 +405,12 @@ class BagelApp(ZApplication):
         if self._round_route is None:
             return 0
         return self.route_failures.get(str(self._round_route.ref), 0)
+
+    def _needs_combat_guard(self) -> bool:
+        """带预设撤离只在最后一段和锚点应战，零携带不启动战斗。"""
+        return self.config.is_combat or (
+            self.config.uses_loadout and bool(self.config.loadout_preset)
+        )
 
     def _target_profit_value(self) -> int:
         """读取本次任务的累计目标收益；非整数或非正整数视为未设置。"""
@@ -492,14 +499,14 @@ class BagelApp(ZApplication):
                         f'{"战斗" if self.config.is_combat else "撤离"}模式要求路线末点是撤离点，以下路线缺少撤离点：'
                         + '、'.join(missing)
                     )
-            if self.config.is_combat:
-                # 战斗模式在启动检查阶段就确认自动战斗模板能加载：
-                # 模板缺失时 init_auto_op 抛错，进局后第一轮遇敌才炸就晚了。
+            if self._needs_combat_guard():
+                # 在套用预设前确认战斗模板可加载。
                 from .operation.combat import build_combat_guard
                 try:
                     build_combat_guard(self.ctx)
                 except Exception as error:  # noqa: BLE001 - init_auto_op 抛裸 Exception
-                    raise ValueError(f'战斗模式的自动战斗模板无法加载：{error}') from error
+                    mode = '战斗' if self.config.is_combat else '预设撤离'
+                    raise ValueError(f'{mode}模式的自动战斗模板无法加载：{error}') from error
         except (OSError, ValueError, BagelRouteConfigError, RedCollectionError) as error:
             return self.round_fail(f'贝果配置无效：{error}')
         if not self.config.is_keycard:
@@ -612,6 +619,7 @@ class BagelApp(ZApplication):
             card_template=self.config.keycard_template if keycard else None,
             card_reserve=self.config.keycard_reserve if keycard else 0,
             loadout_preset=preset or None,
+            max_loadout_value=self.config.max_loadout_value if preset else 0,
             support_only=self.config.uses_loadout and self.config.is_combat and not preset,
             red_tracker=red_tracker,
         ).execute()
@@ -875,9 +883,7 @@ class BagelApp(ZApplication):
             if self._map_layers is None:
                 self._map_layers = load_map_locators()
             combat = None
-            if self.config.is_combat:
-                # 战斗模式：把宿主自动战斗的开启/清场判权交给 walker；
-                # 模板加载失败按初始化失败拒绝，不进局。
+            if self._needs_combat_guard():
                 from .operation.combat import build_combat_guard
                 try:
                     combat = build_combat_guard(self.ctx)
@@ -894,6 +900,7 @@ class BagelApp(ZApplication):
                 route_ref=self._selected_route,
                 skip_other_spawns=self._selected_route is not None,
                 combat=combat,
+                combat_at_extract_only=combat is not None and not self.config.is_combat,
                 budget=self._extraction_budget(),
                 collect_quality=stats.QUALITY_RED if getattr(self.config, 'is_red_collection', False) else None,
                 min_profit=getattr(self.config, 'min_profit', 0) or 0,
@@ -1078,9 +1085,7 @@ class BagelApp(ZApplication):
             # BagelExit 看到 VICTORY 结算页会直接走「继续」进仓库；
             # 倒计时、画面和交互状态不明确时，不能用暂停退出代替撤离，背包会丢失。
             from .operation.extract import BagelExtract
-            combat = (getattr(self, '_round_combat', None)
-                      if getattr(self.config, 'is_combat', False) else None)
-            extracted = BagelExtract(self.ctx, combat=combat).execute()
+            extracted = BagelExtract(self.ctx, combat=self._round_combat).execute()
             if extracted.success:
                 settled = True
                 log.info('贝果撤离：锚点撤离成功，结算页已出现')

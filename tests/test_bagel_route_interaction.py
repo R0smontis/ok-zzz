@@ -506,9 +506,11 @@ def test_organize_in_panel_last_container_and_followup_pickup(
         calls.append(kwargs)
         op = Mock()
         op.last_screenshot = None
+        op.refill_pending = refill_pending
         op.execute.return_value = outcomes.pop(0)
         return op
 
+    refill_pending = False
     monkeypatch.setattr(route_walker, 'BagelOrganizeBackpack', fake_op)
 
     # 第 1 个容器后面还有容器：不整理
@@ -532,6 +534,11 @@ def test_organize_in_panel_last_container_and_followup_pickup(
     outcomes.append(OperationResult(False, '搜查面板已关闭'))
     assert walker.organize_in_panel().status == '容器内整理跳过'
     assert walker.needs_backpack_organize
+
+    refill_pending = True
+    outcomes.append(OperationResult(False, '回填失败'))
+    stopped = walker.organize_in_panel()
+    assert stopped.is_fail and '接管' in stopped.status
 
     outcomes.append(OperationResult(False, BagelOperation.STATUS_DEFEATED))
     defeat = walker.organize_in_panel()

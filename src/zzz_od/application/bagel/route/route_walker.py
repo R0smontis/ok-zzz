@@ -565,6 +565,7 @@ class BagelRouteWalker(BagelOperation):
         organize_backpack: bool = False,
         map_layers: list[MapLocator] | None = None,
         *, skip_other_spawns: bool = False, combat: BagelCombatGuard | None = None,
+        combat_at_extract_only: bool = False,
         budget: ExtractionBudget | None = None, map_id: str | None = None,
         collect_quality: str | None = None, min_profit: int = 0,
         target_profit: int = 0, earned_profit: int = 0,
@@ -587,6 +588,7 @@ class BagelRouteWalker(BagelOperation):
             map_layers: 调用方已加载的只读地图层，多局共用；None 表示本执行器自己加载。
                 每层约 6 MiB，23 层合计约 135 MiB，逐局加载会让内存随局数上涨。
             map_id: 本局选定地图。首次定位就限定搜索范围，避免误选其他地图的出生点。
+            combat_at_extract_only: 带预设撤离仅在前往撤离末点时接管战斗。
 
         Raises:
             ValueError: 出生点清单无法读取，或指定路线不存在、损坏、绑定的出生点未登记。
@@ -599,6 +601,7 @@ class BagelRouteWalker(BagelOperation):
         """正式运行开房卡模式的目标房间；跑刀与试跑为 None。"""
         self.skip_other_spawns = skip_other_spawns
         self.combat = combat
+        self.combat_at_extract_only = combat_at_extract_only
         self._fighting = False
         self._relocating_after_combat = False
         self.budget = budget
@@ -2378,6 +2381,9 @@ class BagelRouteWalker(BagelOperation):
         self._adopt_screenshot(op)
         if result.status in (self.STATUS_EXTRACTED, self.STATUS_DEFEATED):
             return self.round_fail(result.status)
+        if op.refill_pending:
+            # 换出后再次打开背包会丢失换入目标，不能当作普通整理失败继续跑路。
+            return self.round_fail(f'安全箱换物未完成，请接管：{result.status}')
         if result.success:
             self.organized_at_presses = self.pickup_presses
             return self.round_success('容器内背包整理完成')
@@ -2482,7 +2488,13 @@ class BagelRouteWalker(BagelOperation):
 
     # ---------- 移动核心 ----------
 
+    def _approaching_extract(self) -> bool:
+        # 加载时已核验撤离末点，并在导航副本中将其转换为途径点。
+        return self.budget is not None and self.cursor == len(self.routes[self.route_index].points) - 1
+
     def _check_encounter(self) -> OperationRoundResult | None:
+        if self.combat_at_extract_only and not self._approaching_extract():
+            return None
         combat = self.combat
         if combat is None or not combat.seen(self.last_screenshot, self.last_screenshot_time):
             return None
@@ -2554,7 +2566,7 @@ class BagelRouteWalker(BagelOperation):
         if self.last_input_frame is not None and self.last_screenshot_time <= self.last_input_frame:
             return self.round_wait('等待动作后的新截图', wait=0.05)
         # 撤离点在导航快照中已转换为途径点。接近它时不再把交互键交给拾取流程。
-        approaching_extract = self.budget is not None and self.cursor == len(self.routes[self.route_index].points) - 1
+        approaching_extract = self._approaching_extract()
         previous = self._previous_point()
         changing_floor = previous is not None and previous.layer != point.layer
         if not approaching_extract and not changing_floor:

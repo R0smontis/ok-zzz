@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+import cv2
 from onedragon.utils.log_utils import log
 
 if TYPE_CHECKING:
@@ -68,7 +69,11 @@ def read_quantity(ctx: ZContext, screen: MatLike, center: Point) -> int | None:
     if x1 < 0 or y1 < 0 or x2 > screen.shape[1] or y2 > screen.shape[0]:
         return None
     try:
-        text = ctx.ocr.run_ocr_single_line(screen[y1:y2, x1:x2])
+        crop = screen[y1:y2, x1:x2]
+        text = ctx.ocr.run_ocr_single_line(crop)
+        if not str(text).strip():
+            # 单个窄数字 1 在原尺寸常读成空。保留整格宽度，不能把两位数裁成一位。
+            text = ctx.ocr.run_ocr_single_line(cv2.resize(crop, None, fx=3, fy=3))
     except Exception:
         log.error('读物品数量失败', exc_info=True)
         return None

@@ -489,13 +489,16 @@ def scan_grid_item_values(
             # 焦点刚落地时详情区可能慢一帧，补一张新截图再读一次。
             time.sleep(_NAV_RETRY_WAIT_SECONDS)
             retry_screen = screenshot()
-            if retry_screen is not None:
-                screen = retry_screen
-                try:
-                    value = value_reader(screen, target)
-                except Exception:
-                    log.error('贝果手柄估值：补帧读取结果格 %s 价值失败', target + 1, exc_info=True)
-                    value = None
+            if retry_screen is None or grid_focus_index(retry_screen, slot_centers, rows) != target:
+                # 焦点已经移动时，详情和后续导航的起点都不再可信。
+                values[target] = None
+                return values
+            screen = retry_screen
+            try:
+                value = value_reader(screen, target)
+            except Exception:
+                log.error('贝果手柄估值：补帧读取结果格 %s 价值失败', target + 1, exc_info=True)
+                value = None
         values[target] = value
     return values
 
@@ -509,7 +512,7 @@ def pad_move_to_button(
     target_button: str = BUTTON_TO_SAFE,
     screenshot,
     press,
-    on_before_confirm: Callable[[MatLike], None] | None = None,
+    on_before_confirm: Callable[[MatLike], bool | None] | None = None,
 ) -> tuple[bool, int | None]:
     """把焦点已选中的格子通过 RS+十字键+A 移到目标按钮（默认放入安全箱）。
 
@@ -532,6 +535,7 @@ def pad_move_to_button(
         rows: 结果区排数。
         screenshot: 无参 callable，返回最新 1080p 截图（会先触发新截图）。
         press: 手柄按键 callable，签名 press(button: str) -> bool。
+        on_before_confirm: 确认前的详情校验。返回 False 或异常时禁止按 A。
 
     Returns:
         (是否已按 A 发出转存, 结束时焦点格子下标或 None)。True 不代表成功，
@@ -577,9 +581,11 @@ def pad_move_to_button(
     # 3. 焦点确认在目标动作，先让调用方读取详情区当前物品的价值，再按 A。
     if on_before_confirm is not None:
         try:
-            on_before_confirm(screen)
+            if on_before_confirm(screen) is False:
+                return False, focus
         except Exception:
-            log.error('贝果手柄入箱：确认前读取物品价值失败', exc_info=True)
+            log.error('贝果手柄转存：确认前核验失败，未按 A', exc_info=True)
+            return False, focus
     if not press('a'):
         return False, focus
     log.info('贝果手柄转存：焦点已核实在「%s」，按 A 确认', target_button)
@@ -594,7 +600,7 @@ def pad_store_to_safe(
     *,
     screenshot,
     press,
-    on_before_confirm: Callable[[MatLike], None] | None = None,
+    on_before_confirm: Callable[[MatLike], bool | None] | None = None,
 ) -> tuple[bool, int | None]:
     """兼容入口：把已选中的结果格或背包格直放安全箱。"""
     return pad_move_to_button(
@@ -614,7 +620,7 @@ def pad_move_safe_to_backpack(
     *,
     screenshot,
     press,
-    on_before_confirm: Callable[[MatLike], None] | None = None,
+    on_before_confirm: Callable[[MatLike], bool | None] | None = None,
 ) -> bool:
     """把安全箱指定格的物品通过焦点导航移回背包。
 

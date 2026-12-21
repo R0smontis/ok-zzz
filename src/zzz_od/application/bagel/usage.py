@@ -273,6 +273,8 @@ def log_start(config: BagelConfig, room_name: str | None = None) -> None:
         if config.loadout_preset:
             log.info('%s模式使用预设「%s」。未命中撤离路线、时间不足或撤离未确认时，请及时接管，游戏可能继续计时。',
                      '战斗' if config.is_combat else '撤离', config.loadout_preset)
+            if not config.is_combat:
+                log.info('预设撤离仅在通往撤离点的最后一段和锚点处自动应战。')
         elif config.is_combat:
             log.info('常规战斗只使用游戏助战物资；发现自有装备、未启用助战或容器非空时停止。')
         else:
