@@ -112,19 +112,15 @@ def base_texture(rgba: MatLike) -> MatLike:
     Returns:
         单通道纹理图。
     """
-    rgb = rgba[:, :, :3].astype(np.float32)
-    solid = (rgba[:, :, 3] > 128).astype(np.float32)
-    gray = cv2.cvtColor(
-        np.clip(rgb * solid[:, :, None], 0, 255).astype(np.uint8),
-        cv2.COLOR_RGB2GRAY,
-    ).astype(np.float32)
-    return high_pass(gray)
+    gray = cv2.cvtColor(rgba, cv2.COLOR_RGBA2GRAY)
+    gray[rgba[:, :, 3] <= 128] = 0
+    return high_pass(gray.astype(np.float32))
 
 
 class MapLocator:
-    """单层底图；纹理与积分图只计算一次，搜索结果加偏移返回全局坐标。
+    """单层底图；复用纹理和有效窗口掩码，搜索结果加偏移返回全局坐标。
 
-    构造后只读，可以在多局之间共用；每局的定位状态放在 ``MultiMapLocator``。
+    底图可在多局之间共用；每局的定位状态放在 ``MultiMapLocator``。
     """
 
     def __init__(
@@ -152,11 +148,28 @@ class MapLocator:
         self._texture: MatLike = np.pad(
             base_texture(rgba), ((self._pad, self._pad), (self._pad, self._pad)),
         )
-        self._sum: MatLike
-        self._squared_sum: MatLike
-        self._sum, self._squared_sum = cv2.integral2(
-            self._texture, sdepth=cv2.CV_64F, sqdepth=cv2.CV_64F,
+        self._window_mask: MatLike | None = None
+
+    def _valid_windows(self, height: int, width: int) -> MatLike:
+        """同尺寸小地图共享底图方差判定，只保留最近一种尺寸的布尔掩码。"""
+        rows, cols = self._texture.shape
+        mask = self._window_mask
+        if mask is not None and mask.shape == (rows - height + 1, cols - width + 1):
+            return mask
+
+        sums, squares = cv2.integral2(self._texture, sdepth=cv2.CV_64F, sqdepth=cv2.CV_64F)
+        window_sum = (
+            sums[height:, width:] - sums[:-height, width:]
+            - sums[height:, :-width] + sums[:-height, :-width]
         )
+        energy = (
+            squares[height:, width:] - squares[:-height, width:]
+            - squares[height:, :-width] + squares[:-height, :-width]
+            - window_sum * window_sum / (height * width)
+        )
+        mask = energy > MIN_WINDOW_ENERGY
+        self._window_mask = mask
+        return mask
 
     def intersects(self, center: tuple[int, int], radius: int) -> bool:
         """判断圆形视窗是否与本层画布相交，坐标均为地图全局坐标。
@@ -232,18 +245,7 @@ class MapLocator:
         if x2 - x1 < width or y2 - y1 < height:
             return None
 
-        sums = self._sum[y1:y2 + 1, x1:x2 + 1]
-        squares = self._squared_sum[y1:y2 + 1, x1:x2 + 1]
-        window_sum = (
-            sums[height:, width:] - sums[:-height, width:]
-            - sums[height:, :-width] + sums[:-height, :-width]
-        )
-        energy = (
-            squares[height:, width:] - squares[:-height, width:]
-            - squares[height:, :-width] + squares[:-height, :-width]
-            - window_sum * window_sum / (height * width)
-        )
-        valid = energy > MIN_WINDOW_ENERGY
+        valid = self._valid_windows(height, width)[y1:y2 - height + 1, x1:x2 - width + 1]
         if not valid.any():
             return None
         response = cv2.matchTemplate(
@@ -365,21 +367,19 @@ class MultiMapLocator:
                 )
                 if best is not None:
                     return self._accept(best[0], (best[1], best[2]))
-            best = self._search_explicit(indices, texture, None, None)
-            if best is not None:
-                return self._accept(best[0], (best[1], best[2]))
-            # 仓库室内等覆盖层会遮住底图少量纹理，使期望层分数短暂落到门槛下。
-            # 若期望层原始命中仍存在，且相邻另一层在同一圆心附近高分命中，
-            # 借用其更稳的圆心但保持期望层身份，避免路线层校验持续丢定位。
+            # 一次全层搜索同时保留低于门槛的候选，供相邻覆盖层复核。
             raw: list[tuple[int, float, tuple[int, int]]] = []
             for index in indices:
                 hit = self.locators[index].search_with_texture(texture, None, None)
                 if hit is not None:
                     raw.append((index, hit[0], hit[1]))
             if raw:
-                preferred_index, _preferred_score, preferred_center = max(
+                preferred_index, preferred_score, preferred_center = max(
                     raw, key=lambda item: item[1],
                 )
+                if preferred_score >= ACCEPT_SCORE:
+                    return self._accept(preferred_index, (preferred_score, preferred_center))
+                # 仓库室内等覆盖层可能遮住底图纹理，仅借用其圆心，保持期望层身份。
                 others = [
                     index for index, locator in enumerate(self.locators)
                     if index not in indices

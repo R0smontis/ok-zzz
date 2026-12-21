@@ -114,6 +114,34 @@ def test_arrival_is_success_only_after_a_confirm():
     op.ctx.controller.btn_press.assert_not_called()
 
 
+@pytest.mark.parametrize('stage', ['area', 'point', 'confirm'])
+def test_refused_quick_nav_input_never_arms_next_confirmation(stage):
+    name = {'area': 'map-quick-nav', 'point': 'map-quick-nav-region', 'confirm': 'map-quick-nav-point'}[stage]
+    op, screen = fixture(name, '布亚斯特城区' if stage == 'area' else '澄辉坪', '随便观')
+    if stage == 'confirm':
+        op._quick_nav_chosen = op.tp_name
+    op.ctx.controller.btn_press.return_value = False
+    result = quick_nav(op, screen)
+    assert result.is_fail and '未送达' in result.status
+    assert not getattr(op, '_quick_nav_chosen', None)
+    assert not getattr(op, '_quick_nav_confirms', 0)
+    if stage == 'area':
+        assert not getattr(op, '_quick_nav_pending_area', None)
+    op.ctx.ocr_service.get_ocr_result_list = lambda **_: []
+    assert not quick_nav(op, screen).is_success
+    assert pressed(op) == ['xbox_a']
+
+
+def test_return_to_grid_invalidates_previous_confirm_without_selecting_again():
+    op, screen = fixture('map-quick-nav-region', '澄辉坪', '随便观')
+    op._quick_nav_confirms = 1
+    op._quick_nav_chosen = op.tp_name
+    assert quick_nav(op, screen).is_fail
+    assert not getattr(op, '_quick_nav_confirms', 0)
+    assert op._quick_nav_chosen is None
+    op.ctx.controller.btn_press.assert_not_called()
+
+
 def test_map_opens_quick_nav_with_menu_button_and_is_bounded():
     op, screen = fixture('map-counter-region', '澄辉坪', '随便观')
     for _ in range(3):

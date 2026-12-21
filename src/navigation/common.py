@@ -5,6 +5,7 @@
 按一次手柄键 → 用各自的计数器设上限。这里把其中逐字重复的部分收成一处，
 各模块的公开函数与返回语义保持不变（移植代码与测试都从原模块导入）。
 """
+import cv2
 import numpy as np
 
 from onedragon.base.geometry.rectangle import Rect
@@ -62,6 +63,8 @@ def in_rect(point, rect):
 
 def focus_mask(part):
     """手柄焦点填充：在黄色(≈247,219,0)与黄绿(≈152,190,0)之间脉动。"""
+    if part.size and part.dtype == np.uint8 and part.ndim == 3 and part.shape[2] == 3:
+        return cv2.inRange(part, (121, 151, 0), (255, 255, 99)) != 0
     return (part[:, :, 0] > 120) & (part[:, :, 1] > 150) & (part[:, :, 2] < 100)
 
 

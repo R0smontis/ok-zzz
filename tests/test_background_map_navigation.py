@@ -75,6 +75,88 @@ def test_loading_only_advances_after_verified_destination_confirm():
     op.ctx.controller.btn_press.assert_not_called()
 
 
+def test_refused_confirmation_cannot_turn_a_missing_frame_into_arrival():
+    op, screen = fixture('bakery-final-hover', '布亚斯特城区', '吼吼饼铺')
+    op.ctx.controller.btn_press.return_value = False
+    result = confirm_point(op, screen)
+    assert result.is_fail and '未送达' in result.status
+    assert not getattr(op, '_background_go_requests', 0)
+    op.ctx.ocr_service.get_ocr_result_list = lambda **_: []
+    assert confirm_point(op, np.zeros_like(screen)).is_fail
+    assert op.ctx.controller.btn_press.call_count == 1
+
+
+def test_refused_map_pan_drops_previous_motion_and_prediction():
+    from src.navigation.map import steer_to
+    op, _ = fixture('bakery-clear-icon', '布亚斯特城区', '吼吼饼铺')
+    op.ctx.controller.btn_press.side_effect = [True, False]
+    assert steer_to(op, {'point': ''}, 772, 550).result == R.RETRY
+    assert op._background_expected_point and op._background_map_motion
+    assert steer_to(op, {'point': ''}, 724, 550).is_fail
+    assert not getattr(op, '_background_expected_point', None)
+    assert not getattr(op, '_background_map_motion', None)
+
+
+def test_legacy_map_requires_back_icon_before_full_screen_ocr():
+    from zzz_od.operation.transport import Transport
+    op, screen = fixture('map-counter-region', '录像店', '柜台')
+    op.ctx.controller.background_mode = False
+    op.ctx.ocr = Mock()
+    op.round_by_find_area = Mock(return_value=op.round_retry())
+    assert not Transport.is_map_screen(op, screen)
+    op.ctx.ocr.run_ocr.assert_not_called()
+    op.round_by_find_area.return_value = op.round_success()
+    op.ctx.ocr.run_ocr.return_value = {'录像店': [], '六分街': [], '澄辉坪': []}
+    assert not Transport.is_map_screen(op, screen)
+    op.ctx.ocr.run_ocr.return_value = {'录像店': [], '六分街': [], '六分街区': [], '柜台': []}
+    assert not Transport.is_map_screen(op, screen)
+    op.ctx.ocr.run_ocr.return_value['澄辉坪'] = []
+    assert Transport.is_map_screen(op, screen)
+
+
+def test_new_transport_drops_pending_focus_and_previous_point_prediction():
+    op, _ = fixture('map-quick-nav', '录像店', '房间')
+    op._quick_nav_pending_area = '录像店'
+    op._quick_nav_refocuses = 3
+    op._background_partner_seen = True
+    op._background_expected_point = (1100, 220)
+    op._background_map_stalls = 2
+    op.handle_init()
+    assert not any(k.startswith(('_background_', '_quick_nav_')) for k in vars(op))
+    assert (op.area_name, op.tp_name) == ('录像店', '房间')
+
+
+@pytest.mark.parametrize('channels', [3, 4])
+def test_focus_mask_retains_strict_color_limits_on_strided_and_empty_inputs(channels):
+    from src.navigation.common import focus_mask
+    image = np.zeros((12, 18, channels), np.uint8)
+    image[:, ::2, :3] = [(r, g, b) for r in (120, 121, 255)
+                          for g, b in ((151, 99), (150, 99), (255, 100))]
+    for part in (image, image[:, ::2], image[:0]):
+        actual = focus_mask(part)
+        expected = (part[..., 0] > 120) & (part[..., 1] > 150) & (part[..., 2] < 100)
+        assert actual.dtype == np.bool_
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize('name', ['daily_coffee', 'daily_bakery', '3d_map_tp_icon_1'])
+def test_map_icon_distances_match_masked_opencv_on_offset_crop(name):
+    from src.navigation.map import _icon_distances, _template
+    raw, mask = _template(name)
+    height, width = raw.shape[:2]
+    image = np.random.default_rng(42).integers(0, 256, (height + 28, width + 43, 3), dtype=np.uint8)
+    image[-height:, -width:] = raw
+    roi = image[6:, 7:]
+    energy = np.square(roi, dtype=np.float32).sum(axis=2)
+    actual = _icon_distances(roi, energy, raw, mask)
+    expected = cv2.matchTemplate(roi, raw, cv2.TM_SQDIFF_NORMED, mask=mask)
+    np.testing.assert_allclose(actual, expected, atol=2e-6)
+    assert cv2.minMaxLoc(actual)[2] == (36, 22)
+    assert _icon_distances(roi, energy, raw, np.zeros_like(mask)) is None
+    assert _icon_distances(roi, energy, np.zeros_like(raw), mask) is None
+    assert _icon_distances(roi[:4], energy[:4], raw, mask) is None
+
+
 def test_no_valid_map_or_no_target_template_sends_no_move():
     op,screen=fixture('map-counter-region','录像店','未支持的传送点')
     assert choose_point(op,screen).result==R.RETRY

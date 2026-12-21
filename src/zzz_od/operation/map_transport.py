@@ -42,12 +42,9 @@ class MapTransport(ZOperation):
         self._area_search_count: int = 0
         # 当前是否已经在某次区域选择内，避免同一次搜索过程被重复计数。
         self._area_search_started: bool = False
-        for key in ('_background_region_search', '_background_point_steps',
-                    '_background_map_velocity', '_background_map_motion', '_background_go_requests', '_background_map_zooms',
-                    '_background_region_direction', '_background_region_reversed', '_background_area_passes',
-                    '_quick_nav_steps', '_quick_nav_confirms', '_quick_nav_chosen', '_quick_nav_opens',
-                    '_quick_nav_region_search', '_quick_nav_strip', '_quick_nav_strip_direction'):
-            self.__dict__.pop(key, None)
+        for key in tuple(self.__dict__):
+            if key.startswith(('_background_', '_quick_nav_')):
+                self.__dict__.pop(key)
 
     @node_from(from_name='选择传送点', success=False)
     @operation_node(name='选择区域', is_start_node=True, node_max_retry_times=60, timeout_seconds=90)

@@ -1,6 +1,56 @@
 # -*- coding: utf-8 -*-
 """画面/模板识别层移植验证。"""
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import numpy as np
+
+from onedragon.base.screen import screen_utils
+from onedragon.base.screen.screen_area import ScreenArea
+from onedragon.base.screen.screen_loader import ScreenContext
+
+
+def test_screen_mark_template_filters_before_ocr_without_changing_config(monkeypatch):
+    text = ScreenArea(text='快捷导航', id_mark=True)
+    icon = ScreenArea(template_id='back', id_mark=True)
+    info = SimpleNamespace(area_list=[text, icon])
+    result = screen_utils.FindAreaResultEnum
+    match = Mock(side_effect=[result.FALSE, result.TRUE, result.FALSE, result.TRUE, result.TRUE])
+    monkeypatch.setattr(screen_utils, 'find_area_in_screen', match)
+    assert not screen_utils.is_target_screen(None, None, screen_info=info)
+    match.assert_called_once_with(None, None, icon, True)
+    assert not screen_utils.is_target_screen(None, None, screen_info=info)
+    assert screen_utils.is_target_screen(None, None, screen_info=info)
+    assert info.area_list == [text, icon]
+    info.area_list = [ScreenArea(id_mark=True), ScreenArea(text='详情')]
+    assert not screen_utils.is_target_screen(None, None, screen_info=info)
+
+
+def test_same_current_and_previous_screen_checked_only_once(monkeypatch):
+    loader = ScreenContext()
+    loader.screen_info_map['菜单'] = SimpleNamespace(area_list=[])
+    loader.current_screen_name = loader.last_screen_name = '菜单'
+    match = Mock(return_value=False)
+    monkeypatch.setattr(screen_utils, 'is_target_screen', match)
+    assert screen_utils.get_match_screen_name(SimpleNamespace(screen_loader=loader), None) is None
+    match.assert_called_once()
+
+
+def test_stale_history_and_inactive_neighbors_do_not_block_active_screen(monkeypatch):
+    loader = ScreenContext()
+    loader.current_screen_name, loader.last_screen_name = '已移除', '起点'
+    for name, targets in [('起点', ['中间页']), ('中间页', ['起点', '终点']), ('终点', [])]:
+        info = SimpleNamespace(screen_name=name, app_id='本应用' if name == '终点' else '其他',
+                               area_list=[ScreenArea(goto_list=targets)])
+        loader.screen_info_map[name] = info
+        loader.screen_info_list.append(info)
+    loader._global_screen_names = {'全局'}
+    loader.enter_scope('本应用')
+    match = Mock(return_value=True)
+    monkeypatch.setattr(screen_utils, 'is_target_screen', match)
+    assert screen_utils.get_match_screen_name(SimpleNamespace(screen_loader=loader), None) == '终点'
+    match.assert_called_once()
+    assert match.call_args.kwargs['screen_info'].screen_name == '终点'
 
 
 

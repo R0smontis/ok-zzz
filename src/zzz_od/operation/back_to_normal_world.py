@@ -151,16 +151,17 @@ class BackToNormalWorld(ZOperation):
                 self._background_menu_back = requests + 1
                 return self.round_retry('手柄返回，等待实际大世界画面', wait=1)
 
-        result = self.round_by_goto_screen(screen=self.last_screenshot, screen_name='大世界-普通', retry_wait=None)
-        if result.is_success:
-            return self.round_success(result.status)
-        if (getattr(self.ctx.controller, 'background_mode', False)
-                and current_screen is not None and current_screen.startswith('快捷手册') and result.is_fail):
-            return result
-
-        if (not result.is_fail  # fail是没有路径可以到达
-                and self.ctx.screen_loader.current_screen_name is not None):
-            return self.round_wait(result.status, wait=1)
+        # 未知画面没有导航起点，重复识别同一帧还会覆盖上一帧的画面记录。
+        if current_screen is not None:
+            result = self.round_by_goto_screen(screen=self.last_screenshot, screen_name='大世界-普通',
+                                               retry_wait=None, current_screen_name=current_screen)
+            if result.is_success:
+                return self.round_success(result.status)
+            if (getattr(self.ctx.controller, 'background_mode', False)
+                    and current_screen.startswith('快捷手册') and result.is_fail):
+                return result
+            if not result.is_fail and self.ctx.screen_loader.current_screen_name is not None:
+                return self.round_wait(result.status, wait=1)
 
         mini_map = self.ctx.world_patrol_service.cut_mini_map(self.last_screenshot)
         if mini_map.play_mask_found:

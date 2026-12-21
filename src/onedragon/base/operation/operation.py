@@ -1518,7 +1518,8 @@ class Operation(OperationBase):
     def round_by_goto_screen(self, screen: np.ndarray | None = None, screen_name: str | None = None,
                              success_wait: float | None = None, success_wait_round: float | None = None,
                              retry_wait: float | None = 1, retry_wait_round: float | None = None,
-                             screen_switch_debounce: float = 0) -> OperationRoundResult:
+                             screen_switch_debounce: float = 0, *,
+                             current_screen_name: str | None = None) -> OperationRoundResult:
         """从当前屏幕导航到目标屏幕。
 
         Args:
@@ -1529,6 +1530,7 @@ class Operation(OperationBase):
             retry_wait: 不成功时等待时间（秒）。默认为1。
             retry_wait_round: 不成功时等待时间减去当前轮执行时间。默认为None。
             screen_switch_debounce: 点击切换按钮后的防抖时间（秒）。默认为0。
+            current_screen_name: 已由 check_and_update_current_screen 核验并记录的同帧画面，省略时重新识别。
 
         Returns:
             OperationRoundResult: 导航结果。
@@ -1559,8 +1561,8 @@ class Operation(OperationBase):
                 self._goto_screen_loading = True
                 self._goto_screen_loading_start_time = now
 
-        current_screen_name = screen_utils.get_match_screen_name(self.ctx, screen)
-        self.ctx.screen_loader.update_current_screen_name(current_screen_name)
+        if current_screen_name is None:
+            current_screen_name = self.check_and_update_current_screen(screen)
         if current_screen_name is None:
             if self._goto_screen_loading:
                 loading_time = time.time() - self._goto_screen_loading_start_time
@@ -1634,7 +1636,7 @@ class Operation(OperationBase):
         screen: np.ndarray | None = None,
         screen_name_list: list[str] | None = None,
         crop_first: bool = True,
-    ) -> str:
+    ) -> str | None:
         """
         识别当前画面的名称并保存起来。
 

@@ -403,11 +403,11 @@ def get_match_screen_name_from_last(
     active_names = ctx.screen_loader.active_screen_names  # set or None
 
     bfs_list = []
-
-    if ctx.screen_loader.current_screen_name is not None:  # 如果有记录上次所在画面 则从这个画面开始搜索
-        bfs_list.append(ctx.screen_loader.current_screen_name)
-    if ctx.screen_loader.last_screen_name is not None:
-        bfs_list.append(ctx.screen_loader.last_screen_name)
+    seen = set()
+    for name in (ctx.screen_loader.current_screen_name, ctx.screen_loader.last_screen_name):
+        if name is not None and name not in seen:
+            seen.add(name)
+            bfs_list.append(name)
 
     if len(bfs_list) == 0:
         return None
@@ -417,34 +417,22 @@ def get_match_screen_name_from_last(
         current_screen_name = bfs_list[bfs_idx]
         bfs_idx += 1
 
-        # 在 scope 模式下 跳过非活跃 screen 的匹配（但仍展开其邻居以保持图连通性）
-        if active_names is not None and current_screen_name not in active_names:
-            screen_info = ctx.screen_loader.screen_info_map.get(current_screen_name)
-            if screen_info is not None:
-                for area in screen_info.area_list:
-                    if area.goto_list is None or len(area.goto_list) == 0:
-                        continue
-                    for goto_screen in area.goto_list:
-                        if goto_screen not in bfs_list:
-                            bfs_list.append(goto_screen)
-            continue
-
-        if is_target_screen(ctx, screen, screen_name=current_screen_name, crop_first=crop_first):
-            return current_screen_name
-
-        screen_info = ctx.screen_loader.get_screen(current_screen_name)
+        # 配置重载后历史画面可能已不存在。非活跃画面仍需展开邻居以保持图连通性。
+        screen_info = ctx.screen_loader.screen_info_map.get(current_screen_name)
         if screen_info is None:
             continue
+        if active_names is None or current_screen_name in active_names:
+            if is_target_screen(ctx, screen, screen_info=screen_info, crop_first=crop_first):
+                return current_screen_name
         for area in screen_info.area_list:
-            if area.goto_list is None or len(area.goto_list) == 0:
-                continue
-            for goto_screen in area.goto_list:
-                if goto_screen not in bfs_list:
+            for goto_screen in area.goto_list or ():
+                if goto_screen not in seen:
+                    seen.add(goto_screen)
                     bfs_list.append(goto_screen)
 
     # 最后 尝试搜索中没有出现的画面
     for screen_info in ctx.screen_loader.active_screen_info_list:
-        if screen_info.screen_name in bfs_list:
+        if screen_info.screen_name in seen:
             continue
         if is_target_screen(ctx, screen, screen_info=screen_info, crop_first=crop_first):
             return screen_info.screen_name
@@ -478,18 +466,13 @@ def is_target_screen(
         if screen_info is None:
             return False
 
-    existed_id_mark: bool = False
-    fit_id_mark: bool = True
-    for screen_area in screen_info.area_list:
-        if not screen_area.id_mark or not screen_area.can_match:
-            continue
-        existed_id_mark = True
-
-        if find_area_in_screen(ctx, screen, screen_area, crop_first) != FindAreaResultEnum.TRUE:
-            fit_id_mark = False
-            break
-
-    return existed_id_mark and fit_id_mark
+    # 标识必须全部匹配。先用模板排除不符的画面，避免为它们调用 OCR。
+    marks = [area for area in screen_info.area_list if area.id_mark and area.can_match]
+    if not marks:
+        return False
+    marks.sort(key=lambda area: area.is_text_area)
+    return all(find_area_in_screen(ctx, screen, area, crop_first) == FindAreaResultEnum.TRUE
+               for area in marks)
 
 
 def find_by_ocr(

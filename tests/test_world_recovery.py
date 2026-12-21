@@ -127,6 +127,36 @@ def test_exploration_minimap_routes_transport_instead_of_world_success():
     op.ctx.controller.btn_press.assert_not_called()
 
 
+@pytest.mark.parametrize('current', [None, '菜单-更多功能'])
+def test_recovery_identifies_frame_once_and_preserves_previous_screen(monkeypatch, current):
+    from onedragon.base.screen import screen_utils
+    from onedragon.base.screen.screen_loader import ScreenContext
+
+    op = recovery(background=False)
+    del op.check_and_update_current_screen, op.round_by_goto_screen
+    op._goto_screen_debounce_source = None
+    loader = op.ctx.screen_loader = ScreenContext()
+    loader.update_current_screen_name('菜单')
+    identify = Mock(return_value=current)
+    monkeypatch.setattr(screen_utils, 'get_match_screen_name', identify)
+    route = SimpleNamespace(can_go=True, node_list=[SimpleNamespace(from_area='返回', to_screen='菜单')])
+    loader.get_screen_route = Mock(return_value=route)
+    op._handle_battle_exit = Mock(return_value=None)
+    op.round_by_find_and_click_area.return_value = op.round_success('返回')
+
+    result = op.check_screen_and_run()
+    identify.assert_called_once()
+    if current is None:
+        assert result.status == '传送到录像店'
+        loader.get_screen_route.assert_not_called()
+        assert loader.current_screen_name is None and loader.last_screen_name == '菜单'
+    else:
+        assert result.result == R.WAIT
+        loader.get_screen_route.assert_called_once_with(current, '大世界-普通')
+        op.round_by_find_and_click_area.assert_called_once_with(op.last_screenshot, current, '返回')
+        assert loader.current_screen_name == '菜单' and loader.last_screen_name == current
+
+
 def test_exit_confirmation_requires_text_and_focus_then_waits_for_closure():
     op = recovery()
     op.click_exit_battle = True

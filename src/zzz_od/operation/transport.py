@@ -110,7 +110,8 @@ class Transport(ZOperation):
             # The last press changed nothing; the game may have consumed it to switch input devices.
             self.ctx.controller.forget_game_input_mode()
         for key in keys:
-            self.ctx.controller.btn_press(key, press_time=.12)
+            if self.ctx.controller.btn_press(key, press_time=.12) is False:
+                return self.round_fail('手柄地图按键未送达')
         self._map_open_requests = requests + 1
         return self.round_wait('手柄打开地图，等待实际地图画面', wait=2)
 
@@ -157,6 +158,9 @@ class Transport(ZOperation):
             from src.navigation.map import map_state
             if map_state(self, screen) is not None:
                 return True
+        # 旧版地图必须有返回图标，先排除大世界和加载帧，避免全屏 OCR。
+        if not self.round_by_find_area(screen, '地图', '左上角返回').is_success:
+            return False
         area_name_list: list[str] = []
         tp_name_list: list[str] = []
 
@@ -165,21 +169,23 @@ class Transport(ZOperation):
             for tp in area.tp_list:
                 tp_name_list.append(gt(tp, 'game'))
 
-        area_name_cnt: int = 0
-        tp_name_cnt: int = 0
-        ocr_result_map = self.ctx.ocr.run_ocr(screen)
-        for ocr_result, mrl in ocr_result_map.items():
-            area_idx: int = str_utils.find_best_match_by_difflib(ocr_result, area_name_list)
-            if area_idx is not None and area_idx >= 0:
-                area_name_cnt += 1
-            tp_idx: int = str_utils.find_best_match_by_difflib(ocr_result, tp_name_list)
-            if tp_idx is not None and tp_idx >= 0:
-                tp_name_cnt += 1
-
-        # 增加判断条件，左上角返回
-        result = self.round_by_find_area(screen, '地图', '左上角返回')
-
-        return area_name_cnt >= 3 and tp_name_cnt >= 1 and result.is_success
+        matched_areas = set()
+        point_found = False
+        for word in self.ctx.ocr.run_ocr(screen):
+            # 同一行只能提供一种证据，避免把「六分街」又模糊匹配成「六分街站」。
+            if word in area_name_list:
+                matched_areas.add(word)
+            elif word in tp_name_list:
+                point_found = True
+            else:
+                area_idx = str_utils.find_best_match_by_difflib(word, area_name_list)
+                if area_idx is not None:
+                    matched_areas.add(area_name_list[area_idx])
+                elif not point_found:
+                    point_found = str_utils.find_best_match_by_difflib(word, tp_name_list) is not None
+            if len(matched_areas) >= 3 and point_found:
+                return True
+        return False
 
 
 def __debug():

@@ -72,8 +72,8 @@ def map_state(op, screen, *, grid=_UNSET):
     return None
 
 
-def _press(op, button, duration=.12):
-    pad(op.ctx, {'back': 'b', 'confirm': 'a'}.get(button, button), duration)
+def _press(op, button, duration=.12) -> bool:
+    return pad(op.ctx, {'back': 'b', 'confirm': 'a'}.get(button, button), duration)
 
 
 def _match(value, target):
@@ -110,7 +110,8 @@ def choose_area(op, screen):
                 if area is None or not all(any(_match(name, expected) for expected in area.tp_list) for name in visible):
                     return op.round_retry('区域九宫格点位列表尚未核验目标区域，未操作', wait=.6)
                 return op.round_success(f'已核验地图区域及传送点列表：{op.area_name}')
-            _press(op, 'back')
+            if not _press(op, 'back'):
+                return op.round_fail('退出传送点列表未送达')
             return op.round_retry('传送点列表不属于目标区域，返回区域选择', wait=.8)
         if target is None:
             return _search_quick_nav_region(op, grid['tiles'], current)
@@ -119,12 +120,14 @@ def choose_area(op, screen):
         if unchanged >= 3 or total >= 18:
             return op.round_fail(f'区域九宫格切换未生效：{current[0]} → {op.area_name}')
         if current is target:
-            _press(op, 'confirm')
+            if not _press(op, 'confirm'):
+                return op.round_fail('地图区域选择未送达')
             message = f'选择地图区域 {op.area_name}，等待实际传送点列表'
         else:
             dx, dy = target[1].x - current[1].x, target[1].y - current[1].y
             direction = ('down' if dy > 0 else 'up') if abs(dy) > 140 else ('right' if dx > 0 else 'left')
-            _press(op, 'dpad_' + direction)
+            if not _press(op, 'dpad_' + direction):
+                return op.round_fail('地图区域切换未送达')
             message = f'手柄选择区域：{current[0]} → {op.area_name}'
         op._background_region_search = (current[0], unchanged, total + 1)
         return op.round_retry(message, wait=.6)
@@ -132,7 +135,8 @@ def choose_area(op, screen):
     if _match(current, op.area_name):
         return op.round_success(f'已核验地图区域：{op.area_name}')
     if state['detail']:
-        _press(op, 'back')
+        if not _press(op, 'back'):
+            return op.round_fail('关闭传送点详情未送达')
         return op.round_retry('关闭传送点详情，等待区域列表', wait=.8)
     visible = [(r.center.y, _text(r.data)) for r in state['rows'] if 380 < r.center.y < 950]
     target_y = next((y for y, name in visible if _match(name, op.area_name)), None)
@@ -151,7 +155,8 @@ def choose_area(op, screen):
         unchanged = 0
     elif unchanged >= 3 or total >= 45:
         return op.round_fail(f'后台区域切换未生效或未找到目标：{current} → {op.area_name}')
-    _press(op, 'dpad_' + direction)
+    if not _press(op, 'dpad_' + direction):
+        return op.round_fail('地图区域切换未送达')
     op._background_region_search = (current, unchanged, total + 1)
     op._background_region_direction = direction
     return op.round_retry(f'手柄查找地图区域：{current} → {op.area_name}', wait=.6)
@@ -187,9 +192,39 @@ def _template(name):
             mask = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
     except (OSError, ValueError, cv2.error):
         return None
-    if raw is None or mask is None:
+    if raw is None or mask is None or mask.shape != raw.shape[:2] or not cv2.countNonZero(mask):
         return None
     return raw, mask
+
+
+def _icon_distances(roi, pixel_energy, template, mask):
+    """计算二值掩码内的归一化平方差，结果坐标仍对应完整模板的左上角。"""
+    x, y, w, h = cv2.boundingRect(mask)
+    rows = roi.shape[0] - template.shape[0] + 1
+    cols = roi.shape[1] - template.shape[1] + 1
+    if not w or not h or rows <= 0 or cols <= 0:
+        return None
+    crop = np.s_[y:y + h, x:x + w]
+    search = np.s_[y:y + h + rows - 1, x:x + w + cols - 1]
+    mask = mask[crop]
+    target = cv2.bitwise_and(template[crop], template[crop], mask=mask)
+    target_energy = cv2.norm(target, cv2.NORM_L2SQR)
+    if not target_energy:
+        return None
+
+    # ||I-T||² = ||I||² + ||T||² - 2<I,T>。先合并 RGB 的平方和，
+    # 各尺度只需对单通道做掩码求和，不重复展开整帧的三个通道。
+    energy = cv2.matchTemplate(pixel_energy[search], (mask != 0).astype(np.float32), cv2.TM_CCORR)
+    np.maximum(energy, 1, out=energy)  # 全黑窗口无匹配，避免零除和浮点舍入产生的负值。
+    distances = cv2.matchTemplate(roi[search], target, cv2.TM_CCORR)
+    distances *= -2
+    distances += target_energy
+    distances += energy
+    energy *= target_energy
+    cv2.sqrt(energy, energy)
+    distances /= energy
+    np.maximum(distances, 0, out=distances)
+    return distances
 
 
 def _candidates_for_template(screen, name, point, many=False):
@@ -198,17 +233,25 @@ def _candidates_for_template(screen, name, point, many=False):
         return []
     raw, mask = loaded
     roi = screen[100:955, 40:1370]
+    if not roi.size or not cv2.norm(roi, cv2.NORM_INF):
+        return []
+    pixels = roi.astype(np.float32)
+    np.square(pixels, out=pixels)
+    pixel_energy = cv2.transform(pixels, np.ones((1, 3), np.float32))
+    del pixels
     candidates = []
+    threshold = .05 if point == '吼吼饼铺' else .1
     scales = ((.65, .75, .85, .95, 1., 1.05, 1.15, 1.25, 1.35, 1.45, 1.55, 1.65, 1.75)
               if point == '咖啡店' else (.85, .95, 1., 1.05, 1.15))
     for scale in scales:
         template = cv2.resize(raw, None, fx=scale, fy=scale)
         scaled_mask = cv2.resize(mask, (template.shape[1], template.shape[0]), interpolation=cv2.INTER_NEAREST)
-        values = cv2.matchTemplate(roi, template, cv2.TM_SQDIFF_NORMED, mask=scaled_mask)
-        values = np.nan_to_num(values, nan=10, posinf=10, neginf=10)
+        values = _icon_distances(roi, pixel_energy, template, scaled_mask)
+        if values is None:
+            continue
         for _ in range(12 if many or point in ('柜台', '房间') else 1):
             minimum, _, pos, _ = cv2.minMaxLoc(values)
-            if minimum > (.05 if point == '吼吼饼铺' else .1):
+            if minimum > threshold:
                 break
             x, y = pos[0]+40+template.shape[1]/2, pos[1]+100+template.shape[0]/2
             if not any(abs(x-c[0]) < 40 and abs(y-c[1]) < 40 for c in candidates):
@@ -259,25 +302,28 @@ def _coffee_occlusion_candidates(screen, focused_ramen=False):
     if loaded is None:
         return []
     raw, _ = loaded
-    gray = cv2.cvtColor(screen[100:955, 40:1370], cv2.COLOR_RGB2GRAY)
-    best = None
-    for scale in (.65, .75, .85, .95, 1., 1.05, 1.15, 1.25, 1.35, 1.45, 1.55):
-        template = cv2.cvtColor(cv2.resize(raw, None, fx=scale, fy=scale), cv2.COLOR_RGB2GRAY)
-        _, score, _, pos = cv2.minMaxLoc(cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED))
-        if score >= .82 and (best is None or score > best[2]):
-            best = (pos[0] + 40 + template.shape[1]/2 - 150*scale,
-                    pos[1] + 100 + template.shape[0]/2 - 12*scale, score,
-                    pos[0] + 40 + template.shape[1]/2,
-                    pos[1] + 100 + template.shape[0]/2)
     if focused_ramen:
-        best = (545., 528., 1., 695., 540.)
-    if best is None:
-        return []
+        anchor_x, anchor_y = MAP_CURSOR
+        best_score = 1.
+    else:
+        gray = cv2.cvtColor(screen[100:955, 40:1370], cv2.COLOR_RGB2GRAY)
+        best_score = 0.
+        for scale in (.65, .75, .85, .95, 1., 1.05, 1.15, 1.25, 1.35, 1.45, 1.55):
+            template = cv2.cvtColor(cv2.resize(raw, None, fx=scale, fy=scale), cv2.COLOR_RGB2GRAY)
+            _, score, _, pos = cv2.minMaxLoc(cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED))
+            if score > best_score:
+                best_score = score
+                anchor_x = pos[0] + 40 + template.shape[1]/2
+                anchor_y = pos[1] + 100 + template.shape[0]/2
+        if best_score < .82:
+            return []
     # Map zoom changes landmark spacing while icons keep nearly constant size.
     # Locate the occluding circular portrait itself instead of scaling spacing
     # from the ramen icon's dimensions.
-    x1, x2 = max(40, int(best[3]-600)), min(1370, int(best[3]-80))
-    y1, y2 = max(100, int(best[4]-140)), min(955, int(best[4]+100))
+    x1, x2 = max(40, int(anchor_x-600)), min(1370, int(anchor_x-80))
+    y1, y2 = max(100, int(anchor_y-140)), min(955, int(anchor_y+100))
+    if x1 >= x2 or y1 >= y2:
+        return []
     part = cv2.cvtColor(screen[y1:y2, x1:x2], cv2.COLOR_RGB2GRAY)
     circles = cv2.HoughCircles(part, cv2.HOUGH_GRADIENT, 1, 50,
                                param1=100, param2=27, minRadius=25, maxRadius=70)
@@ -302,7 +348,7 @@ def _coffee_occlusion_candidates(screen, focused_ramen=False):
     # edge, where the cafe marker remains selectable; the destination name is
     # still verified on a fresh frame before any confirm.
     return [(float(np.mean([x for x, _, _ in rims])),
-             float(np.mean([y-r*.8 for _, y, r in rims])), best[2])]
+             float(np.mean([y-r*.8 for _, y, r in rims])), best_score)]
 
 
 def choose_point(op, screen):
@@ -335,7 +381,13 @@ def choose_point(op, screen):
     if count >= 22:
         return op.round_fail(f'后台未找到目标传送点：{op.tp_name}；当前：{state["point"]}')
     op._background_point_steps = count + 1
-    candidates = point_candidates(screen, op.tp_name)
+    # 已核验的相邻焦点遮挡饼铺，直接使用对应偏移，避免先搜索再丢弃结果。
+    if op.tp_name == '吼吼饼铺' and state['point'] == '片刻闲':
+        candidates = [(695., 495., 1.)]
+    elif op.tp_name == '吼吼饼铺' and state['point'] == '录像店营业点':
+        candidates = [(730., 555., 1.)]
+    else:
+        candidates = point_candidates(screen, op.tp_name)
     if not candidates and op.tp_name == '咖啡店' and op.area_name == '六分街':
         # A trust-event portrait can completely cover the cafe cup. The ramen
         # shop is a separate, visible landmark on the same street. Use it only
@@ -349,15 +401,6 @@ def choose_point(op, screen):
         if anchors:
             x,y,score=max(anchors,key=lambda c:c[2])
             candidates=[(x+35,y+35,score)]
-    if op.tp_name == '吼吼饼铺' and state['point'] == '片刻闲':
-        # The cafe's focused icon covers the bakery directly above it. Use the
-        # verified adjacent destination for a short adjustment, then re-read
-        # the destination name; never confirm the cafe for a bakery request.
-        candidates = [(695.,495.,1.)]
-    elif op.tp_name=='吼吼饼铺' and state['point']=='录像店营业点':
-        # These overlapping symbols share the same block on this map. The
-        # bakery head sits just right of the focused Random Play icon.
-        candidates=[(730.,555.,1.)]
     if not candidates and op.tp_name in ('柜台', '房间'):
         # Standing on the target: its icon is covered by the player cone. The panel still names it.
         candidates = _player_marker_candidates(screen)
@@ -396,7 +439,8 @@ def choose_point(op, screen):
             values = cv2.matchTemplate(screen[975:1060, 1150:1250], raw, cv2.TM_SQDIFF_NORMED, mask=mask)
             zoom_visible = cv2.minMaxLoc(np.nan_to_num(values, nan=10, posinf=10, neginf=10))[0] < .18
         if (op.tp_name in ('吼吼饼铺', '咖啡店', '柜台', '房间') and zooms < 3 and zoom_visible):
-            _press(op, 'rt', .2)
+            if not _press(op, 'rt', .2):
+                return op.round_fail('地图缩放未送达')
             op._background_map_zooms = zooms + 1
             return op.round_retry(f'目标图标被遮挡，放大地图后重新识别：{op.tp_name}', wait=.8)
         return op.round_retry(f'未识别 {op.tp_name} 图标，未发送移动', wait=.6)
@@ -437,15 +481,18 @@ def steer_to(op, state, x, y):
     if getattr(op, '_background_map_stalls', 0) >= 2:
         duration = max(.10, duration)
     action = ('move_a' if delta>0 else 'move_d') if axis=='x' else ('move_w' if delta>0 else 'move_s')
+    keys = op.ctx.game_config.get_action_keys('ds4' if is_ds4(op.ctx) else 'xbox')
+    button = keys[action]
+    if slow:
+        direction={'move_a':'left','move_d':'right','move_w':'up','move_s':'down'}[action]
+        button = pad_key(op.ctx, 'ls_slow_' + direction)
+    if op.ctx.controller.btn_press(button, press_time=duration) is False:
+        op.__dict__.pop('_background_map_motion', None)
+        op.__dict__.pop('_background_expected_point', None)
+        return op.round_fail('地图移动未送达')
     op._background_map_motion = (axis, x if axis=='x' else y, duration, key)
     # The press is sized to cover about 75% of the distance; where the icon should be on the next frame.
     op._background_expected_point = (x+.75*dx, y) if axis=='x' else (x, y+.75*dy)
-    keys = op.ctx.game_config.get_action_keys('ds4' if is_ds4(op.ctx) else 'xbox')
-    key=keys[action]
-    if slow:
-        direction={'move_a':'left','move_d':'right','move_w':'up','move_s':'down'}[action]
-        key=pad_key(op.ctx, 'ls_slow_'+direction)
-    op.ctx.controller.btn_press(key, press_time=duration)
     return op.round_retry(f'手柄定位 {op.tp_name}：图标 ({int(x)}, {int(y)})，当前详情 {state["point"] or "无"}', wait=.65)
 
 
@@ -463,7 +510,9 @@ def confirm_point(op, screen):
         return op.round_fail('传送目标或前往按钮未通过核验，未操作')
     if attempts >= 3:
         return op.round_fail(f'目标 {op.tp_name} 的传送确认未生效')
-    _press(op, 'confirm')
+    if not _press(op, 'confirm'):
+        op.__dict__.pop('_background_go_requests', None)
+        return op.round_fail('手柄传送确认未送达')
     op._background_go_requests = attempts + 1
     return op.round_wait(f'手柄确认传送至 {op.area_name} / {op.tp_name}，等待实际画面', wait=2)
 
@@ -474,7 +523,8 @@ def return_from_map(op, screen):
     attempts = getattr(op, '_background_map_back', 0)
     if attempts >= 4:
         return op.round_fail('后台关闭地图未生效')
-    _press(op, 'back')
+    if not _press(op, 'back'):
+        return op.round_fail('关闭地图未送达')
     op._background_map_back = attempts + 1
     return op.round_retry('手柄关闭地图，等待实际大世界画面', wait=1)
 
@@ -521,7 +571,9 @@ def quick_nav_state(op, screen):
     if any('是否传送至该地点' in _text(r.data) for r in rows):
         ok = next((r for r in rows if _text(r.data) == '确认' and 560 < r.center.y < 700), None)
         return dict(dialog=True, confirm_focused=ok is not None and label_focused(screen, ok.center, 120))
-    mask = focus_mask(screen)
+    point_rows = [r for r in rows if 1000 < r.center.y < 1065 and (has_cjk(r) or _text(r.data) == 'HDD')]
+    if not point_rows:
+        return None
     labels = {}
     for r in rows:
         row, col = _quick_nav_cell(r.center)
@@ -535,17 +587,26 @@ def quick_nav_state(op, screen):
         # A tile may contain printed artwork text above its region name.
         if prior is None or (name in QUICK_NAV_REGIONS, r.center.y) > (prior[0] in QUICK_NAV_REGIONS, prior[1].y):
             labels[key] = name, r.center
+    # 先排除其他九宫格页面。常见的完整区域名不需要逐一做模糊匹配。
+    names = {name for name, _ in labels.values()}
+    if len(names.intersection(QUICK_NAV_REGIONS)) < 3:
+        visible_regions = {region for region in QUICK_NAV_REGIONS
+                           if any(_match(name, region) for name in names)}
+        if len(visible_regions) < 3:
+            return None
     tiles = []
     for (row, col), (name, center) in sorted(labels.items()):
         x0, x1 = 12 + _QUICK_NAV_COLUMN_WIDTH * col, _QUICK_NAV_COLUMN_WIDTH * (col + 1)
         y0, y1 = 102 + 279 * row, 368 + 279 * row
-        lit = (outlined(mask, y0 + 20, y1 - 20, x0 - 2, x0 + 10)
-               and outlined(mask, y0 + 20, y1 - 20, x1 - 10, x1 + 2))
-        tiles.append((name, center, lit))
+        edges = screen[y0 + 20:y1 - 20]
+        lit = (np.mean(focus_mask(edges[:, x0 - 2:x0 + 10])) > .4
+               and np.mean(focus_mask(edges[:, x1 - 10:x1 + 2])) > .4)
+        tiles.append((name, center, bool(lit)))
     # Real point cards are ~291x130 at y=938, with only five lit rows in the old
     # 1060:1071 bottom probe. A single dim/antialiased row loses that focus. Match
     # both tall side edges instead; yellow artwork inside an unfocused card is not focus.
-    contours, _ = cv2.findContours(mask[925:1075].astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    mask = focus_mask(screen[925:1075])
+    contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     boxes = [cv2.boundingRect(contour) for contour in contours]
     # The A hint interrupts the top edge; losing the bottom edge splits the
     # outline into two halves. Pair aligned tall halves before checking sides.
@@ -556,21 +617,15 @@ def quick_nav_state(op, screen):
                 boxes.append((x, y, right + other_w - x, max(h, other_h)))
     point_outlines = []
     for x, y, w, h in boxes:
-        y += 925
-        if not (260 < w < 315 and 110 < h < 145 and 930 <= y <= 950):
+        if not (260 < w < 315 and 110 < h < 145 and 930 <= y + 925 <= 950):
             continue
         if outlined(mask, y + 20, y + h - 20, x, x + 7) and outlined(mask, y + 20, y + h - 20, x + w - 7, x + w):
-            point_outlines.append((x, y, w, h))
+            point_outlines.append((x, y + 925, w, h))
     points = sorted(((_text(r.data), r.center,
                       any(x + 15 < r.center.x < x + w - 15 and y + 85 < r.center.y < 1075
                           for x, y, w, h in point_outlines))
-                     for r in rows if (has_cjk(r) or _text(r.data) == 'HDD') and 1000 < r.center.y < 1065),
+                     for r in point_rows),
                     key=lambda p: p[1].x)
-    # Other pages have 3x3 reward grids too; geometry alone does not identify a map.
-    visible_regions = {region for region in QUICK_NAV_REGIONS
-                       if any(_match(name, region) for name, _, _ in tiles)}
-    if len(visible_regions) < 3 or not points:
-        return None
     return dict(dialog=False, tiles=tiles, points=points)
 
 
@@ -600,8 +655,9 @@ def _search_quick_nav_region(op, tiles, current):
         if direction == 'left':
             return op.round_fail(f'快捷导航中没有区域 {op.area_name}：{names}')
         direction, unchanged, presses = 'left', 0, 0
+    if not _press(op, 'dpad_' + direction):
+        return op.round_fail('快捷导航区域切换未送达')
     op._quick_nav_region_search = direction, seen, unchanged, presses + 1
-    _press(op, 'dpad_' + direction)
     return op.round_wait(f'手柄向{"右" if direction == "right" else "左"}查找区域：{current[0]} → {op.area_name}', wait=.6)
 
 
@@ -612,8 +668,9 @@ def leave_quick_nav(op, screen):
     presses = getattr(op, '_quick_nav_leaves', 0)
     if presses >= 4:
         return op.round_fail('手柄退出快捷导航未生效')
+    if not _press(op, 'back'):
+        return op.round_fail('退出快捷导航未送达')
     op._quick_nav_leaves = presses + 1
-    _press(op, 'back')
     return op.round_wait('手柄退出快捷导航，改用地图图标', wait=.8)
 
 
@@ -638,25 +695,35 @@ def quick_nav(op, screen, *, grid=_UNSET):
             opens = getattr(op, '_quick_nav_opens', 0)
             if opens >= 3:
                 return op.round_fail('手柄打开快捷导航未生效')
+            op._quick_nav_chosen = None
+            if not _press(op, 'start'):
+                return op.round_fail('打开快捷导航未送达')
             op._quick_nav_opens = opens + 1
-            _press(op, 'start')
             return op.round_wait('手柄打开快捷导航，等待实际画面', wait=1.2)
         if confirms:
             return op.round_success(f'已确认传送至 {op.area_name} / {op.tp_name}，等待加载')
         return op.round_wait('未核验地图或快捷导航画面，未操作', wait=.8)
     if state['dialog']:
         if getattr(op, '_quick_nav_chosen', None) != op.tp_name:
-            _press(op, 'back')
+            if not _press(op, 'back'):
+                return op.round_fail('关闭传送确认未送达')
             return op.round_wait('关闭未经核验的传送确认', wait=.8)
         if confirms >= 3:
             return op.round_fail(f'{op.tp_name} 的传送确认未生效')
         if not state['confirm_focused']:
-            _press(op, 'dpad_right')
+            if not _press(op, 'dpad_right'):
+                return op.round_fail('传送确认焦点切换未送达')
             return op.round_wait('手柄移至确认按钮', wait=.6)
-        _press(op, 'confirm')
+        if not _press(op, 'confirm'):
+            op.__dict__.pop('_quick_nav_confirms', None)
+            op._quick_nav_chosen = None
+            return op.round_fail('手柄传送确认未送达')
         op._quick_nav_confirms = confirms + 1
         return op.round_wait(f'手柄确认传送至 {op.area_name} / {op.tp_name}，等待实际画面', wait=2)
     op._quick_nav_chosen = None
+    if confirms:
+        op.__dict__.pop('_quick_nav_confirms', None)
+        return op.round_fail('确认传送后仍在快捷导航，未核验传送')
     names = ', '.join(name for name, _, _ in state['tiles'])
     target_tile = next((t for t in state['tiles'] if _match(t[0], op.area_name)), None)
     lit_tiles = [t for t in state['tiles'] if t[2]]
@@ -666,7 +733,8 @@ def quick_nav(op, screen, *, grid=_UNSET):
     if focused_points:
         # The page may open with focus already on a tracked region's point strip.
         if lit_tiles[0] is not target_tile:
-            _press(op, 'back')
+            if not _press(op, 'back'):
+                return op.round_fail('退出传送点列表未送达')
             op._quick_nav_pending_area = None
             op.__dict__.pop('_quick_nav_strip', None)
             op.__dict__.pop('_quick_nav_strip_direction', None)
@@ -676,7 +744,8 @@ def quick_nav(op, screen, *, grid=_UNSET):
         op._quick_nav_pending_waits = 0
         current = focused_points[0]
         if _match(current[0], op.tp_name):
-            _press(op, 'confirm')
+            if not _press(op, 'confirm'):
+                return op.round_fail('传送点选择未送达')
             op._quick_nav_chosen = op.tp_name
             return op.round_wait(f'手柄选择传送点 {op.tp_name}，等待传送确认', wait=1.2)
         wanted = next((p for p in state['points'] if _match(p[0], op.tp_name)), None)
@@ -695,7 +764,8 @@ def quick_nav(op, screen, *, grid=_UNSET):
                 direction, unchanged = 'left', 0
             op._quick_nav_strip = (seen, unchanged)
             op._quick_nav_strip_direction = direction
-        _press(op, 'dpad_' + direction)
+        if not _press(op, 'dpad_' + direction):
+            return op.round_fail('传送点切换未送达')
         return op.round_wait(f'手柄查找传送点：{current[0]} → {op.tp_name}', wait=.6)
     current = lit_tiles[0]
     if target_tile is None:
@@ -711,11 +781,13 @@ def quick_nav(op, screen, *, grid=_UNSET):
                 return op.round_fail(f'{op.area_name} 选择后未核验传送点焦点')
             # A can be consumed by a page/input-mode transition. Move focus
             # instead of confirming a point whose outline is unreadable.
-            _press(op, 'dpad_right')
+            if not _press(op, 'dpad_right'):
+                return op.round_fail('快捷导航焦点切换未送达')
             op._quick_nav_refocuses = refocuses + 1
             op._quick_nav_pending_waits = 0
             return op.round_wait('区域选择未切换到点位，重新核验快捷导航焦点', wait=.6)
-        _press(op, 'confirm')
+        if not _press(op, 'confirm'):
+            return op.round_fail('快捷导航区域选择未送达')
         op._quick_nav_pending_area = op.area_name
         op._quick_nav_pending_waits = 0
         return op.round_wait(f'手柄选择区域 {op.area_name}，等待传送点列表', wait=1.2)
@@ -725,5 +797,6 @@ def quick_nav(op, screen, *, grid=_UNSET):
     op._quick_nav_pending_waits = 0
     dx, dy = target_tile[1].x - current[1].x, target_tile[1].y - current[1].y
     direction = ('down' if dy > 0 else 'up') if abs(dy) > 140 else ('right' if dx > 0 else 'left')
-    _press(op, 'dpad_' + direction)
+    if not _press(op, 'dpad_' + direction):
+        return op.round_fail('快捷导航区域切换未送达')
     return op.round_wait(f'手柄选择区域：{current[0]} → {op.area_name}', wait=.6)

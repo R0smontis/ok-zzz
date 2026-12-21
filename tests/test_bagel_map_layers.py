@@ -2,6 +2,7 @@
 from pathlib import Path
 from unittest.mock import Mock
 
+import cv2
 import numpy as np
 import pytest
 from PIL import Image
@@ -9,7 +10,8 @@ from PIL import Image
 from zzz_od.application.bagel.route.route_store import BagelRouteStore
 from zzz_od.application.bagel.route.spawn import SPAWN_HIT, match_spawn
 from zzz_od.application.bagel.vision.map_locator import (
-    ACCEPT_SCORE, CROSS_MAP_SCORE, EDGE_ACCEPT_SCORE, MultiMapLocator, load_map_locators,
+    ACCEPT_SCORE, CROSS_MAP_SCORE, EDGE_ACCEPT_SCORE, MIN_WINDOW_ENERGY, MapLocator,
+    MultiMapLocator, base_texture, high_pass, load_map_locators,
 )
 
 
@@ -28,6 +30,27 @@ def images():
 def town_edge_minimap():
     path = Path(__file__).parent / 'fixtures/bagel/town-edge-minimap.png'
     return np.asarray(Image.open(path).convert('RGB'))
+
+
+def test_window_mask_tracks_template_size_and_reuses_same_size(tmp_path, monkeypatch):
+    rgba = np.random.default_rng(12).integers(0, 256, (22, 31, 4), dtype=np.uint8)
+    rgba[..., 3] = np.where(rgba[..., 3] > 128, 129, 128)
+    rgb = rgba[:, :, :3].copy()
+    rgb[rgba[:, :, 3] <= 128] = 0
+    expected = high_pass(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32))
+    assert np.array_equal(base_texture(rgba), expected)
+    path = tmp_path / 'layer.png'
+    Image.fromarray(rgba).save(path)
+    layer = MapLocator('测试', path)
+    integral = Mock(wraps=cv2.integral2)
+    monkeypatch.setattr(cv2, 'integral2', integral)
+    for height, width in [(20, 21), (20, 21), (21, 20), (20, 21)]:
+        valid = layer._valid_windows(height, width)
+        assert valid.shape == (layer._texture.shape[0] - height + 1, layer._texture.shape[1] - width + 1)
+        for y, x in [(0, 0), (100, 100), (110, 115), (140, 123)]:
+            patch = layer._texture[y:y + height, x:x + width]
+            assert valid[y, x] == (patch.var(dtype=np.float64) * patch.size > MIN_WINDOW_ENERGY)
+    assert integral.call_count == 3
 
 
 @pytest.mark.parametrize('image,spawn_id', [
@@ -96,6 +119,9 @@ def test_preferred_layers_use_adjacent_overlay_coordinate_when_expected_score_di
         images['minimap_motel_2f'], preferred_layers=('城郊幻境/05_1_0',),
     )
     assert layer is current and score == pytest.approx(.258) and center == (1114, 740)
+    # 本层一次近邻和一次全层搜索，覆盖层复核直接复用本层低分坐标。
+    assert current.search_with_texture.call_count == 2
+    other.search_with_texture.assert_called_once()
 
 
 def test_covered_minimap_never_locks_to_padded_border(images, layers):

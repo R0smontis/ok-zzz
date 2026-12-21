@@ -161,6 +161,16 @@ def test_background_map_open_requires_actual_screen_change_and_bounds_time(monke
     assert op.ctx.controller.btn_press.call_count==10
 
 
+def test_refused_map_open_stops_before_second_key(monkeypatch):
+    op, _ = map_open_operation(monkeypatch)
+    op.ctx.game_config.get_gamepad_action_keys = lambda: {'minimap': ['xbox_back', 'xbox_a']}
+    op.ctx.controller.btn_press.return_value = False
+    result = op.open_map()
+    assert result.is_fail and '未送达' in result.status
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_back', press_time=.12)
+    assert not getattr(op, '_map_open_requests', 0)
+
+
 def test_background_map_press_without_effect_rearms_input_device_switch(monkeypatch):
     op,_=map_open_operation(monkeypatch)
     assert op.open_map().result==R.WAIT

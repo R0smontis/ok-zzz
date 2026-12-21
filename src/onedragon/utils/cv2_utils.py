@@ -1180,7 +1180,6 @@ def is_in_gray_mask(img: MatLike, rect: Rect | None = None, threshold: int = 55,
                     percent_rate: float = 0.9) -> bool:
     """
     判断图像是否接近灰色遮罩下的区域, 可用于判断游戏下方的对话框遮罩
-    性能比 is_colorful 稍慢, 但是几乎能准确识别所有对话框
 
     判断依据：
     1.  统计 (RGB都<threshold) OR (RGB都>255-threshold) 的像素占比
@@ -1209,16 +1208,18 @@ def is_in_gray_mask(img: MatLike, rect: Rect | None = None, threshold: int = 55,
 
     total = img.shape[0] * img.shape[1]
 
-    # 条件1（纯黑/纯白）与条件2（低饱和度）共用 min/max 通道扫描，避免重复 3D 布尔数组分配
-    img_max = img.max(axis=-1)
-    img_min = img.min(axis=-1)
+    # 常规 RGB 截图走 OpenCV 逐通道运算，避免 NumPy 对每个三元素像素做两次归约。
+    if img.dtype == np.uint8 and img.ndim == 3 and img.shape[2] == 3:
+        r, g, b = cv2.split(img)
+        img_max = cv2.max(cv2.max(r, g), b)
+        img_min = cv2.min(cv2.min(r, g), b)
+    else:
+        img_max = img.max(axis=-1)
+        img_min = img.min(axis=-1)
     cond1 = (img_max < threshold) | (img_min > 255 - threshold)
     cond2 = (img_max - img_min) < rgb_diff_threshold
-    # 满足任意一个就计数（超快向量化）
-    count = (cond1 | cond2).sum()
-    # save_image(img, 'y:\\debug.png')
+    count = np.count_nonzero(cond1 | cond2)
     percent = count / total
     log.debug('灰遮罩图片置信度 [%2f]', percent)
-    # is_colorful(img)
 
     return bool(percent > percent_rate)

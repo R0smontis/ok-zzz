@@ -347,6 +347,17 @@ def test_audio_recorder_ring_buffer_wraparound_and_silence_skip():
     assert dodge.check_dodge_audio(1.0) is False
     assert dodge._last_audio_seq == 1
 
+@pytest.mark.parametrize('dtype', [np.uint8, np.float32])
+def test_gray_mask_strict_thresholds_on_cropped_rgb(dtype):
+    frame = np.zeros((3, 8, 3), dtype=dtype)
+    # Each pair straddles the dark, light or channel spread threshold.
+    frame[1, 1:7] = [(54, 0, 0), (55, 0, 0), (255, 201, 255), (255, 200, 255),
+                     (100, 100, 119), (100, 100, 120)]
+    rect = Rect(1, 1, 7, 2)
+    assert cv2_utils.is_in_gray_mask(frame, rect, percent_rate=.49)
+    assert not cv2_utils.is_in_gray_mask(frame, rect, percent_rate=.5)
+
+
 def test_cv2_utils_and_onnx_utils_bit_exact_parity():
     rng = np.random.default_rng(42)
 
