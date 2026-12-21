@@ -1,11 +1,33 @@
 """Capture selection and controller binding; no real windows or input."""
 from types import SimpleNamespace
+from threading import Lock
 from unittest.mock import Mock
 import pytest
 
 from ok import og
 from src.globals import Globals
 from onedragon.base.controller import pc_game_window as windows
+
+
+def test_headless_context_can_resolve_ocr_after_executor_is_published(monkeypatch):
+    from zzz_od.application import app_registry
+    from zzz_od.context import zzz_context
+
+    bridge = Globals.__new__(Globals)
+    bridge._context = None
+    bridge._context_lock = Lock()
+    bridge._shutdown_lock = Lock()
+    bridge._context_callbacks = []
+    bridge._stopped = False
+    monkeypatch.setattr(og, 'executor', None)
+    monkeypatch.setattr(zzz_context, 'ZContext', lambda **kwargs: SimpleNamespace(init=Mock(), **kwargs))
+    monkeypatch.setattr(app_registry, 'discover_factories', Mock())
+    monkeypatch.setattr(Globals, '_adopt_game_path', staticmethod(lambda _: None))
+    context = bridge.context
+    executor = Mock()
+    monkeypatch.setattr(og, 'executor', executor)
+    assert context.get_ocr_lib() is executor.ocr_lib.return_value
+    executor.ocr_lib.assert_called_once_with('default')
 
 
 def test_frame_bridge_returns_actual_new_frame_and_capture_time(monkeypatch):
