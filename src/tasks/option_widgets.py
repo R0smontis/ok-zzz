@@ -288,9 +288,19 @@ def _install_start_card_status():
     original_update = start_card.update_status
 
     def update_status(self):
+        from src.runtime.status_hub import _on_gui_thread, _queue_update
+        if not _on_gui_thread(self):
+            _queue_update(self)
+            return
         original_update(self)
+        hotkey = self.basic_options.get('Start/Stop')
+        if hotkey:
+            self.start_button.setText(self.start_button.text().removesuffix(f'({hotkey})'))
         if self.status_bar.titleLabel.text() == self.tr('Waiting for task to be enabled'):
             self.status_bar.hide()
+        self.status_bar.setToolTip(self.status_bar.titleLabel.text())
+        if not self.status_bar.isHidden():
+            self.status_bar.setMinimumWidth(0)
 
     start_card.update_status = update_status
     start_card._zzz_status = True
@@ -306,7 +316,9 @@ def install_option_widgets():
         original_init = task_card.__init__
 
         def initialize(self, task, onetime):
+            from src.tasks.desktop_ui import prepare_task_card
             original_init(self, task, onetime)
+            prepare_task_card(self)
             if getattr(task, 'default_expanded', False):
                 self.setExpand(True)
 
@@ -354,6 +366,14 @@ def install_option_widgets():
         elif key in OPTION_LABELS:
             widget.title.setText(OPTION_LABELS[key])
         project_task = task is not None and type(task).__module__.startswith('src.tasks.')
+        if key in OPTION_LABELS or project_task or task is None:
+            from src.tasks.desktop_ui import compact_description
+            compact_description(widget, widget.title)
+            if isinstance(widget, (BagelCleanStepsWidget, BagelRecordKeysWidget)):
+                from PySide6.QtWidgets import QBoxLayout
+                widget.layout.setDirection(QBoxLayout.TopToBottom)
+                widget.layout.takeAt(1)
+                widget.layout.setSpacing(8)
         if key in OPTION_LABELS or project_task:
             from qfluentwidgets import SwitchButton
             switch = getattr(widget, 'switch_button', None)
@@ -369,6 +389,10 @@ def install_option_widgets():
     def localized_buttons(self):
         from src.tasks.app_option_ui import OPTION_LABELS
         original_buttons(self)
+        if hasattr(self, 'scrollWidget'):
+            # 展开动画用与表单等高的留白占位。多行编辑器不能被压缩成单行的最小高度。
+            from PySide6.QtWidgets import QSizePolicy
+            self.view.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         if getattr(self.task, 'app_id', None) == 'bagel':
             fields = self.config_widget_by_key
             for parent, child in (('map', 'route_override'), ('map', 'keycard_room'),

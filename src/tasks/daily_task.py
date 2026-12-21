@@ -39,9 +39,6 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
             },
             '执行顺序': {'hidden': True},
         })
-        self.config_description.update({
-            '启用应用': '勾选启用，拖动行调整执行顺序；点击编辑修改应用设置，也可按Ctrl+↑/↓排序',
-        })
 
     @staticmethod
     def _all_app_names() -> list[str]:

@@ -100,6 +100,7 @@ class ChargePlanWidget(ConfigLabelAndWidget):
         self.add_text = '添加狩猎计划' if self.hunt else '添加刷本计划'
         self.layout.setDirection(QHBoxLayout.TopToBottom)
         self.layout.takeAt(1)  # Remove the horizontal row's flexible spacer.
+        self.setMinimumHeight(0)  # 让布局按计划行数提供真实的 minimumSizeHint。
         self.layout.setSpacing(12)
         from zzz_od.game_data.compendium import CompendiumService
         self.compendium = CompendiumService()
@@ -285,7 +286,7 @@ class ChargePlanWidget(ConfigLabelAndWidget):
         self.editors = []
         self.scroll.setFixedHeight(320 if self.rows else 64)
         if not self.rows:
-            self.rows_layout.addWidget(QLabel(f'暂无计划，点击“{self.add_text}”开始填写。', self.body))
+            self.rows_layout.addWidget(QLabel('暂无计划', self.body))
         for index, row in enumerate(self.rows):
             group = QGroupBox(f'计划 {index+1} · 已完成 {row.get("run_times", 0)} 次', self.body)
             layout = QVBoxLayout(group)
@@ -629,7 +630,9 @@ class AppSettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         self.draft = DraftConfig(task.config, task.default_config)
         self.form = Form(self.draft)
+        self.form.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         scroll = QScrollArea(self)
+        scroll.setFrameShape(QScrollArea.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.form)
         layout.addWidget(scroll)
@@ -674,14 +677,17 @@ class DailyPlanWidget(ConfigLabelAndWidget):
         self.options = schema['options']
         self.layout.setDirection(QHBoxLayout.TopToBottom)
         self.layout.takeAt(1)
+        self.setMinimumHeight(0)
         self.layout.setSpacing(12)
         self.table = DailyOrderTable(self)
         self.table.setBorderVisible(True)
         self.table.setBorderRadius(8)
         self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels(['排序', '启用', '执行内容', '设置'])
+        self.table.setHorizontalHeaderLabels(['排序', '启用', '执行顺序', '设置'])
+        self.table.horizontalHeader().setFixedHeight(36)
+        self.table.horizontalHeaderItem(2).setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
-        self.table.setColumnWidth(0, 48)
+        self.table.setColumnWidth(0, 56)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
         self.table.setColumnWidth(1, 64)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
@@ -698,7 +704,8 @@ class DailyPlanWidget(ConfigLabelAndWidget):
         enabled = set(self.config.get(self.key) or [])
         self.table.setRowCount(len(self.order))
         self.checks = []
-        self.table.setFixedHeight(min(440, 38+42*len(self.order)))
+        self.table.setFixedHeight(38 + 42 * min(10, len(self.order)))
+        self._update_count(enabled)
         from zzz_od.application.app_options_data import APP_OPTIONS
         by_name = {a['app_name']: a['app_id'] for a in APP_OPTIONS if 'app_id' in a}
         from src.tasks.task_presentation import TASK_DESCRIPTIONS
@@ -706,13 +713,18 @@ class DailyPlanWidget(ConfigLabelAndWidget):
             self.table.setRowHeight(row, 42)
             grip = QTableWidgetItem('≡')
             grip.setTextAlignment(Qt.AlignCenter)
-            grip.setToolTip('拖动此行调整执行顺序；Ctrl+↑/↓也可排序')
+            grip.setToolTip('拖动排序')
             self.table.setItem(row, 0, grip)
             check = CheckBox('', self.table)
             check.setChecked(name in enabled)
             check.setAccessibleName(f'启用{name}')
             check.toggled.connect(lambda value, n=name: self._toggle(n, value))
-            self.table.setCellWidget(row, 1, check)
+            cell = QWidget(self.table)
+            center = QHBoxLayout(cell)
+            center.setContentsMargins(0, 0, 0, 0)
+            check.setFixedWidth(24)
+            center.addWidget(check, 0, Qt.AlignCenter)
+            self.table.setCellWidget(row, 1, cell)
             self.checks.append(check)
             label = QTableWidgetItem(f'{row+1}. {name}')
             label.setData(Qt.UserRole, name)
@@ -724,16 +736,21 @@ class DailyPlanWidget(ConfigLabelAndWidget):
             actions = QWidget(self.table)
             layout = QHBoxLayout(actions)
             layout.setContentsMargins(4, 4, 4, 4)
-            button = PushButton('编辑', actions)
+            button = PushButton(FluentIcon.EDIT, '编辑', actions)
             button.setAccessibleName(f'编辑{name}')
             button.clicked.connect(lambda _, aid=by_name[name]: self.edit_app(aid))
             layout.addWidget(button)
             self.table.setCellWidget(row, 3, actions)
 
+    def _update_count(self, enabled):
+        count = sum(name in enabled for name in self.order)
+        self.title.setText(f'已启用 {count} / {len(self.order)}')
+
     def _toggle(self, name, enabled):
         current = set(self.config.get(self.key) or [])
         current.add(name) if enabled else current.discard(name)
         self.update_config([name for name in self.order if name in current])
+        self._update_count(current)
 
     def move(self, row, delta):
         self.move_to(row, row+delta)

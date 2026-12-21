@@ -385,7 +385,9 @@ def test_live_panel_preserves_monitor_start_error(tmp_path, monkeypatch):
     panel.refresh()
     try:
         panel.start()
+        panel.refresh()
         assert 'monitor startup failed' in panel.status_label.text()
+        assert panel.preview.isHidden() and panel.mode.isHidden()
         assert panel.start_button.isEnabled()
         assert not panel.stop_button.isEnabled()
     finally:

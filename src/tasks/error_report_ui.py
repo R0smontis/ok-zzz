@@ -11,7 +11,7 @@ from datetime import datetime
 
 from PySide6.QtCore import QUrl, Signal, Slot, QThread
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, InfoBar, InfoBarPosition, MessageBox, PushButton
 from PySide6.QtCore import Qt
 
@@ -164,21 +164,15 @@ class ErrorReportPanel(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        layout = QVBoxLayout(self)
-        self.description = BodyLabel('任务运行失败后，可生成错误报告并提交给开发者；'
-                                     '报告先保存在本机，确认后才会打开提交页面。', self)
-        self.description.setWordWrap(True)
-        layout.addWidget(self.description)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         self.status_label = BodyLabel('', self)
         self.status_label.setWordWrap(True)
         self.status_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        layout.addWidget(self.status_label)
-        row = QHBoxLayout()
+        layout.addWidget(self.status_label, 1)
         self.send_button = PushButton(BUTTON_TEXT, self)
         self.send_button.clicked.connect(self.send)
-        row.addWidget(self.send_button)
-        row.addStretch(1)
-        layout.addLayout(row)
+        layout.addWidget(self.send_button)
         self.refresh_requested.connect(self.refresh, Qt.QueuedConnection)
         registry.listeners.append(self._on_failure)
         self.destroyed.connect(lambda *_: self._detach())
