@@ -678,6 +678,19 @@ def _lease_runtime():
     return GameRuntime(SimpleNamespace(), None), context, controller
 
 
+@pytest.mark.parametrize('mode', ['gamepad', 'messages'])
+def test_elevation_mismatch_rejects_lease_before_interrupting_tasks(monkeypatch, mode):
+    from src.controls import window_input
+    runtime, _, controller = _lease_runtime()
+    runtime.gui = Mock()
+    runtime.target = lambda: {'hwnd': 101}
+    monkeypatch.setattr(window_input, 'input_blocked_by_elevation', lambda hwnd: hwnd == 101)
+    with pytest.raises(LiveError, match='管理员权限'):
+        runtime.acquire(mode)
+    runtime.gui.call.assert_not_called()
+    assert controller.xbox_controller is None and runtime.control_target is None
+
+
 def test_gamepad_lease_restores_the_account_controller_mode():
     """接管切到 Xbox 手柄后，释放控制要还原账号原本的控制器与按键映射（前台模式/DS4 账号）。"""
     runtime, context, controller = _lease_runtime()

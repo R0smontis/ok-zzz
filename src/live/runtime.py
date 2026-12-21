@@ -201,10 +201,13 @@ class GameRuntime:
         target = self.target()
         if not target['hwnd']:
             raise LiveError('请选择有效的游戏窗口')
+        # 手柄也要先投递 WM_ACTIVATE。已知会被系统拦截时不要停掉任务或连接手柄。
+        from src.controls.window_input import ELEVATION_MESSAGE, WindowMessageInput, input_blocked_by_elevation
+        if input_blocked_by_elevation(target['hwnd']):
+            raise LiveError(ELEVATION_MESSAGE)
         try:
             context = self.gui.call(self._stop_automation)
             from onedragon.base.controller.pc_game_window import PcGameWindow
-            from src.controls.window_input import WindowMessageInput
             window = PcGameWindow()
             def bound_hwnd():
                 owned_target = self.control_target
