@@ -569,6 +569,55 @@ void main() {
     },
   );
 
+  testWidgets('Log follows batches of wrapped messages beyond the viewport', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 650);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final state = fixture();
+    List<Data> batch = List.generate(
+      12,
+      (i) => {'time': '10:00:00', 'level': 20, 'text': 'Startup $i'},
+    );
+    Future<Data> request(Data msg) async {
+      final rows = batch;
+      batch = [];
+      return {
+        ...(msg['action'] == 'init' ? state : state['status'] as Data),
+        'logs': rows,
+      };
+    }
+
+    await tester.pumpWidget(DesktopApp(request: request));
+    await tester.pumpAndSettle();
+    final position = tester
+        .state<ScrollableState>(
+          find
+              .ancestor(
+                of: find.text('Startup 11'),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        )
+        .position;
+    batch = [
+      for (int i = 0; i < 50; i++)
+        {
+          'time': '10:00:01',
+          'level': 20,
+          'text': i < 20 ? 'Ready $i' : 'Long line ' * 14,
+        },
+      {'time': '10:00:02', 'level': 20, 'text': 'Daily 1/7'},
+    ];
+    await tester.pump(const Duration(milliseconds: 800));
+    await tester.pumpAndSettle();
+    expect(position.extentAfter, lessThan(1));
+    expect(find.text('Daily 1/7').hitTestable(), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('Log follows new messages but preserves the row being read', (
     tester,
   ) async {

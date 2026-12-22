@@ -315,6 +315,22 @@ class _LogLine {
   }
 }
 
+// A burst of long messages can be much taller than the visible short rows.
+// Give the scroll position the measured total before it follows the last row.
+class _LogRows extends SliverChildBuilderDelegate {
+  _LogRows(super.builder, {required super.childCount, required this.height});
+
+  final double height;
+
+  @override
+  double estimateMaxScrollOffset(
+    int firstIndex,
+    int lastIndex,
+    double leadingScrollOffset,
+    double trailingScrollOffset,
+  ) => height;
+}
+
 class _LogTableState extends State<_LogTable> {
   final focus = FocusNode();
   final menu = FlyoutController();
@@ -787,6 +803,10 @@ class _LogTableState extends State<_LogTable> {
                     const paddingAndLabels = 32.0 + 96 + 66;
                     final width = (constraints.maxWidth - paddingAndLabels)
                         .clamp(1.0, double.infinity);
+                    var height = 0.0;
+                    for (final entry in widget.entries) {
+                      height += line(entry).extent(width, measure);
+                    }
                     return Listener(
                       key: viewport,
                       onPointerMove: (event) {
@@ -804,48 +824,52 @@ class _LogTableState extends State<_LogTable> {
                       onPointerCancel: (e) {
                         if (e.pointer == pointer) setState(endDrag);
                       },
-                      child: ListView.builder(
+                      child: ListView.custom(
                         controller: controller,
                         padding: EdgeInsets.zero,
-                        itemCount: widget.entries.length,
+                        semanticChildCount: widget.entries.length,
                         itemExtentBuilder: (i, _) => i >= widget.entries.length
                             ? null
-                            : line(widget.entries[i]).extent(width, measure),
-                        itemBuilder: (c, i) {
-                          final entry = widget.entries[i];
-                          final level = entry['level'] as int;
-                          final color = switch (level) {
-                            >= 50 =>
-                              dark
-                                  ? const Color(0xffff87ac)
-                                  : const Color(0xffa71745),
-                            >= 40 =>
-                              dark
-                                  ? const Color(0xffff949c)
-                                  : const Color(0xffbd3039),
-                            >= 30 =>
-                              dark
-                                  ? const Color(0xffffca78)
-                                  : const Color(0xff995500),
-                            _ => ink(c),
-                          };
-                          return Semantics(
-                            selected: selected.containsKey(entry),
-                            child: MouseRegion(
-                              cursor: SystemMouseCursors.text,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onSecondaryTapUp: (d) =>
-                                    contextMenu(entry, d.globalPosition),
-                                child: Listener(
+                            : line(widget.entries[i]).height,
+                        childrenDelegate: _LogRows(
+                          (c, i) {
+                            final entry = widget.entries[i];
+                            final level = entry['level'] as int;
+                            final color = switch (level) {
+                              >= 50 =>
+                                dark
+                                    ? const Color(0xffff87ac)
+                                    : const Color(0xffa71745),
+                              >= 40 =>
+                                dark
+                                    ? const Color(0xffff949c)
+                                    : const Color(0xffbd3039),
+                              >= 30 =>
+                                dark
+                                    ? const Color(0xffffca78)
+                                    : const Color(0xff995500),
+                              _ => ink(c),
+                            };
+                            return Semantics(
+                              selected: selected.containsKey(entry),
+                              child: MouseRegion(
+                                cursor: SystemMouseCursors.text,
+                                child: GestureDetector(
                                   behavior: HitTestBehavior.opaque,
-                                  onPointerDown: (e) => begin(entry, c, e),
-                                  child: row(entry: entry, color: color),
+                                  onSecondaryTapUp: (d) =>
+                                      contextMenu(entry, d.globalPosition),
+                                  child: Listener(
+                                    behavior: HitTestBehavior.opaque,
+                                    onPointerDown: (e) => begin(entry, c, e),
+                                    child: row(entry: entry, color: color),
+                                  ),
                                 ),
                               ),
-                            ),
-                          );
-                        },
+                            );
+                          },
+                          childCount: widget.entries.length,
+                          height: height,
+                        ),
                       ),
                     );
                   },
