@@ -1,5 +1,6 @@
 """Update the standalone Windows bundle without a launcher or a git checkout."""
 import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -20,7 +21,7 @@ API = f'https://api.github.com/repos/{REPO}/releases'
 ASSET = 'ok-zzz-windows-x64.zip'
 EXE = 'ok-zzz.exe'
 MARKER = 'ok-zzz-version.txt'
-CHANNELS = ('manual', 'stable', 'beta')
+CHANNELS = ('stable', 'beta')
 logger = logging.getLogger('ok')
 
 
@@ -182,7 +183,8 @@ class Updates:
         self.root = Path(sys.executable).resolve().parent.parent
         self.installed = bool(getattr(sys, 'frozen', False) and Path(sys.executable).parent.name == 'app'
                               and (self.root / 'app' / MARKER).is_file())
-        self.pref = Path('configs/update-channel.txt')
+        self.pref = Path('configs/updates.json')
+        self.enabled = True
         self.channel = 'beta' if '-beta.' in self.current else 'stable'
         self.assets = {}
         self.info = {}
@@ -192,29 +194,45 @@ class Updates:
         self.lock = threading.Lock()
         if self.installed:
             clean_staging(self.root)
-            if self.pref.is_file():
-                value = self.pref.read_text(encoding='utf8').strip()
-                self.channel = value if value in CHANNELS else 'manual'
+            legacy = self.pref.with_name('update-channel.txt')
+            try:
+                if self.pref.is_file():
+                    prefs = json.loads(self.pref.read_text(encoding='utf8'))
+                    if not isinstance(prefs, dict) or prefs.get('channel') not in CHANNELS:
+                        raise ValueError('无效的更新配置')
+                    self.channel = prefs['channel']
+                    self.enabled = prefs.get('enabled') is True
+                elif legacy.is_file():
+                    value = legacy.read_text(encoding='utf8').strip()
+                    self.enabled = value in CHANNELS
+                    if self.enabled:
+                        self.channel = value
+            except (OSError, ValueError):
+                logger.warning('更新配置读取失败，已关闭自动检查', exc_info=True)
+                self.enabled = False
             error = self.root / 'update-error.txt'
             if error.is_file():
                 self.info = dict(text='上次更新失败，已保留原版本', error=True)
                 logger.error('上次更新失败 %s', error.read_text(encoding='utf8')[:500])
                 error.unlink(missing_ok=True)
-            elif self.channel != 'manual':
+            elif self.enabled:
                 self.start(automatic=True)
 
     def status(self):
-        return dict(channel=self.channel, current=self.current, **self.info)
+        return dict(enabled=self.enabled, channel=self.channel, current=self.current, **self.info)
 
-    def set_channel(self, value):
-        if value not in CHANNELS or self.lock.locked() or self.stage:
+    def configure(self, enabled, channel):
+        if (not isinstance(enabled, bool) or channel not in CHANNELS
+                or self.lock.locked() or self.stage):
             raise ValueError('当前无法切换更新方式')
         self.pref.parent.mkdir(parents=True, exist_ok=True)
-        self.pref.write_text(value, encoding='utf8')
-        self.channel = value
+        temp = self.pref.with_suffix('.tmp')
+        temp.write_text(json.dumps(dict(enabled=enabled, channel=channel)), encoding='utf8')
+        temp.replace(self.pref)
+        self.enabled, self.channel = enabled, channel
         self.assets = {}
         self.info = {}
-        if value != 'manual':
+        if enabled:
             self.start(automatic=True)
 
     def start(self, target=None, automatic=False):
@@ -229,7 +247,9 @@ class Updates:
             if target is None:
                 with requests.get(API, params={'per_page': 50}, timeout=(8, 20)) as response:
                     response.raise_for_status()
-                    self.assets = candidates(response.json(), self.channel != 'stable')
+                    beta = self.channel == 'beta'
+                    releases = [r for r in response.json() if bool(r['prerelease']) == beta]
+                    self.assets = candidates(releases, beta)
                 newer = [v for v in self.assets if version_key(v) > version_key(self.current)]
                 if not newer or not automatic:
                     self.info = dict(text='可用版本 ' + newer[0] if newer else '暂无新版本',

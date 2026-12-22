@@ -15,7 +15,7 @@ class Engine {
   Future<void> _connect() async {
     final env = Platform.environment;
     if (env['OKZZZ_UI_PORT'] == null || env['OKZZZ_UI_TOKEN'] == null) {
-      throw const FormatException('请从 ok-zzz 启动器打开应用');
+      throw const FormatException('请运行 ok-zzz.exe 打开应用');
     }
     final socket = await Socket.connect(
       InternetAddress.loopbackIPv4,

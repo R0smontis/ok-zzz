@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 from ok import og
 from ok.core.events import communicate
+from src.desktop.activity import RESETTABLE, record_changes, reset_today, task_progress
 from src.desktop.updates import Updates
 from src.desktop.appearance import appearance, save_appearance
 from src.desktop.forms import LABELS, RouteEditor, bagel_choices, fields, plan, save
@@ -57,6 +58,8 @@ class Desktop:
         self.options = {name: (owner, values) for name, values, owner in
                         engine.global_config.get_all_visible_configs() if owner and name not in ('Notification', 'App Launcher')}
         self.editors = {}
+        self._activity = {}
+        self._status_sequence = 0
         self.routes = None
         self.updates = Updates(engine.config['version'], engine.exit_event)
         self.exporting = False
@@ -100,8 +103,10 @@ class Desktop:
         from zzz_od.application.app_options_data import APP_OPTIONS
         from src.tasks.plan_model import app_has_settings
         return dict(appearance=appearance(), tasks=[self.task(k, t) for k, t in self.tasks.items()],
+                    dailyReset={o['app_name']: o['app_id'] for o in APP_OPTIONS
+                                if o.get('default_group') and o.get('app_id') in RESETTABLE},
                     daily={o['app_name']: o['app_id'] for o in APP_OPTIONS if o.get('default_group')
-                           and o.get('app_id') and app_has_settings(o['app_id'])},
+                           and o.get('app_id') not in (None, 'notify') and app_has_settings(o['app_id'])},
                     settings=[dict(id=k, name=LABELS.get(k, k), fields=fields(*v))
                               for k, v in self.options.items()],
                     version=self.engine.config['version'], updates=self.updates.installed,
@@ -118,10 +123,27 @@ class Desktop:
         states = {}
         for k, t in self.tasks.items():
             record = getattr(t, 'recording_status', {})
-            states[k] = dict(enabled=bool(t.enabled), running=bool(t.running),
-                             paused=bool(record.get('paused') if record else t.paused),
-                             info={str(n): str(v) for n, v in dict(t.info).items() if v != ''})
-        result = dict(states=states, current=type(active).__name__ if active else '',
+            paused = bool(record.get('paused') if record else t.paused)
+            states[k] = dict(enabled=bool(t.enabled), running=bool(t.running), paused=paused)
+            phase = ('已暂停' if paused or (t is active and self.executor.paused) else
+                     '运行中' if t.running else '已启用' if t in self.executor.trigger_tasks else '排队中')
+            info = {str(n): str(v) for n, v in dict(t.info).items() if v != ''}
+            self._activity[k] = record_changes(self._activity.get(k), t.name, phase if t.enabled or t.running else '', info)
+        progress = None
+        if active is not None and active not in self.executor.trigger_tasks:
+            try:
+                progress = task_progress(active, getattr(og.my_app, '_context', None))
+            except (AttributeError, ValueError, TypeError, RuntimeError):
+                # The application may already be tearing down during the poll.
+                progress = {}
+        from src.runtime.status_hub import status_hub
+        event = status_hub.current()
+        if event and event.sequence != self._status_sequence:
+            self._status_sequence = event.sequence
+            if event.kind.startswith('bagel'):
+                from src.runtime.logging_bridge import append_runtime_log
+                append_runtime_log(event.message)
+        result = dict(states=states, current=type(active).__name__ if active else '', progress=progress,
                       paused=self.executor.paused, starting=self.start.starting,
                       connected=bool(current.get('connected')), path=m.config.get('pc_full_path') or '',
                       selected=current.get('imei'), isolated=bool(isolated_game()),
@@ -223,6 +245,16 @@ class Desktop:
         if action == 'routes':
             self.routes = RouteEditor(og.my_app.context, msg['map'], msg['mode'])
             return dict(id='App_Bagel', name=f"{msg['map']} · 出生点路线", fields=self.routes.fields)
+        if action == 'resetToday':
+            if (msg.get('confirmed') is not True or self.executor.current_task or self.start.starting
+                    or not self.executor.paused or self.live and self.live.started
+                    or any(t.running or t.enabled for t in self.tasks.values())):
+                raise ValueError('请先停止任务和监控')
+            from zzz_od.application.app_options_data import APP_OPTIONS
+            reset_today(self.tasks[DAILY].ctx, key, self.tasks.values())
+            name = next(o['app_name'] for o in APP_OPTIONS if o.get('app_id') == key)
+            logging.getLogger('ok').info('%s · 已重置今日状态', name)
+            return self.init()
         if action == 'save':
             scope = msg['scope']
             if scope == 'routes':
@@ -287,8 +319,10 @@ class Desktop:
         elif action == 'link':
             os.startfile(self.engine.config['links']['default'][key])
         elif action == 'updates' and self.updates.installed:
-            if key == 'channel':
-                self.updates.set_channel(msg['value'])
+            if key == 'enabled':
+                self.updates.configure(msg['value'], self.updates.channel)
+            elif key == 'channel':
+                self.updates.configure(self.updates.enabled, msg['value'])
             elif key == 'install':
                 if (not self.executor.paused or self.start.starting or self.executor.current_task
                         or any(task.enabled for task in self.tasks.values()) or self.live and self.live.started):

@@ -11,6 +11,7 @@ import 'channel.dart';
 part 'controls.dart';
 part 'pages.dart';
 part 'runtime_log.dart';
+part 'messages.dart';
 part 'editor.dart';
 part 'settings.dart';
 
@@ -73,6 +74,10 @@ class _DesktopApp extends State<DesktopApp> {
       slowAnimationDuration: const Duration(milliseconds: 190),
       fontFamily: 'Microsoft YaHei UI',
     ),
+    builder: (context, child) => _MessageLocale(
+      (language == 'Auto' ? Platform.localeName : language).startsWith('en'),
+      child: child!,
+    ),
     home: Shell(request: widget.request, onAppearance: setAppearance),
   );
 }
@@ -90,7 +95,7 @@ class _Shell extends State<Shell> {
   int index = 0;
   String? updateTarget;
   void selectUpdate(dynamic version) => setState(() => updateTarget = version);
-  String error = '', query = '';
+  String error = '';
   bool busy = false, polling = false;
   final expandedTasks = <String>{};
   final log = ValueNotifier<List<Data>>([]);
@@ -189,7 +194,6 @@ class _Shell extends State<Shell> {
     }
   });
 
-  void filterTasks({required String text}) => setState(() => query = text);
   Future<void> load() => command('init');
   Future<void> command(String action, {String? id, Data? args}) async {
     if (busy) return;
@@ -254,9 +258,9 @@ class _Shell extends State<Shell> {
               : Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(error),
+                    _errorLabel(context, error),
                     gap(16),
-                    Button(onPressed: load, child: const Text('重试')),
+                    Button(onPressed: load, child: Text(_msg(context, '重试'))),
                   ],
                 ),
         ),
@@ -291,7 +295,7 @@ class _Shell extends State<Shell> {
                 children: [
                   if (error.isNotEmpty)
                     InfoBar(
-                      title: Text(error),
+                      title: _errorLabel(context, error),
                       severity: InfoBarSeverity.error,
                       onClose: () => setState(() => error = ''),
                     ),
@@ -299,7 +303,7 @@ class _Shell extends State<Shell> {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        pages[i](),
+                        if (i < 4) workspace(pages[i]()) else pages[i](),
                         if (busy || starting)
                           const Positioned(
                             top: 0,
@@ -319,7 +323,6 @@ class _Shell extends State<Shell> {
       pane: NavigationPane(
         selected: index,
         onChanged: (i) => setState(() {
-          if (i != 2) query = '';
           index = i;
           error = '';
         }),

@@ -115,3 +115,26 @@ def test_daily_info_rows_keep_order_and_drop_live_step_after_run(daily_context, 
     assert not {'当前账号', '当前应用', '当前步骤', '步骤状态', '进度', '失败画面'} & set(task.info)
     assert task.info['执行结果'] == '执行 1 项，成功 1 项'
     assert ctx.run_context.progress_listener is None
+
+
+def test_progress_spans_accounts_and_counts_only_settlements(daily_context, task_factory):
+    ctx, _ = daily_context
+    task = task_factory(OneDragonDailyTask, ctx)
+    task.queue_total = 4
+    observed = []
+
+    def run_application(*_args, **_kwargs):
+        for account in ('01', '02'):
+            ctx.run_context.report_progress('当前账号', account)
+            for i in range(2):
+                ctx.run_context.report_progress('步骤状态', '重试')
+                ctx.run_context.report_progress('步骤状态', '等待')
+                ctx.run_context.report_progress('进度', f'成功 {i + 1}')
+                observed.append(task.queue_completed)
+        return SimpleNamespace(finish_reason='completed')
+
+    ctx.run_context.run_application = run_application
+    ctx.run_context.last_application_result = OperationResult(True, '执行 4 项，成功 4 项')
+    task._run_application()
+    assert observed == [1, 2, 3, 4]
+    assert ctx.run_context.progress_listener is None

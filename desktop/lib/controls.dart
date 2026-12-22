@@ -155,29 +155,42 @@ Widget line(IconData icon, String name, {Widget? end, String? detail}) =>
       ),
     );
 
-Widget layout(String title, List<Widget> children, {Widget? commands}) =>
-    _PageList(title, [
-      Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        runSpacing: 12,
-        spacing: 15,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-          ),
-          if (commands != null) commands,
-        ],
+Widget layout(
+  String title,
+  List<Widget> children, {
+  Widget? commands,
+  bool pinned = false,
+}) {
+  final header = Wrap(
+    alignment: WrapAlignment.spaceBetween,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    runSpacing: 12,
+    spacing: 15,
+    children: [
+      Text(
+        title,
+        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
       ),
-      gap(12),
-      ...children,
-    ]);
+      if (commands != null) commands,
+    ],
+  );
+  if (!pinned) return _PageList(title, [header, gap(12), ...children]);
+  return Column(
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+        child: SizedBox(width: double.infinity, child: header),
+      ),
+      Expanded(child: _PageList(title, children, top: 0)),
+    ],
+  );
+}
 
 class _PageList extends StatefulWidget {
   final String title;
   final List<Widget> children;
-  const _PageList(this.title, this.children);
+  final double top;
+  const _PageList(this.title, this.children, {this.top = 16});
   @override
   State<_PageList> createState() => _PageListState();
 }
@@ -194,7 +207,7 @@ class _PageListState extends State<_PageList> {
   Widget build(BuildContext context) => ListView(
     key: PageStorageKey(widget.title),
     controller: controller,
-    padding: const EdgeInsets.all(16),
+    padding: EdgeInsets.fromLTRB(16, widget.top, 16, 16),
     children: widget.children,
   );
 }
@@ -208,11 +221,11 @@ Future<bool> ask(BuildContext c, String title, String body) async =>
         actions: [
           Button(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
+            child: Text(_english(c) ? 'Cancel' : '取消'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('确认'),
+            child: Text(_english(c) ? 'Confirm' : '确认'),
           ),
         ],
       ),

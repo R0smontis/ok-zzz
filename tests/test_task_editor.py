@@ -239,7 +239,8 @@ def test_daily_rows_offer_edit_only_for_apps_with_settings(editor):
     def edit_button(name):
         cell = widget.table.cellWidget(widget.order.index(name), 3)
         return None if cell is None else cell.findChild(PushButton)
-    for name in ('邮件', '活跃度奖励', '丽都城募', '丽都周纪 (领奖励)', '兑换码', '通知'):
+    assert '通知' not in widget.order
+    for name in ('邮件', '活跃度奖励', '丽都城募', '丽都周纪 (领奖励)', '兑换码'):
         assert edit_button(name) is None, name  # Nothing in the dialog would affect the daily.
     for name in ('每日签到', '录像店营业', '咖啡店', '体力刷本', '恶名狩猎', '迷失之地'):
         assert edit_button(name) is not None, name

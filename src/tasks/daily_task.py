@@ -45,21 +45,22 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
         """默认组全部应用中文名（按 PRIORITY 排序）。"""
         from zzz_od.application.app_options_data import APP_OPTIONS
         apps = [a for a in APP_OPTIONS
-                if a.get('default_group') and 'app_id' in a and a['app_id'] != 'one_dragon']
+                if a.get('default_group') and 'app_id' in a and a['app_id'] not in ('one_dragon', 'notify')]
         apps.sort(key=lambda a: (a.get('priority') is None,
                                  a.get('priority') or 0, a['app_id']))
         return [a['app_name'] for a in apps]
 
-    def _sync_group_config(self, instance_idx=None) -> None:
+    def _sync_group_config(self, instance_idx=None) -> int:
         """把 UI 勾选写回应用组配置（app_id↔中文名映射）。"""
         from zzz_od.application.app_options_data import APP_OPTIONS
         id2name = {a['app_id']: a['app_name'] for a in APP_OPTIONS if 'app_id' in a}
-        enabled_names = set(self.config.get('启用应用') or [])
+        enabled_names = set(self.config.get('启用应用') or []) - {'通知'}
         ordered_names = list(dict.fromkeys([*(self.config.get('执行顺序') or []), *self._all_app_names()]))
         if instance_idx is None:
             instance_idx = self.ctx.current_instance_idx
         group = self.ctx.run_context.get_group_config(instance_idx=instance_idx)
-        for app_id, _enabled in self.ctx.run_context.get_group_app_ids(instance_idx=instance_idx):
+        apps = list(self.ctx.run_context.get_group_app_ids(instance_idx=instance_idx))
+        for app_id, _enabled in apps:
             name = id2name.get(app_id, app_id)
             group.set_app_enable(app_id, name in enabled_names, save=False)
         name2id = {name: app_id for app_id, name in id2name.items()}
@@ -68,6 +69,9 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
         self.info[f'账号 {instance_idx:02d} 执行计划'] = ' → '.join(sequence)
         self.log_info(f'账号 {instance_idx:02d} 一条龙执行顺序：'+' → '.join(sequence))
 
+        return sum(id2name.get(app_id, app_id) in enabled_names for app_id, _ in apps)
+
+    queue_total = queue_completed = 0
     live_application = None
     """Set by live debug for one run: run this application id instead of the 一条龙 queue."""
 
@@ -84,13 +88,14 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
         self.log_info(f'单独运行 {app_id}：{run_result.finish_reason} {detail}')
 
     def run(self):
+        self.queue_total = self.queue_completed = 0
         ctx = self.ctx
         self.stop_battle_triggers()
         app_id, self.live_application = self.live_application, None
         if app_id is not None:
             return self.run_single_application(app_id)
         from zzz_od.application.app_options_data import APP_OPTIONS
-        enabled_names = set(self.config.get('启用应用') or [])
+        enabled_names = set(self.config.get('启用应用') or []) - {'通知'}
         enabled = {app['app_id'] for app in APP_OPTIONS if app.get('app_name') in enabled_names}
         if not enabled:
             self.info['执行结果'] = '未启用任何日常应用'
@@ -107,8 +112,7 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
         if not instances or any(instance is None for instance in instances):
             self.info['执行结果'] = '未选择运行账号'
             raise ValueError('一条龙未启动：未选择运行账号')
-        for instance in instances:
-            self._sync_group_config(instance.idx)
+        self.queue_total = sum(self._sync_group_config(instance.idx) for instance in instances)
         with application_inputs(self):
             return self._run_application()
 
@@ -116,9 +120,16 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
         ctx = self.ctx
         ctx.init_for_application()
 
-        # 任务信息表实时显示当前账号、应用、节点状态及每项结果；结束后只保留结果与失败画面。
-        # 直接写信息表而不用 info_set：节点状态已在日志中，info_set 会每轮再记一行重复日志。
-        ctx.run_context.progress_listener = self.info.__setitem__
+        # 节点轮次已经由引擎写入日志，进度监听只在每项结算时计数。
+        self.queue_completed = 0
+
+        def progress(key, value):
+            self.info[key] = value
+            # One settlement per enabled item, including skips, after any retries.
+            if key == '进度':
+                self.queue_completed += 1
+
+        ctx.run_context.progress_listener = progress
         # 先占位实时行，使它们固定在计划之后、各应用结果之前，不随首次写入时机跳动。
         for key in ('当前账号', '当前应用', '当前步骤', '步骤状态', '进度', '失败画面'):
             self.info.setdefault(key, '')

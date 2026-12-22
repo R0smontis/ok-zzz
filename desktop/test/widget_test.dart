@@ -17,6 +17,7 @@ Data fixture() {
       File('../.pytest_cache/desktop-test/state.json').readAsStringSync(),
     );
   return {
+    'appearance': <String, dynamic>{'language': 'zh_CN', 'theme': 'Auto'},
     'daily': <String, dynamic>{},
     'settings': <Data>[],
     'tasks': <Data>[
@@ -71,6 +72,135 @@ Data fixture() {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('Runtime events and desktop failures have English labels', () {
+    for (final text in [
+      '执行状态:实时战斗响应：预警=闪避识别-红光，响应=闪避，回退原因=None',
+      '录制视频分段：文件=video.mp4',
+      '应用更新失败 更新包校验失败',
+      '桌面操作失败',
+      '更新配置读取失败，已关闭自动检查',
+    ]) {
+      expect(
+        runtimeMessage(text, english: true),
+        isNot(matches(RegExp(r'[\u4e00-\u9fff]'))),
+      );
+    }
+    expect(runtimeMessage('Warning', english: false), '警告');
+  });
+
+  test('Messages preserve diagnostics and support both languages', () {
+    expect(
+      runtimeMessage('邮件 节点 领取奖励 返回状态 成功（重试 2/3）', english: true),
+      'Mail · Step · Claim rewards · Status · Success (Retry 2/3)',
+    );
+    expect(
+      runtimeMessage(r'已使用游戏路径：D:\游戏\任务.exe', english: true),
+      r'Game path: D:\游戏\任务.exe',
+    );
+    expect(
+      runtimeMessage('更新包校验失败', english: true),
+      'Update verification failed',
+    );
+    expect(
+      runtimeMessage('Download size mismatch', english: false),
+      '下载文件大小不匹配',
+    );
+    expect(
+      runtimeMessage('[Errno 13] Permission denied', english: false),
+      '[Errno 13] 权限不足',
+    );
+    expect(
+      runtimeMessage('账号 02 邮件 · 成功（0 分 3 秒）', english: true),
+      'Account 02 Mail · Success (0m 3s)',
+    );
+  });
+
+  testWidgets(
+    'Log progress switches between queue, single task and assistants',
+    (tester) async {
+      final state = fixture();
+      state['appearance'] = <String, dynamic>{
+        'language': 'en_US',
+        'theme': 'Auto',
+      };
+      final status = state['status'] as Data;
+      status['current'] = daily;
+      status['progress'] = <String, dynamic>{'done': 3, 'total': 7};
+      Future<Data> request(Data msg) async => msg['action'] == 'init'
+          ? {
+              ...state,
+              'logs': <Data>[
+                {'time': '11:20:01', 'level': 40, 'text': '更新包校验失败'},
+              ],
+            }
+          : {...status};
+      await tester.pumpWidget(DesktopApp(request: request));
+      await tester.pumpAndSettle();
+      final bar = find.byKey(const ValueKey('task-progress'));
+      expect(find.text('Update verification failed'), findsOneWidget);
+      expect(find.text('Activity log'), findsOneWidget);
+      expect(tester.widget<ProgressBar>(bar).value, closeTo(300 / 7, 0.001));
+      expect(find.text('3 / 7'), findsOneWidget);
+      status['current'] = 'App_ChargePlan';
+      status['progress'] = <String, dynamic>{'done': 2, 'total': 5};
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pump();
+      expect(tester.widget<ProgressBar>(bar).value, 40);
+      status['progress'] = <String, dynamic>{};
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pump();
+      expect(tester.widget<ProgressBar>(bar).value, isNull);
+      status['current'] = 'AutoCombatTask';
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pump();
+      expect(bar, findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Reset switch confirms once, returns to off and locks during a task',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final state = fixture();
+      state['dailyReset'] = <String, dynamic>{'邮件': 'email'};
+      final writes = <Data>[];
+      Future<Data> request(Data msg) async {
+        if (msg['action'] == 'resetToday') writes.add(msg);
+        if (msg['action'] == 'status') return {...state['status'] as Data};
+        return state;
+      }
+
+      await tester.pumpWidget(DesktopApp(request: request));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('一条龙日常').first);
+      await tester.pumpAndSettle();
+      final control = find.descendant(
+        of: find.byKey(const ValueKey('reset-email')),
+        matching: find.byType(ToggleSwitch),
+      );
+      for (final confirm in [false, true]) {
+        await tester.tap(control.first);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('当前账号「邮件」'), findsOneWidget);
+        await tester.tap(find.text(confirm ? '确认' : '取消').first);
+        await tester.pumpAndSettle();
+        expect(writes.length, confirm ? 1 : 0);
+        expect(tester.widget<ToggleSwitch>(control.first).checked, isFalse);
+      }
+      expect(writes.single['id'], 'email');
+      expect(writes.single['confirmed'], isTrue);
+      state['status']['current'] = daily;
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+      expect(tester.widget<ToggleSwitch>(control.first).onChanged, isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('Log follows new messages but preserves the row being read', (
     tester,
   ) async {
@@ -201,7 +331,8 @@ void main() {
     final state = fixture()..['updates'] = true;
     state['status']['update'] = <String, dynamic>{
       'current': 'v1.0.0',
-      'channel': 'manual',
+      'channel': 'stable',
+      'enabled': false,
       'versions': ['v1.1.0', 'v1.0.0'],
       'latest': 'v1.1.0',
     };
@@ -219,7 +350,14 @@ void main() {
     final menus = find.byType(ComboBox<int>).hitTestable();
     expect(menus, findsNWidgets(2));
     expect(tester.getSize(menus.first), tester.getSize(menus.last));
-    await tester.tap(find.text('检查更新'));
+    expect(find.text('更新分支'), findsOneWidget);
+    expect(find.text('正式版'), findsOneWidget);
+    await tester.tap(find.byType(ToggleSwitch).hitTestable().first);
+    await tester.pumpAndSettle();
+    expect(commands.single['id'], 'enabled');
+    expect(commands.single['value'], true);
+    commands.clear();
+    await tester.tap(find.text('检查更新').last);
     await tester.pumpAndSettle();
     expect(commands.single['id'], 'check');
     await tester.tap(find.text('修复安装'));
@@ -528,6 +666,13 @@ void main() {
       await tester.tap(find.text(name).first);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+      if (['常驻助手', '任务', '一条龙日常'].contains(name)) {
+        expect(find.text('运行日志').hitTestable(), findsOneWidget);
+        expect(tester.getTopLeft(find.text('运行日志')).dy, greaterThan(300));
+        expect(find.text('时间').hitTestable(), findsOneWidget);
+      } else {
+        expect(find.text('运行日志').hitTestable(), findsNothing);
+      }
       if (name == '一条龙日常') {
         expect(find.text('邮件'), findsOneWidget);
         await shot('daily');
@@ -546,8 +691,7 @@ void main() {
         await shot('dark');
         tester.platformDispatcher.clearPlatformBrightnessTestValue();
         await tester.pumpAndSettle();
-        await tester.enterText(find.byType(TextBox).first, '体力');
-        await tester.pumpAndSettle();
+        expect(find.byType(TextBox).hitTestable(), findsNothing);
         expect(find.text('体力刷本'), findsOneWidget);
       }
       if (name == '设置' && full) {

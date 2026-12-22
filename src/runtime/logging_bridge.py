@@ -13,6 +13,11 @@ _pending_logs = deque(maxlen=LOG_CAPACITY)
 _log_lock = threading.Lock()
 
 
+def append_runtime_log(message, level=logging.INFO, created=None):
+    with _log_lock:
+        _pending_logs.append((time.time() if created is None else created, level, message[:1024]))
+
+
 def take_runtime_logs():
     """首页按批获取本次运行的日志。页面隐藏时也只保留最近一段。"""
     with _log_lock:
@@ -93,8 +98,7 @@ class RuntimeStatusHandler(logging.Handler):
         try:
             message = record.getMessage()
             # 不保留 LogRecord、异常栈或帧引用，工作线程不访问 Qt。
-            with _log_lock:
-                _pending_logs.append((record.created, record.levelno, message[:1024]))
+            append_runtime_log(message, record.levelno, record.created)
             if getattr(record, '_zzz_runtime_event', False):
                 return
             if message.startswith('输入:'):

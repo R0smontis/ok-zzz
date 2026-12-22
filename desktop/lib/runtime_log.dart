@@ -55,6 +55,98 @@ class _WheelPosition extends ScrollPositionWithSingleContext {
   }
 }
 
+extension Workspace on _Shell {
+  Widget workspace(Widget menu) {
+    final activeTask = tasks
+        .where((t) => t['id'] == status['current'])
+        .firstOrNull;
+    final progress = status['progress'] as Data?;
+    final showProgress =
+        activeTask != null && activeTask['trigger'] != true && progress != null;
+    return Column(
+      children: [
+        Expanded(child: menu),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  height: 26,
+                  child: Row(
+                    children: [
+                      Text(
+                        _msg(context, '运行日志'),
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (showProgress) ...[
+                        gap(18),
+                        Expanded(child: _TaskProgress(activeTask, progress)),
+                      ],
+                    ],
+                  ),
+                ),
+                gap(6),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, box) =>
+                        ValueListenableBuilder<List<Data>>(
+                          valueListenable: log,
+                          builder: (context, entries, _) =>
+                              _LogTable(entries, box.maxHeight),
+                        ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TaskProgress extends StatelessWidget {
+  final Data task, progress;
+  const _TaskProgress(this.task, this.progress);
+  @override
+  Widget build(BuildContext context) {
+    final int total = progress['total'] ?? 0;
+    final int done = progress['done'] ?? 0;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        Flexible(
+          child: Text(
+            _msg(context, task['name']),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: muted(context), fontSize: 13),
+          ),
+        ),
+        gap(12),
+        Flexible(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 260),
+            child: ProgressBar(
+              key: const ValueKey('task-progress'),
+              value: total > 0 ? (done / total * 100).clamp(0.0, 100.0) : null,
+            ),
+          ),
+        ),
+        if (total > 0) ...[
+          gap(10),
+          Text('$done / $total', style: const TextStyle(fontSize: 13)),
+        ],
+      ],
+    );
+  }
+}
+
 class _LogTable extends StatefulWidget {
   const _LogTable(this.entries, this.height);
   final double height;
@@ -144,18 +236,27 @@ class _LogTableState extends State<_LogTable> {
         padding: const EdgeInsets.symmetric(horizontal: 16),
         child: Row(
           children: [
-            SizedBox(width: 96, child: Text(time, style: style)),
+            SizedBox(
+              width: 96,
+              child: Text(heading ? _msg(context, time) : time, style: style),
+            ),
             SizedBox(
               width: 66,
-              child: Text(level, style: style.copyWith(color: color)),
+              child: Text(
+                _msg(context, level),
+                style: style.copyWith(color: color),
+              ),
             ),
             Expanded(
               child: heading
-                  ? Text(text, style: style)
+                  ? Text(_msg(context, text), style: style)
                   : Tooltip(
-                      message: text,
-                      child: Text(
+                      message: runtimeMessage(
                         text,
+                        english: !_english(context),
+                      ),
+                      child: Text(
+                        _msg(context, text),
                         style: const TextStyle(fontSize: 13),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,

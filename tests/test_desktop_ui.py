@@ -26,7 +26,7 @@ from src.runtime import logging_bridge
 from src.runtime.status_hub import StatusHub
 from src.tasks.app_tasks import App_Bagel, App_ShiyuDefense
 from src.tasks.daily_task import OneDragonDailyTask
-from src.tasks.desktop_ui import TaskFilter, _style_page
+from src.tasks.desktop_ui import _style_page
 from src.tasks.task_presentation import install_task_name_compat
 from src.tasks.option_widgets import install_option_widgets
 from src.tasks.runtime_log import RuntimeLogView
@@ -59,8 +59,6 @@ def desktop(monkeypatch, tmp_path):
             executor.onetime_tasks.append(task)
         if start is None:
             page = OneTimeTaskTab(is_standalone=not group, group_name=group)
-            if not group:
-                page.task_filter = TaskFilter(page)
         else:
             page = start
             prepare_start_page(page)
@@ -94,7 +92,7 @@ def test_start_controls_wrap_without_changing_device_selection(desktop, monkeypa
     assert page.selector_widget.layout().count() == 2
     assert page.device_container.y() == page.interaction_container.y()
     assert page.device_container.x() < page.interaction_container.x()
-    assert page.log_card.geometry().bottom() < page.selector_widget.y()
+    assert page.log_card.y() > page.selector_widget.geometry().bottom()
     assert page.log_view.isVisible()
     assert page.start_card.contentLabel.isHidden()
     assert 'F9' not in page.start_card.start_button.text()
@@ -109,30 +107,21 @@ def test_start_controls_wrap_without_changing_device_selection(desktop, monkeypa
     og.executor.connected = lambda: False
     page.start_card.update_status()
     QApplication.processEvents()
-    assert page.start_card.status_bar.isVisible()
-    assert page.start_card.status_bar.width() > 0
+    status = page.start_card.status_bar
+    assert status.isHidden()
     assert page.view.width() == page.viewport().width()
-    # 长任务名不能挤掉日志、改变布局宽度或影响原有跳转。
     og.executor.connected = og.executor.can_capture = lambda: True
     og.executor.active_trigger_task_count = lambda: 0
     og.executor.current_task = SimpleNamespace(enabled=True, name='一条龙日常' * 20)
-    destinations = []
-    communicate.tab.connect(destinations.append)
-    status = page.start_card.status_bar
     log_y = page.log_view.y()
     for _ in range(2):
         page.start_card.update_status()
         QApplication.processEvents()
-        assert status.title.endswith(og.executor.current_task.name)
-        assert status.titleLabel.text() != status.title == status.toolTip()
+        assert status.isHidden() and not status.rotateTimer.isActive()
         assert page.log_view.y() == log_y and page.view.width() == page.viewport().width()
-    assert status.rotateTimer.isActive()
-    QTest.mouseClick(status, Qt.LeftButton)
-    assert destinations == ['onetime']
     og.executor.paused = True
     og.executor.current_task = None
     page.start_card.update_status()
-    assert status.isHidden() and not status.rotateTimer.isActive()
     # 无系统字体的离屏环境下英文标签可能占用双倍宽度。
     flow = page.debug_layout.itemAt(0).layout()
     width = sum(flow.itemAt(i).sizeHint().width() + flow.horizontalSpacing() for i in range(flow.count()))
@@ -260,7 +249,7 @@ def test_task_card_can_reverse_mid_animation_and_preserves_menu_choices(desktop)
     card.setExpand(True)
     QTest.qWait(210)
     assert card.height() == 50 + card.viewLayout.sizeHint().height()
-    for box in (page.task_filter.group, card.config_widget_by_key['mode'].combo_box,
+    for box in (card.config_widget_by_key['mode'].combo_box,
                 card.config_widget_by_key['route_override'].combo_box):
         before = box.currentText()
         box._showComboMenu()
@@ -292,9 +281,8 @@ def test_long_menu_preserves_disabled_items_and_selection_data(desktop):
         box.deleteLater()
 
 
-def test_task_filter_preserves_edits_and_stop_button(desktop):
+def test_task_list_keeps_all_cards_and_stop_button_visible(desktop):
     page = desktop(App_Bagel, App_ShiyuDefense)
-    bar = page.task_filter
     bagel, defense = page.card_widgets
     defense.setExpand(True)
     QTest.qWait(250)
@@ -302,24 +290,20 @@ def test_task_filter_preserves_edits_and_stop_button(desktop):
     initial = control.value()
     control.setValue(3)
     assert defense.card.contentLabel.text().endswith('3')
-    bar.group.setCurrentText('探索')
-    assert bagel.isVisible() and defense.isHidden()
-    bar.search.setText('无匹配')
-    assert bar.empty.isVisible()
+    assert bagel.isVisible() and defense.isVisible()
     defense.task._enabled = True
     communicate.task.emit(defense.task)
     QApplication.processEvents()
-    assert not bar.empty.isVisible() and defense.stop_button.isVisible()
+    assert bagel.isVisible() and defense.stop_button.isVisible()
     defense.task._enabled = False
     communicate.task.emit(defense.task)
-    bar.group.setCurrentIndex(0)
-    bar.search.setText('式舆')
     assert defense.isVisible() and defense.isExpand and control.value() == 3
     defense.reset_config.click()
     assert defense.card.contentLabel.text().endswith(str(initial))
     communicate.task_list_updated.emit()
     QApplication.processEvents()
-    assert [c.task.app_id for c in page.card_widgets if c.isVisible()] == ['shiyu_defense']
+    QTest.qWait(100)
+    assert [c.task.app_id for c in page.card_widgets if c.isVisible()] == ['bagel', 'shiyu_defense']
 
 
 def test_daily_table_fits_expanded_card_and_counts_selection(desktop):

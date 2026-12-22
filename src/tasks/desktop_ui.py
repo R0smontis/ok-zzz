@@ -3,9 +3,8 @@ from functools import wraps
 from types import MethodType
 
 from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QSignalBlocker, Qt
-from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QWidget
-from qfluentwidgets import (BodyLabel, ComboBox, FluentIcon as Icon, SearchLineEdit,
-                            SubtitleLabel)
+from PySide6.QtWidgets import QSizePolicy
+from qfluentwidgets import FluentIcon as Icon, SubtitleLabel
 from qfluentwidgets.components.widgets.scroll_bar import SmoothScrollDelegate
 from ok.ui.qt.Communicate import communicate
 from ok.ui.qt.widget.Card import Card
@@ -13,12 +12,6 @@ from ok.ui.qt.widget.Tab import Tab
 from src.tasks.task_presentation import SUMMARY_KEYS as _SUMMARY_KEYS
 
 
-_GROUPS = {
-    '战斗': {'charge_plan', 'notorious_hunt', 'shiyu_defense', 'life_on_line'},
-    '探索': {'withered_domain', 'lost_void', 'world_patrol', 'bagel'},
-    '日常': {'suibian_temple', 'intel_board', 'commission_assistant', 'random_play'},
-    '工具': {'drive_disc_dismantle', 'redemption_code'},
-}
 _ICONS = {
     'charge_plan': Icon.CALORIES, 'notorious_hunt': Icon.FLAG, 'shiyu_defense': Icon.CERTIFICATE,
     'withered_domain': Icon.GLOBE, 'lost_void': Icon.ASTERISK,
@@ -134,75 +127,6 @@ def prepare_task_card(card):
     _compact_card(card, height)
 
 
-class TaskFilter(QWidget):
-    """筛选已有卡片，保留展开状态、未提交输入和调度顺序。"""
-
-    def __init__(self, page):
-        super().__init__(page.view)
-        self.page = page
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(10)
-        row.addWidget(SubtitleLabel('任务', self))
-        self.count = BodyLabel(self)
-        row.addWidget(self.count)
-        row.addStretch()
-        self.group = ComboBox(self)
-        self.group.setAccessibleName('任务分类')
-        self.group.addItems(['全部分类', *_GROUPS])
-        self.group.setFixedWidth(116)
-        row.addWidget(self.group)
-        self.search = SearchLineEdit(self)
-        self.search.setPlaceholderText('搜索任务')
-        self.search.setAccessibleName('搜索任务')
-        self.search.setMinimumWidth(142)
-        self.search.setMaximumWidth(260)
-        row.addWidget(self.search, 2)
-        self.empty = BodyLabel('没有匹配的任务', page.view)
-        self.empty.setAlignment(Qt.AlignCenter)
-        self.empty.setMinimumHeight(88)
-        page.vBoxLayout.insertWidget(0, self)
-        page.vBoxLayout.addWidget(self.empty)
-        self.group.currentIndexChanged.connect(self.apply)
-        self.search.textChanged.connect(self.apply)
-        # 框架先重建任务列表，再重新应用当前筛选。
-        for signal, slot in ((communicate.task_list_updated, self.apply),
-                             (communicate.task, self._task_changed)):
-            signal.connect(slot)
-            self.destroyed.connect(lambda *_, event=signal, callback=slot: event.disconnect(callback))
-        self.apply()
-
-    def _task_changed(self, task):
-        if self.group.currentIndex() or self.search.text():
-            for card in self.page.card_widgets:
-                if card.task is task:
-                    if card.isHidden() == self._matches(card):
-                        self.apply()
-                    break
-
-    def _matches(self, card):
-        # 运行、暂停或排队时，停止按钮始终应当可达。
-        if card.task.enabled:
-            return True
-        group = _GROUPS.get(self.group.currentText())
-        query = self.search.text().strip().casefold()
-        app_id = getattr(card.task, 'app_id', '') or ''
-        return (group is None or app_id in group) and (
-            query in card.card.titleLabel.text().casefold() or query in app_id.casefold())
-
-    def apply(self):
-        shown = 0
-        for card in self.page.card_widgets:
-            visible = self._matches(card)
-            card.setVisible(visible)
-            shown += int(visible)
-        self.count.setText(f'{shown} 项')
-        self.empty.setVisible(not shown)
-        self.page.task_cards_view.setVisible(bool(shown))
-        self.page.taskCardLayout.invalidate()
-        self.page.task_cards_view.updateGeometry()
-
-
 def tune_scroll(delegate):
     # 固定步长引擎按整帧出队，150 ms 在默认 60 Hz 下正好为 9 帧。
     for scroll in (delegate.verticalSmoothScroll, delegate.horizonSmoothScroll):
@@ -217,6 +141,17 @@ def _style_page(page):
     # 沿用框架原有的页边距、卡片和主题。任务列表和设置组使用同一间距。
     if hasattr(page, 'taskCardLayout'):
         page.taskCardLayout.setSpacing(8)
+    if getattr(page, 'is_standalone', False) and not getattr(page, '_refresh_cards', None):
+        # The framework rebuilds cards hidden when their parent is already visible.
+        def show_cards():
+            for card in page.card_widgets:
+                card.show()
+            page.taskCardLayout.invalidate()
+            page.task_cards_view.updateGeometry()
+        page._refresh_cards = show_cards
+        event = communicate.task_list_updated
+        event.connect(show_cards)
+        page.destroyed.connect(lambda *_: event.disconnect(show_cards))
     for section in page.findChildren(Card):
         if section.title_layout:
             section.titleLabel.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
@@ -255,7 +190,7 @@ def prepare_window(window):
             entry.setText(label)
             entry.setToolTip(label)
     if window.onetime_tab is not None:
-        window.onetime_tab.task_filter = TaskFilter(window.onetime_tab)
+        window.onetime_tab.vBoxLayout.insertWidget(0, SubtitleLabel('任务', window.onetime_tab.view))
     if window.trigger_tab is not None:
         window.trigger_tab.vBoxLayout.insertWidget(0, SubtitleLabel('常驻助手', window.trigger_tab.view))
     settings = window.setting_tab

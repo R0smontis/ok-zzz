@@ -105,7 +105,7 @@ def installed(tmp_path, monkeypatch):
     Path('configs').mkdir()
     Path('configs/update-channel.txt').write_text('manual')
     updater = u.Updates('1.0.0', threading.Event())
-    assert updater.installed and updater.channel == 'manual'
+    assert updater.installed and not updater.enabled and updater.channel == 'stable'
     return updater
 
 
@@ -128,7 +128,7 @@ def test_automatic_update_only_upgrades_and_installs_on_exit(installed, monkeypa
     run_update(installed, automatic=True)
     assert installed.status()['ready'] and not spawn.called
     with pytest.raises(ValueError):
-        installed.set_channel('manual')
+        installed.configure(False, 'stable')
     installed.close()
     assert spawn.call_args.args[0][1:] == ['--apply-update', str(os.getpid()), '0']
 
@@ -163,3 +163,30 @@ def test_cancel_and_orphan_cleanup(installed, monkeypatch):
     monkeypatch.setattr(u.psutil, 'pid_exists', lambda pid: pid == 222)
     u.clean_staging(installed.root)
     assert not old.exists() and live.exists() and unknown.exists()
+
+
+def test_channel_survives_disabling_and_restarting(installed, monkeypatch):
+    start = Mock()
+    monkeypatch.setattr(u.Updates, 'start', start)
+    installed.configure(False, 'beta')
+    restarted = u.Updates('1.0.0', threading.Event())
+    assert restarted.channel == 'beta' and not restarted.status()['enabled']
+    start.assert_not_called()
+    restarted.configure(True, 'beta')
+    start.assert_called_once_with(automatic=True)
+    restarted.configure(False, 'stable')
+    assert not restarted.enabled and restarted.channel == 'stable'
+    with pytest.raises(ValueError):
+        restarted.configure('false', 'stable')
+    with pytest.raises(ValueError):
+        restarted.configure(True, 'manual')
+
+
+@pytest.mark.parametrize('channel,expected', [('stable', 'v1.1.0'), ('beta', 'v1.2.0-beta.1')])
+def test_manual_check_uses_selected_branch_when_automatic_is_off(installed, monkeypatch, channel, expected):
+    installed.configure(False, channel)
+    releases = [release('v1.1.0'), release('v1.2.0-beta.1')]
+    monkeypatch.setattr(u.requests, 'get', Mock(return_value=response(payload=releases)))
+    run_update(installed)
+    assert installed.status()['versions'] == [expected]
+    assert not installed.stage and not installed.enabled

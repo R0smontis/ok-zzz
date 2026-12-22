@@ -630,7 +630,10 @@ class _Editor extends State<Editor> {
             child: option(f, menuWidth),
           ),
         if (error.isNotEmpty)
-          InfoBar(title: Text(error), severity: InfoBarSeverity.error),
+          InfoBar(
+            title: _errorLabel(context, error),
+            severity: InfoBarSeverity.error,
+          ),
       ],
     );
     if (instant) {
@@ -780,7 +783,7 @@ class _PlanEditor extends State<PlanEditor> {
           if (loading)
             const ProgressRing()
           else if (error.isNotEmpty)
-            Text(error)
+            _errorLabel(context, error)
           else
             for (final e in labels.entries)
               Padding(

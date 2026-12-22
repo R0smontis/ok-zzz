@@ -1,11 +1,9 @@
 """连接页布局与列表绘制。选择、刷新、启动继续使用框架原有的控件。"""
 from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QSize, Qt, Slot
 from PySide6.QtGui import QColor, QFont, QPainter
-from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QBoxLayout, QHBoxLayout, QSizePolicy, QStyle, QVBoxLayout
 from qfluentwidgets import (BodyLabel, FlowLayout, FluentIcon as Icon, ListItemDelegate, isDarkTheme,
                             themeColor)
-from qfluentwidgets.common.icon import writeSvg
 from ok.ui.qt.common.design_system import DesignToken
 from ok.ui.qt.widget.Card import Card
 
@@ -36,8 +34,17 @@ class _HeaderLayout(QObject):
         self.layout.addLayout(self.actions)
         header.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         header.installEventFilter(self)
+        self.status = header.status_bar
+        self.status.hide()
+        self.status.rotateTimer.stop()
+        self.status.installEventFilter(self)
 
     def eventFilter(self, header, event):
+        if header is self.status:
+            if event.type() == QEvent.Show:
+                header.hide()
+                header.rotateTimer.stop()
+            return False
         if event.type() in (QEvent.Resize, QEvent.LayoutRequest):
             required = self.heading.minimumSize().width() + self.actions.minimumSize().width()
             wrap = required + self.layout.spacing() > self.layout.contentsRect().width()
@@ -67,51 +74,6 @@ class _EmptyDeviceLabel(BodyLabel):
     @Slot()
     def refresh(self):
         self.setVisible(self.model.rowCount() == 0)
-
-
-class _StatusIcon:
-    """颜色固定，避免旋转动画每一帧都重新读取、着色和解析 SVG。"""
-
-    def __init__(self, icon, color):
-        self.svg = QSvgRenderer(writeSvg(icon.path(), fill=color).encode())
-
-    def render(self, painter, rect, theme):
-        self.svg.render(painter, rect)
-
-
-class _StatusLayout(QObject):
-    """固定标题行高度，长状态只缩短显示，完整文本仍可悬停查看。"""
-
-    def __init__(self, status):
-        super().__init__(status)
-        self.status = status
-        status.setCursor(Qt.PointingHandCursor)
-        status.running_icon = _StatusIcon(Icon.SYNC, '#16a085')
-        status.done_icon = _StatusIcon(Icon.PAUSE, '#c88429')
-        status.deltaAngle = 6
-        status.titleLabel.setTextFormat(Qt.PlainText)
-        status.titleLabel.setStyleSheet('font-size: 13px; font-weight: 400;')
-        status.rotateTimer.stop()
-        status.rotateTimer.setInterval(16)
-        status.installEventFilter(self)
-
-    def eventFilter(self, status, event):
-        if event.type() == QEvent.Hide:
-            status.rotateTimer.stop()
-        elif event.type() in (QEvent.Show, QEvent.Resize):
-            self.refresh()
-        return False
-
-    def refresh(self):
-        status = self.status
-        label = status.titleLabel
-        label.setText(label.fontMetrics().elidedText(status.title, Qt.ElideRight, max(0, status.width() - 46)))
-        label.adjustSize()
-        if status.isVisible() and not status.isDone:
-            if not status.rotateTimer.isActive():
-                status.rotateTimer.start()
-        else:
-            status.rotateTimer.stop()
 
 
 class _ConnectionItem(ListItemDelegate):
@@ -191,7 +153,7 @@ def prepare_start_page(page):
     header = page.start_card
     header.iconLabel.setIcon(Icon.CONNECT)
     header.iconLabel.setFixedSize(22, 22)
-    header.titleLabel.setText('游戏连接')
+    header.titleLabel.hide()
     header.titleLabel.setStyleSheet('font-size: 20px; font-weight: 600;')
     header.contentLabel.hide()
     page.log_view = RuntimeLogView(page.view)
@@ -199,18 +161,9 @@ def prepare_start_page(page):
     page.log_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
     page.log_card.vBoxLayout.setSpacing(4)
     page.log_card.topLayout.setContentsMargins(8, 4, 8, 6)
-    page.vBoxLayout.insertWidget(1, page.log_card, 3)
+    page.vBoxLayout.addWidget(page.log_card, 3)
     page.vBoxLayout.setStretchFactor(page.selector_widget, 2)
 
-    # 状态与日志共用标题行。保留原来的点击跳转，暂停、恢复时不移动日志。
-    status = header.status_bar
-    visible = not status.isHidden()
-    header.hBoxLayout.removeWidget(status)
-    page.log_card.title_layout.addStrut(34)
-    page.log_card.add_top_widget(status)
-    page.log_card.title_layout.setStretchFactor(status, 1)
-    status.compact_layout = _StatusLayout(status)
-    status.setVisible(visible)
     header.responsive_layout = _HeaderLayout(header)
 
     # 框架在刷新和切换窗口时仍通过 capture_list 同步已保存的截图方式。
