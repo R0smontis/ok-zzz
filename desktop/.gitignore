@@ -1,0 +1,8 @@
+.dart_tool/
+.flutter-plugins*
+.packages
+build/
+windows/flutter/ephemeral/
+.idea/
+*.iml
+.metadata

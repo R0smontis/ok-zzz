@@ -8,7 +8,7 @@ import win32gui
 
 from onedragon.base.controller.pc_button.pc_button_controller import PcButtonController
 from onedragon.base.controller.pc_button import pc_button_utils
-from onedragon.base.controller.input_guard import allow_window_activation, execution_input_allowed
+from onedragon.base.controller.input_guard import background_login, execution_input_allowed
 from onedragon.base.geometry.point import Point
 from onedragon.utils.log_utils import log
 from src.diagnostics.recorder import record_event
@@ -61,6 +61,9 @@ class WindowMessageInput(PcButtonController):
 
     def target(self):
         hwnd = self.window.get_hwnd()
+        login = background_login.get()
+        if login and hwnd != login:
+            return None
         return hwnd if hwnd and self.window.is_win_valid else None
 
     def _valid(self, hwnd, epoch):
@@ -79,7 +82,7 @@ class WindowMessageInput(PcButtonController):
         win32gui.PostMessage(hwnd, message, wparam, lparam)
 
     def activate(self, hwnd):
-        if allow_window_activation.get():
+        if not background_login.get():
             self._post(hwnd, win32con.WM_ACTIVATE, win32con.WA_ACTIVE)
 
     def _point(self, pos):

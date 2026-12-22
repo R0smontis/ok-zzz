@@ -3,6 +3,7 @@ config
 assets
 i18n
 icons
+flutter_ui
 main.py
 main_debug.py
 requirements.txt

@@ -96,37 +96,60 @@ def test_update_confirm_posts_to_verified_window_without_moving_cursor(backend, 
     assert buttons == ([(101, win32con.WM_LBUTTONDOWN), (101, win32con.WM_LBUTTONUP)] if case == 'confirm' else [])
 
 
-@pytest.mark.parametrize('aborted', [False, True])
-def test_background_login_does_not_activate_for_pad_or_mouse(backend, monkeypatch, aborted):
+@pytest.mark.parametrize('pad,key', [('xbox', 'xbox_a'), ('ds4', 'ds4_cross')])
+@pytest.mark.parametrize('case', ['isolated', 'shared', 'replaced', 'aborted'])
+def test_title_login_only_uses_pad_on_isolated_desktop(backend, monkeypatch, pad, key, case):
+    import win32gui
     from onedragon.base.controller.pc_controller_base import PcControllerBase
     from zzz_od.operation.enter_game.enter_game import EnterGame, ZOperation
+    from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
+    from test_charge_plan_empty_targets import operation
 
-    device, posts, _ = backend
+    device, posts, selected = backend
+    for module in ('onedragon.base.controller.pc_controller_base', 'zzz_od.operation.enter_game.enter_game'):
+        monkeypatch.setattr(module + '.isolated_window', lambda h: h == 101 and case != 'shared')
+
+    def press(button, seconds):
+        assert (button, seconds) == (key, .12)
+        assert not posts
+        if case == 'replaced':
+            selected[0] = 303
+        if case == 'aborted':
+            raise RuntimeError('cancelled')
+
     controller = PcControllerBase.__new__(PcControllerBase)
     controller.background_mode = True
     controller.game_win, controller.window_input = device.window, device
     controller.btn_controller = Mock()
-    controller._game_input_mode = 'gamepad'
-    login = EnterGame.__new__(EnterGame)
-    login.ctx = SimpleNamespace(controller=controller)
-
-    def run(op):
-        controller.btn_press('xbox_a', .12)
-        assert controller.click(Point(30, 40), press_time=0)
-        if aborted:
-            raise RuntimeError('cancelled')
-        return 'entered'
-
-    monkeypatch.setattr(ZOperation, 'execute', run)
-    if aborted:
+    controller.btn_controller.press.side_effect = press
+    controller._game_input_mode = 'unknown'
+    login = operation(EnterGame)
+    login.ctx.controller = controller
+    login.ctx.game_config = SimpleNamespace(background_gamepad_type=pad)
+    login.force_login = login.after_first_enter_click = login.after_second_enter_click = False
+    login.check_game_data_updated = Mock(return_value=None)
+    login.check_enter_click_status_text = Mock(return_value=('点击进入游戏', None))
+    monkeypatch.setattr(ZOperation, 'execute', lambda op: op.check_enter_click_status())
+    if case == 'aborted':
         with pytest.raises(RuntimeError, match='cancelled'):
             login.execute()
+    elif case == 'replaced':
+        assert login.execute().result == R.RETRY
+        assert not login.after_first_enter_click
+    elif case == 'shared':
+        result = login.execute()
+        assert not result.success and '当前桌面' in result.status
+        controller.btn_controller.press.assert_not_called()
     else:
-        assert login.execute() == 'entered'
-    controller.btn_controller.press.assert_called_once_with('xbox_a', .12)
-    assert all(p[1] != win32con.WM_ACTIVATE for p in posts)
-    controller.btn_press('xbox_b', .12)
-    assert posts[-1][1] == win32con.WM_ACTIVATE
+        assert login.execute().result == R.WAIT
+    if case != 'shared':
+        controller.btn_controller.press.assert_called_once_with(key, .12)
+    assert not posts
+    device.window.active.assert_not_called()
+    win32gui.SetForegroundWindow.assert_not_called()
+    posts.clear()
+    assert controller.click(Point(30, 40), press_time=0)
+    assert posts[0][1:3] == (win32con.WM_ACTIVATE, win32con.WA_ACTIVE)
 
 
 def test_stop_cancels_long_key_and_releases_mouse(backend):

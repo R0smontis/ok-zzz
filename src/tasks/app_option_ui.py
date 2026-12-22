@@ -202,8 +202,9 @@ def option_schema(app_id, key, *, config=None):
 
 
 def configure_app_options(task):
-    from src.tasks.option_widgets import install_option_widgets
-    install_option_widgets()
+    if getattr(getattr(task, 'app', None), 'headless', False) is not True:
+        from src.tasks.option_widgets import install_option_widgets
+        install_option_widgets()
     from zzz_od.application.app_options_data import APP_OPTIONS
     metadata = next((a for a in APP_OPTIONS if a.get('app_id') == task.app_id), {})
     from src.tasks.task_presentation import TASK_DESCRIPTIONS, OPTION_DESCRIPTIONS, DEBUG_APPS

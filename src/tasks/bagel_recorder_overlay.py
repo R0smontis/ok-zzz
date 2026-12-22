@@ -123,7 +123,7 @@ def _gui_owner() -> _GuiOwner | None:
     except ImportError:
         return None
     app = QApplication.instance()
-    if app is None:
+    if not isinstance(app, QApplication):
         return None
     if app.thread() is not QThread.currentThread():
         # 宿主必须长在 GUI 主线程；任务线程里的首次调用只能空手而归，

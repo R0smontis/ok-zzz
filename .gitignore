@@ -13,6 +13,7 @@ logs/
 /.debug/
 /build/
 /dist/
+/flutter_ui/
 *.spec.bak
 .log/
 .pytest_cache/

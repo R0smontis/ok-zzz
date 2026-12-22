@@ -11,7 +11,8 @@ from cv2.typing import MatLike
 
 from onedragon.base.config.basic_game_config import TypeInputWay
 from onedragon.base.config.game_account_config import GameRegionEnum
-from onedragon.base.controller.input_guard import allow_window_activation
+from onedragon.base.controller.input_guard import background_login
+from src.runtime.game_focus import isolated_window
 from onedragon.base.controller.pc_clipboard import PcClipboard
 from onedragon.base.geometry.point import Point
 from onedragon.base.matcher.match_result import MatchResultList
@@ -77,12 +78,14 @@ class EnterGame(ZOperation):
     def execute(self) -> OperationResult:
         if not self.ctx.controller.is_background_input:
             return super().execute()
-        # 标题页和加载期间的激活消息可能触发 Unity 重新捕获鼠标。
-        token = allow_window_activation.set(False)
+        hwnd = self.ctx.controller.window_input.target()
+        if not isolated_window(hwnd):
+            return self.op_fail('请先关闭当前桌面的绝区零，再通过助手后台启动游戏')
+        token = background_login.set(hwnd)
         try:
             return super().execute()
         finally:
-            allow_window_activation.reset(token)
+            background_login.reset(token)
 
     def handle_init(self):
         # 本OP会被复用 多次登录时重置这个记录

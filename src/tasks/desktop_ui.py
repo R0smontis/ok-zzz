@@ -9,6 +9,7 @@ from qfluentwidgets import (BodyLabel, ComboBox, FluentIcon as Icon, SearchLineE
 from ok.ui.qt.Communicate import communicate
 from ok.ui.qt.widget.Card import Card
 from ok.ui.qt.widget.Tab import Tab
+from src.tasks.task_presentation import SUMMARY_KEYS as _SUMMARY_KEYS
 
 
 _GROUPS = {
@@ -28,19 +29,6 @@ _ICONS = {
     'DiagnosticRecordingTask': Icon.VIDEO, 'screenshot_helper': Icon.CAMERA,
     'predefined_team_checker': Icon.PEOPLE, 'mouse_sensitivity_checker': Icon.SPEED_MEDIUM,
 }
-
-# 每项只在标题下显示一个当前设置。使用控件已翻译的选项，避免暴露内部枚举或自由输入。
-_SUMMARY_KEYS = {
-    'charge_plan': 'restore_charge', 'notorious_hunt': 'weekly_challenge_start_weekday',
-    'shiyu_defense': 'critical_max_node_idx', 'withered_domain': 'mission_name',
-    'lost_void': 'challenge_config', 'world_patrol': 'daily_loop_count', 'bagel': 'mode',
-    'suibian_temple': 'adventure_duration', 'intel_board': 'auto_battle_config',
-    'commission_assistant': 'dialog_option', 'random_play': 'transport_point',
-    'life_on_line': 'daily_plan_times', 'drive_disc_dismantle': 'dismantle_level',
-    'AutoCombatTask': '战斗配置', 'DodgeAssistantTriggerTask': '闪避配置',
-    'AutoDialogueTriggerTask': '剧情模式',
-}
-
 
 def _show_current_setting(card, key):
     field = card.config_widget_by_key.get(_SUMMARY_KEYS.get(key))

@@ -66,6 +66,27 @@ jobs:
       - name: Run offline tests
         run: python -m pytest -q -p no:cacheprovider --durations=15
 
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+
+      - name: Build and test Windows interface
+        shell: pwsh
+        run: ./tools/build_desktop.ps1
+
+      - name: Stage Windows interface
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop
+          path: flutter_ui/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   synchronize:
     name: Synchronize update repository
     needs: validate
@@ -126,6 +147,12 @@ jobs:
           ssh-keyscan -t ed25519 github.com >> "$HOME/.ssh/known_hosts" 2>/dev/null
           git config --global core.sshCommand "ssh -i '$HOME/.ssh/update_repo_key' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
 
+      - name: Include Windows interface in update
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-desktop
+          path: flutter_ui
+
       - name: Synchronize update repository
         id: sync
         uses: ok-oldking/partial-sync-repo@c55d1e590ccab2a14669e9d5da291dde8ee282f3 # master 2026-10-18
@@ -170,6 +197,12 @@ jobs:
       - name: Install pnpm
         run: npm install --global pnpm@10
 
+      - name: Download Windows interface for verification
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-desktop
+          path: flutter_ui
+
       - name: Build pinned patched PyAppify launcher
         shell: pwsh
         run: ./tools/launcher/build.ps1 -BuildDir "$env:RUNNER_TEMP/p"
@@ -192,6 +225,11 @@ jobs:
           $tag = git -C "$app/repo" rev-parse "refs/tags/$($env:RELEASE_TAG)^{commit}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $workingConfig = "$app/working/src/config.py"
+          foreach ($file in 'ok_zzz.exe','flutter_windows.dll','file_selector_windows_plugin.dll','data/app.so','data/icudtl.dat') {
+            if ((Get-FileHash "flutter_ui/$file").Hash -ne (Get-FileHash "$app/working/flutter_ui/$file").Hash) {
+              throw "Flutter 文件校验失败 $file"
+            }
+          }
           if ($head -ne $tag -or (Get-FileHash $workingConfig).Hash -ne (Get-FileHash "$app/repo/src/config.py").Hash) {
             throw "完整安装包内容不是 $env:RELEASE_TAG"
           }

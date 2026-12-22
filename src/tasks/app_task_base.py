@@ -41,10 +41,10 @@ class AppTaskBase(ZzzBaseTask, BaseTask):
         from src.tasks.app_option_ui import OPTION_LABELS
         label = OPTION_LABELS.get(key, key)
         if self.app_id == 'charge_plan' and key == 'plan_list':
-            from src.tasks.plan_widgets import parse_charge_plans
+            from src.tasks.plan_model import parse_charge_plans
             return parse_charge_plans(value)
         if self.app_id == 'notorious_hunt' and key == 'plan_list':
-            from src.tasks.plan_widgets import NOTORIOUS_HUNT, parse_charge_plans
+            from src.tasks.plan_model import NOTORIOUS_HUNT, parse_charge_plans
             return parse_charge_plans(value, category=NOTORIOUS_HUNT)
         option = next((o for a in APP_OPTIONS if a.get('app_id') == self.app_id
                        for o in a.get('options', []) if o['key'] == key), None)

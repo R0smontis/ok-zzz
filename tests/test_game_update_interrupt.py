@@ -11,6 +11,7 @@ import pytest
 
 from onedragon.base.config.game_account_config import GameRegionEnum
 from onedragon.base.config.one_dragon_config import InstanceRun
+from onedragon.base.controller.input_guard import background_login
 from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.matcher.match_result import MatchResultList
 from onedragon.base.operation.operation import Operation
@@ -220,6 +221,9 @@ def test_daily_executes_selected_projects_after_update(update_op, daily_context,
     ctx.unlisten_all_event = Mock()
     ctx.is_game_window_ready = window_ready
     ctx.controller.background_mode = True
+    ctx.controller.is_background_input = True
+    ctx.controller.window_input.target.return_value = 101
+    monkeypatch.setattr('zzz_od.operation.enter_game.enter_game.isolated_window', lambda hwnd: hwnd == 101)
     ctx.controller.is_game_window_ready = True
     ctx.controller.init_game_win.side_effect = lambda: setattr(ctx, 'is_game_window_ready', True)
     group = ctx.run_context.get_group_config(1)
@@ -261,6 +265,8 @@ def test_daily_executes_selected_projects_after_update(update_op, daily_context,
         nonlocal frame
         assert key == 'xbox_a'
         assert frame is popup.last_screenshot or frame is title
+        if frame is title:
+            assert background_login.get() == 101
         frame = title if frame is popup.last_screenshot else login_success
         return True
 
@@ -291,6 +297,7 @@ def test_daily_executes_selected_projects_after_update(update_op, daily_context,
     assert '执行 2 项，成功 2 项' in result.status
     assert ctx.controller.btn_press.call_count == 2
     ctx.controller.click.assert_not_called()
+    assert background_login.get() is False
 
     completed.clear()
     ctx.controller.screenshot.reset_mock()

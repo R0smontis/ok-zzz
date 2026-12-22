@@ -86,3 +86,15 @@ OPTION_DESCRIPTIONS = {
     'auto_buy_keycard': '开房卡模式下仓库没有可用门禁卡时到商店购买',
     'buy_keycard_count': '自动购买房卡时每次购买的张数，上限 30',
 }
+
+# 每项只在标题下显示一个当前设置。使用控件已翻译的选项，避免暴露内部枚举或自由输入。
+SUMMARY_KEYS = {
+    'charge_plan': 'restore_charge', 'notorious_hunt': 'weekly_challenge_start_weekday',
+    'shiyu_defense': 'critical_max_node_idx', 'withered_domain': 'mission_name',
+    'lost_void': 'challenge_config', 'world_patrol': 'daily_loop_count', 'bagel': 'mode',
+    'suibian_temple': 'adventure_duration', 'intel_board': 'auto_battle_config',
+    'commission_assistant': 'dialog_option', 'random_play': 'transport_point',
+    'life_on_line': 'daily_plan_times', 'drive_disc_dismantle': 'dismantle_level',
+    'AutoCombatTask': '战斗配置', 'DodgeAssistantTriggerTask': '闪避配置',
+    'AutoDialogueTriggerTask': '剧情模式',
+}

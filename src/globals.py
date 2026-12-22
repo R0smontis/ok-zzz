@@ -22,28 +22,32 @@ class Globals:
         install_win32_compat()
         from src.controls.capture_compat import install_capture_compat
         install_capture_compat()
-        from src.controls.interaction import install_interaction_labels
-        install_interaction_labels()
+        headless = getattr(og.app, 'headless', False) is True
         from src.runtime.logging_bridge import install_runtime_logging
         install_runtime_logging()
-        from src.tasks.option_widgets import install_option_widgets
-        install_option_widgets()
-        from src.tasks.desktop_ui import install_desktop_ui
-        install_desktop_ui()
+        if not headless:
+            from src.controls.interaction import install_interaction_labels
+            from src.tasks.option_widgets import install_option_widgets
+            from src.tasks.desktop_ui import install_desktop_ui
+            install_interaction_labels()
+            install_option_widgets()
+            install_desktop_ui()
         from src.runtime.gpu_ocr import install_gpu_ocr
         install_gpu_ocr()
         from src.runtime.startup import (
             install_launcher_shutdown_compat, install_started_window_guard, install_update_compat,
         )
-        install_update_compat()
+        if not headless:
+            install_update_compat()
         from src.runtime.game_launch import install_game_launch
         install_game_launch()
         install_started_window_guard()
         install_launcher_shutdown_compat()
         from src.runtime.window_resolution import install_window_resolution
         install_window_resolution()
-        from src.tasks.error_report_ui import install_error_reports
-        install_error_reports()
+        if not headless:
+            from src.tasks.error_report_ui import install_error_reports
+            install_error_reports()
         from src.runtime.game_discovery import install_game_discovery
         self._game_discovery_timer = install_game_discovery()
         self.exit_event = exit_event
@@ -56,6 +60,8 @@ class Globals:
         self._stage_watchdog = install_stage_watchdog()
         if hasattr(exit_event, 'bind_stop'):
             exit_event.bind_stop(self)
+        if headless:
+            return
         self._stop_on_session_end()
         # 悬浮窗宿主必须在 GUI 主线程预建；录制节点跑在任务线程，首次录制前这里先碰一次。
         # Qt 不可用/无界面时内部静默不建，不影响启动。

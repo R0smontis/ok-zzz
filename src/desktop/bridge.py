@@ -1,0 +1,322 @@
+"""Desktop operations on ok-script's headless task manager."""
+import base64
+from collections import deque
+from datetime import datetime
+import os
+from pathlib import Path
+import re
+import threading
+from zipfile import ZipFile, ZIP_DEFLATED
+from types import SimpleNamespace
+
+from ok import og
+from ok.core.events import communicate
+from src.desktop.forms import LABELS, RouteEditor, bagel_choices, fields, plan, save
+from src.live.runtime import GuiCalls, GameRuntime
+from src.runtime.game_focus import close_isolated_game, isolated_game
+from src.tasks.task_presentation import SUMMARY_KEYS
+
+DAILY = 'OneDragonDailyTask'
+FOLDERS = {'logs': 'logs', 'config': 'config', 'screenshots': 'screenshots',
+           'reports': 'debug/reports', 'debug': 'debug', 'root': '.'}
+
+
+class Desktop:
+    def __init__(self, engine):
+        self.engine = engine
+        self.executor = engine.task_executor
+        self.start = engine.headless_app.start_controller
+        self.manager = engine.device_manager
+        self.tasks = {type(t).__name__: t for t in self.executor.get_all_tasks()}
+        self.options = {name: (owner, values) for name, values, owner in
+                        engine.global_config.get_all_visible_configs() if owner}
+        self.editors = {}
+        self.routes = None
+        self.update_info = {}
+        self.exporting = False
+        self.messages = deque(maxlen=50)
+        self.gui = GuiCalls()
+        self.live = None
+        self.down = False
+        communicate.notification.connect(self.notify)
+        communicate.config_validation.connect(lambda m: self.notify(m, '配置错误', True))
+        communicate.starting_emulator.connect(
+            lambda finished, error, *_: self.notify(error, '启动失败', True) if finished and error else None)
+
+    def notify(self, message, title=None, error=False, tray=False, show_tab=None, params=None, images=None):
+        self.messages.appendleft(dict(title=title or ('错误' if error else '通知'), error=bool(error),
+                                      text=str(message), time=datetime.now().strftime('%H:%M:%S')))
+        if error:
+            from src.tasks.error_report_ui import record_notification
+            record_notification(message, title, images)
+
+    def hotkey(self):
+        import win32api
+        key = self.options['Basic Options'][1].get('Start/Stop')
+        down = key in ('F9', 'F10', 'F11', 'F12') and bool(win32api.GetAsyncKeyState(111 + int(key[1:])) & 0x8000)
+        if down and not self.down and not self.start.starting:
+            self.toggle()
+        self.down = down
+
+    def toggle(self):
+        if self.executor.paused:
+            self.start.start()
+        else:
+            self.executor.pause()
+
+    def task(self, key, t):
+        return dict(id=key, name=re.sub(r'^[^\w]+\s*', '', t.name), app=getattr(t, 'app_id', ''),
+                    summaryKey=SUMMARY_KEYS.get(getattr(t, 'app_id', '') or key),
+                    debug=bool(getattr(t, 'debug_tool', False)), trigger=t in self.executor.trigger_tasks,
+                    alert=t.first_run_alert if not t.config.get('_first_run_alert') else '',
+                    fields=fields(t, t.config))
+
+    def init(self):
+        import pyappify
+        from src.runtime.startup import supports_online_updates
+        from zzz_od.application.app_options_data import APP_OPTIONS
+        from src.tasks.plan_model import app_has_settings
+        return dict(tasks=[self.task(k, t) for k, t in self.tasks.items()],
+                    daily={o['app_name']: o['app_id'] for o in APP_OPTIONS if o.get('default_group')
+                           and o.get('app_id') and app_has_settings(o['app_id'])},
+                    settings=[dict(id=k, name=LABELS.get(k, k), fields=fields(*v))
+                              for k, v in self.options.items()],
+                    version=self.engine.config['version'], launcher='App Launcher' in self.options,
+                    updates=supports_online_updates(pyappify),
+                    links=self.engine.config['links']['default'], status=self.status())
+
+    def status(self, preview=False):
+        m = self.manager
+        current = m.get_preferred_device() or {}
+        active = self.executor.current_task
+        capture = m.get_preferred_capture()
+        if capture not in self.engine.config['windows']['capture_method']:
+            name = getattr(getattr(m, 'capture_method', None), 'get_name', lambda: '')()
+            capture = {'BitBlt_True': 'BitBlt_RenderFull', 'BitBlt_False': 'BitBlt'}.get(name, 'WGC')
+        states = {}
+        for k, t in self.tasks.items():
+            record = getattr(t, 'recording_status', {})
+            states[k] = dict(enabled=bool(t.enabled), running=bool(t.running),
+                             paused=bool(record.get('paused') if record else t.paused),
+                             info={str(n): str(v) for n, v in dict(t.info).items() if v != ''})
+        result = dict(states=states, current=type(active).__name__ if active else '',
+                      paused=self.executor.paused, starting=self.start.starting,
+                      connected=bool(current.get('connected')), path=m.config.get('pc_full_path') or '',
+                      selected=current.get('imei'), isolated=bool(isolated_game()),
+                      boxes=self.engine.headless_app.overlay_state()['boxes'],
+                      devices=[dict(name=d.get('nick') or d.get('exe') or '绝区零', id=d.get('imei'),
+                                    detail='  ·  '.join(str(d[k]) for k in ('address', 'resolution') if d.get(k)),
+                                    connected=d.get('connected')) for d in m.get_devices() if d.get('device') == 'windows'],
+                      capture=capture,
+                      interaction=m.config.get('interaction') or 'BackgroundGamepad',
+                      exporting=self.exporting, update=self.update_info, messages=list(self.messages.copy()))
+        if self.live and self.live.started:
+            status = self.live.status()
+            result.update(live=True, control=status['control'], captureError=status['capture_error'])
+            if preview and status['frame']:
+                try:
+                    result['frame'] = base64.b64encode(self.live.screenshot(preview=True)[0]).decode()
+                except ValueError as exc:
+                    result['captureError'] = str(exc)
+        return result
+
+    def check_updates(self, prerelease):
+        import pyappify
+        from src.runtime.startup import supports_online_updates, update_status_text
+        if not supports_online_updates(pyappify) or self.update_info.get('busy'):
+            return
+        self.update_info = dict(busy=True, text='正在检查更新')
+
+        def check():
+            try:
+                versions = pyappify.get_version_list(release_only=not prerelease, exit_event=self.engine.exit_event)
+                if not versions:
+                    self.update_info = dict(text='暂无可用版本')
+                    return
+                latest = versions[0]
+                version = latest['version']
+                notes = latest.get('update_note') or ''
+                text = '已是最新版本' if version == self.engine.config['version'] else f'可用版本 {version}'
+                self.update_info = dict(text=text, notes='\n'.join(notes) if isinstance(notes, list) else str(notes))
+            except Exception as exc:
+                self.update_info = dict(text=update_status_text(str(exc)))
+
+        threading.Thread(target=check, name='CheckUpdates', daemon=True).start()
+
+    def export_logs(self):
+        from ok.util.file import get_downloads_folder
+        try:
+            folder = Path(get_downloads_folder())
+            folder.mkdir(parents=True, exist_ok=True)
+            archive = folder / datetime.now().strftime('ok-zzz-log-%Y%m%d-%H%M%S-%f.zip')
+            with ZipFile(archive, 'x', ZIP_DEFLATED) as output:
+                for root in ('logs', 'screenshots'):
+                    for f in Path(root).rglob('*'):
+                        if f.is_file() and not f.is_symlink():
+                            output.write(f)
+            self.notify(str(archive), '日志已导出')
+        except OSError as exc:
+            self.notify(str(exc), '导出日志失败', True)
+        finally:
+            self.exporting = False
+
+    def monitor(self, op):
+        if op == 'monitor':
+            if self.live and self.live.started:
+                return
+            from src.live.service import LiveDebugService
+            adapter = GameRuntime(og.my_app, self.gui)
+            service = LiveDebugService(adapter, Path.cwd() / 'debug/live')
+            adapter.service = service
+            service.start()
+            self.live = og.my_app.live_debug = self.executor._live_debug = service
+        elif op == 'endMonitor':
+            self.live.stop()
+        elif op == 'release':
+            self.live.release('用户释放控制')
+        else:
+            self.live.submit({'op': 'acquire', 'mode': op})
+
+    def editor(self, app):
+        from src.tasks.plan_model import app_task_for_editor
+        if app not in self.editors:
+            self.editors[app] = app_task_for_editor(app, self.tasks[DAILY])
+        return self.editors[app]
+
+    def task_command(self, t, action, confirmed):
+        if action == 'start':
+            if self.start.starting:
+                raise ValueError('游戏正在启动')
+            if t.first_run_alert and not t.config.get('_first_run_alert'):
+                if not confirmed:
+                    raise ValueError('请确认首次运行提示')
+                t.config['_first_run_alert'] = t.first_run_alert
+            if t in self.executor.trigger_tasks:
+                t.enable()
+            else:
+                self.start.start(t)
+        elif action == 'pause':
+            t.pause()
+        elif action == 'resume':
+            t.unpause()
+            if not getattr(t, 'recording_controls', False):
+                self.executor.start()
+        elif action == 'stop':
+            t.disable()
+            if t not in self.executor.trigger_tasks:
+                t.unpause()
+
+    def call(self, msg):
+        action, key = msg['action'], msg.get('id')
+        if action == 'status':
+            return self.status(msg.get('preview'))
+        if action == 'init':
+            return self.init()
+        if action == 'plan':
+            return plan(msg['hunt'], msg.get('row'), msg.get('changed'))
+        if action == 'editor':
+            return self.task(key, self.editor(key))
+        if action == 'bagelChoices':
+            return bagel_choices(msg)
+        if action == 'routes':
+            self.routes = RouteEditor(og.my_app.context, msg['map'], msg['mode'])
+            return dict(id='App_Bagel', name=f"{msg['map']} · 出生点路线", fields=self.routes.fields)
+        if action == 'save':
+            scope = msg['scope']
+            if scope == 'routes':
+                if self.routes is None or self.tasks['App_Bagel'].running:
+                    raise ValueError('请先停止贝果计划，再打开路线设置')
+                self.routes.save(msg['values'])
+                self.routes = None
+                return {}
+            elif scope == 'settings':
+                save(*self.options[key], msg['values'])
+            else:
+                task = self.editor(key) if scope == 'app' else self.tasks[key]
+                save(task, task.config, msg['values'], apply=scope == 'app')
+            return self.init()
+        if action in ('start', 'pause', 'stop', 'resume'):
+            self.task_command(self.tasks[key], action, msg.get('confirmed'))
+            if action == 'start':
+                return self.init()
+        elif action == 'toggle':
+            self.toggle()
+        elif action == 'connect':
+            if not self.start.starting:
+                self.start.start()
+        elif action == 'refresh':
+            self.manager.refresh()
+        elif action in ('capture', 'interaction', 'device'):
+            if self.start.starting or not self.executor.paused:
+                raise ValueError('请先暂停运行')
+            if action == 'capture' and key in self.engine.config['windows']['capture_method']:
+                self.manager.set_capture(key)
+            elif action == 'interaction' and key in ('Pynput', 'BackgroundGamepad'):
+                self.manager.set_interaction(key)
+            elif action == 'device' and key in [d.get('imei') for d in self.manager.get_devices()]:
+                self.manager.set_preferred_device(imei=key)
+            else:
+                raise ValueError('设备选项无效')
+        elif action == 'closeGame':
+            if not close_isolated_game(isolated_game()):
+                raise ValueError('后台游戏已经关闭')
+        elif action == 'boxes':
+            self.gui.call(lambda: self.engine.headless_app.set_overlay_setting('boxes', bool(msg['enabled'])))
+        elif action == 'log':
+            path = Path('logs/ok-script.log')
+            if not path.exists():
+                return dict(text='暂无日志')
+            with path.open('rb') as log:
+                log.seek(max(0, path.stat().st_size - 65536))
+                return dict(text='\n'.join(log.read().decode('utf-8', errors='replace').splitlines()[-250:]))
+        elif action == 'exportLogs':
+            if not self.exporting:
+                self.exporting = True
+                threading.Thread(target=self.export_logs, name='ExportLogs', daemon=True).start()
+        elif action == 'ocr':
+            if self.executor.paused or self.executor.current_task:
+                raise ValueError('请在游戏连接成功且没有任务运行时使用 OCR')
+            result = self.tasks[DAILY].ocr(log=True, screenshot=True)
+            self.notify(f'识别到 {len(result or [])} 项', '文字识别完成')
+        elif action == 'folder':
+            folder = Path(FOLDERS[key]).resolve()
+            folder.mkdir(parents=True, exist_ok=True)
+            os.startfile(folder)
+        elif action == 'link':
+            os.startfile(self.engine.config['links']['default'][key])
+        elif action == 'updates':
+            self.check_updates(msg.get('prerelease', False))
+        elif action == 'launcher' and 'App Launcher' in self.options:
+            import pyappify
+            pyappify.show_pyappify()
+        elif action in ('monitor', 'endMonitor', 'gamepad', 'messages', 'release'):
+            self.monitor(action)
+        elif action == 'screenshot':
+            from src.diagnostics.recorder import private_frame
+            import cv2
+            adapter = GameRuntime(og.my_app, self.gui)
+            adapter.service = SimpleNamespace(frames=())
+            frame = adapter.capture()
+            if frame is None:
+                raise ValueError('截图不可用，请检查游戏连接')
+            folder = Path('screenshots')
+            folder.mkdir(exist_ok=True)
+            path = folder / (datetime.now().strftime('%Y%m%d-%H%M%S-%f') + '.png')
+            ok, data = cv2.imencode('.png', private_frame(frame[0]))
+            if not ok:
+                raise ValueError('截图失败')
+            path.write_bytes(data.tobytes())
+            self.notify(str(path), '截图已保存')
+        elif action == 'report':
+            from src.diagnostics.error_report import registry, build_report
+            failure = registry.latest()
+            if not failure:
+                raise ValueError('暂无错误记录')
+            archive = build_report(failure, Path.cwd(), version=self.engine.config['version'])
+            os.startfile(Path(archive).parent)
+        elif action == 'clear':
+            self.messages.clear()
+        else:
+            raise ValueError('未知操作')
+        return self.status()
+

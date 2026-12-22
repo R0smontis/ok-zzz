@@ -5,9 +5,8 @@ import logging
 import os
 import subprocess
 
-import win32con
-
 from src.runtime.game_discovery import GAME_EXE
+from src.runtime.game_focus import install_game_desktop, launch_isolated
 
 logger = logging.getLogger(__name__)
 _RENDER_FLAGS = {
@@ -40,14 +39,12 @@ def launch_game(path, arguments='', *, background, creationflags=0):
     # 直接运行游戏默认使用 DX11。米哈游启动器用 -use-d3d12 开启 DX12。
     renderer = '-force-d3d11' if options.get('Launch with DX11') is True else '-use-d3d12'
     extra = [arg for arg in _split_arguments(arguments) if arg.casefold() not in _RENDER_FLAGS]
-    startup = None
-    if background:
-        startup = subprocess.STARTUPINFO()
-        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startup.wShowWindow = win32con.SW_SHOWNOACTIVATE
     logger.info('启动绝区零 %s，后台模式 %s', renderer, background)
+    if background:
+        launch_isolated(path, [renderer, *extra], creationflags)
+        return
     subprocess.Popen([path, renderer, *extra], cwd=os.path.dirname(path) or None,
-                     startupinfo=startup, creationflags=creationflags)
+                     creationflags=creationflags)
 
 
 def install_game_launch():
@@ -55,6 +52,7 @@ def install_game_launch():
     from ok.core import start_controller
     from src.controls.interaction import background_mode_selected
 
+    install_game_desktop()
     original = start_controller.execute
     if getattr(original, '_zzz_game_launch', False) is True:
         return

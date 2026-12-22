@@ -35,7 +35,8 @@ from onedragon.base.controller.pc_screenshot.pc_screenshot_controller import (
 from onedragon.base.geometry.point import Point
 from onedragon.utils.log_utils import log
 from src.controls.window_input import WindowMessageInput
-from onedragon.base.controller.input_guard import allow_window_activation, execution_input_allowed
+from src.runtime.game_focus import isolated_window
+from onedragon.base.controller.input_guard import background_login, execution_input_allowed
 
 
 class PcControllerBase(ControllerBase):
@@ -194,15 +195,26 @@ class PcControllerBase(ControllerBase):
             self._ensure_gamepad_mode()
         self.btn_controller.tap(key)
 
-    def btn_press(self, key: str, press_time: float | None = None) -> None:
+    def btn_press(self, key: str, press_time: float | None = None) -> bool | None:
         """按住键。后台模式下先发 WM_ACTIVATE 再确保手柄输入模式。"""
         if not execution_input_allowed():
             return False
         if self.background_mode:
+            if background_login.get() and press_time is not None:
+                return self._press_login_button(key, press_time)
             if not self._send_activate():
                 return False
             self._ensure_gamepad_mode()
         self.btn_controller.press(key, press_time)
+
+    def _press_login_button(self, key: str, press_time: float) -> bool:
+        """独立桌面直接接收手柄，首键仅切换设备时由登录流程重新识别。"""
+        hwnd = self.window_input.target()
+        if not isolated_window(hwnd) or not execution_input_allowed():
+            return False
+        self.btn_controller.press(key, press_time)
+        self._game_input_mode = 'gamepad'
+        return self.window_input.target() == hwnd
 
     def btn_release(self, key: str) -> None:
         """释放键。"""
@@ -338,13 +350,13 @@ class PcControllerBase(ControllerBase):
         return 'xbox_rs_up', 'xbox_rs_down'
 
     def _send_activate(self) -> bool:
-        """检查手柄目标。登录阶段跳过可能让游戏捕获光标的激活消息。"""
+        """向绑定的游戏窗口投递激活消息，保留系统前台窗口。"""
+        if background_login.get():
+            return bool(self.window_input.target())
         hwnd = self.game_win.get_hwnd()
-        if hwnd is None:
+        if not hwnd:
             log.error('游戏窗口未就绪，无法发送 WM_ACTIVATE')
             return False
-        if not allow_window_activation.get():
-            return bool(hwnd and self.game_win.is_win_valid)
         try:
             win32gui.PostMessage(hwnd, win32con.WM_ACTIVATE, win32con.WA_ACTIVE, 0)
             return True

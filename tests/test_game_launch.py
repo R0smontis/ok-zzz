@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 import win32con
+import win32process
 from ok import og
 from ok.core import start_controller
 
@@ -32,6 +33,9 @@ def launcher(monkeypatch):
     monkeypatch.setattr(start_controller, 'execute', original)
     monkeypatch.setattr(open_game, 'DisableAutoHDR', Mock())
     popen = Mock()
+    monkeypatch.setattr('src.runtime.game_focus._desktop', Mock())
+    monkeypatch.setattr('src.runtime.game_focus._input_desktop', lambda: 'Default')
+    monkeypatch.setattr(win32process, 'CreateProcess', Mock(return_value=(Mock(), Mock(), 10, 11)))
     monkeypatch.setattr(subprocess, 'Popen', popen)
     install_game_launch()
     return options, popen, original
@@ -48,15 +52,18 @@ def test_framework_reads_live_setting_each_launch(launcher, background):
     for enabled, flag in [(False, '-use-d3d12'), (True, '-force-d3d11'), (False, '-use-d3d12')]:
         options['Launch with DX11'] = enabled
         assert controller.start_device()
-        assert popen.call_args.args == ([GAME, flag],)
-        assert popen.call_args.kwargs['cwd'] == r'D:\ZenlessZoneZero Game'
-        startup = popen.call_args.kwargs['startupinfo']
         if background:
-            assert startup.dwFlags & subprocess.STARTF_USESHOWWINDOW
-            assert startup.wShowWindow == win32con.SW_SHOWNOACTIVATE
+            args = win32process.CreateProcess.call_args.args
+            assert args[0] == GAME and args[1] == subprocess.list2cmdline([GAME, flag])
+            assert args[-2] == r'D:\ZenlessZoneZero Game'
+            assert args[-1].lpDesktop == r'WinSta0\ok-zzz-background'
+            assert args[-1].wShowWindow == win32con.SW_SHOWNOACTIVATE
+            popen.assert_not_called()
         else:
-            assert startup is None
-    assert popen.call_count == 3
+            assert popen.call_args.args == ([GAME, flag],)
+            assert popen.call_args.kwargs['cwd'] == r'D:\ZenlessZoneZero Game'
+            win32process.CreateProcess.assert_not_called()
+    assert (win32process.CreateProcess if background else popen).call_count == 3
 
 
 def test_framework_hook_is_scoped_and_reports_launch_errors(launcher):
@@ -67,7 +74,7 @@ def test_framework_hook_is_scoped_and_reports_launch_errors(launcher):
     assert installed('other.exe', '-test', start_method='start')
     original.assert_called_once_with('other.exe', '-test', start_method='start')
     popen.assert_not_called()
-    popen.side_effect = OSError('missing')
+    win32process.CreateProcess.side_effect = OSError('missing')
     assert not installed(GAME)
 
 
@@ -88,13 +95,15 @@ def test_daily_launch_preserves_other_arguments(launcher, enabled, advanced):
     if advanced:
         expected.extend(['-logFile', r'D:\my logs\zzz.log', '-screen-width', '1920', '-screen-height', '1080',
                          '-screen-fullscreen', '0', '-popupwindow', '-monitor', '2'])
-    assert popen.call_args.args == (expected,)
-    assert popen.call_args.kwargs['startupinfo'].wShowWindow == win32con.SW_SHOWNOACTIVATE
+    args = win32process.CreateProcess.call_args.args
+    assert args[1] == subprocess.list2cmdline(expected)
+    assert args[-1].lpDesktop == r'WinSta0\ok-zzz-background'
+    popen.assert_not_called()
 
 
 def test_daily_spawn_error_restores_hdr(launcher, monkeypatch):
     _, popen, _ = launcher
-    popen.side_effect = OSError('missing')
+    win32process.CreateProcess.side_effect = OSError('missing')
     restore = Mock()
     monkeypatch.setattr(open_game, 'EnableAutoHDR', restore)
     op = operation(open_game.OpenGame)

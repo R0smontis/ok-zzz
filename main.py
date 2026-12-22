@@ -27,6 +27,9 @@ if __name__ == '__main__':
         migrate_saved_interaction(config['config_folder'])
         from src.runtime.gpu_ocr import install_gpu_ocr
         install_gpu_ocr()  # Before TaskExecutor starts its background OCR initialization.
+        if '--headless' not in sys.argv and '--task' not in sys.argv:
+            from src.desktop.host import run
+            raise SystemExit(run(config))
         application = ok.OK(config)
         try:
             application.start()
