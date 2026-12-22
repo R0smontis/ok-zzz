@@ -1,5 +1,5 @@
 # ok-zzz 运行依赖（Windows / Python 3.12）
-# 发布版按 requirements.lock.txt 以 --no-deps 安装（pyappify.yml 的 pip_args）：
+# 发布版按 requirements.lock.txt 以 --no-deps 安装。
 # 只装锁定的包。PySide6 元包与 pyside6-addons（约 440 MB，未使用）、
 # onnxruntime 的离线工具依赖 sympy 不进入用户环境；完整性由 tests/test_repo_hygiene.py 检查。
 # ok-script 由框架提供 UI、截图(WGC/BitBlt)、输入(PostMessage/Pynput)、OCR(onnxocr)能力

@@ -36,15 +36,10 @@ class Globals:
             install_desktop_ui()
         from src.runtime.gpu_ocr import install_gpu_ocr
         install_gpu_ocr()
-        from src.runtime.startup import (
-            install_launcher_shutdown_compat, install_started_window_guard, install_update_compat,
-        )
-        if not headless:
-            install_update_compat()
+        from src.runtime.startup import install_started_window_guard
         from src.runtime.game_launch import install_game_launch
         install_game_launch()
         install_started_window_guard()
-        install_launcher_shutdown_compat()
         from src.runtime.window_resolution import install_window_resolution
         install_window_resolution()
         if not headless:

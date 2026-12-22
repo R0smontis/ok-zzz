@@ -137,3 +137,15 @@ def test_local_channel_requires_token_and_survives_validation_errors():
         assert done.wait(3)
         worker.join(3)
         assert not worker.is_alive()
+
+
+def test_error_is_logged_locally_without_a_notification_feed(monkeypatch, caplog):
+    from src.tasks import error_report_ui
+    record = Mock()
+    monkeypatch.setattr(error_report_ui, 'record_notification', record)
+    desktop = object.__new__(Desktop)
+    with caplog.at_level(logging.ERROR, logger='ok'):
+        desktop.notify('连接失败', '测试', error=True)
+    assert '测试 · 连接失败' in caplog.text
+    record.assert_called_once_with('连接失败', '测试', None)
+    assert not hasattr(desktop, 'messages')

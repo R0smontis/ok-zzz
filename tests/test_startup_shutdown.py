@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtWidgets import QApplication
 
 
 
@@ -103,74 +102,6 @@ def test_existing_console_output_is_preserved(monkeypatch):
     monkeypatch.setattr(sys, 'stderr', error)
     ensure_output_streams()
     assert sys.stdout is output and sys.stderr is error
-
-
-def test_standalone_update_has_no_worker_or_error(monkeypatch):
-    from src.runtime.startup import install_update_compat
-    from ok.ui.qt.about.UpdateCard import UpdateCard
-    from ok.ui.qt.MainWindow import MainWindow
-    qt = QApplication.instance() or QApplication([])
-    install_update_compat()
-    module = SimpleNamespace(pyappify_version=None, get_version_list=Mock(side_effect=RuntimeError('unsupported')))
-    card = UpdateCard('0.1.0', module)
-    try:
-        card.check_for_updates()
-        window = SimpleNamespace(about_tab=SimpleNamespace(update_card=card), update_check_timer=None)
-        MainWindow._schedule_update_check(window)
-        module.get_version_list.assert_not_called()
-        assert window.update_check_timer is None
-        assert not card.check_button.isEnabled()
-        assert not card.update_button.isEnabled()
-        assert not card._busy
-        assert '独立安装版' in card.status_label.text()
-    finally:
-        card.deleteLater()
-        qt.processEvents()
-
-
-def test_launcher_managed_update_remains_available(monkeypatch):
-    from src.runtime.startup import install_update_compat
-    from ok.ui.qt.about.UpdateCard import UpdateCard
-    qt = QApplication.instance() or QApplication([])
-    install_update_compat()
-    module = SimpleNamespace(pyappify_version='1.0', get_version_list=Mock(return_value=[]))
-    card = UpdateCard('0.1.0', module)
-    try:
-        operations = []
-        monkeypatch.setattr(card, '_run_in_background', lambda operation, *_: operations.append(operation))
-        assert card.check_button.isEnabled()
-        card.check_for_updates()
-        assert len(operations) == 1
-        assert operations[0]() == []
-        module.get_version_list.assert_called_once()
-    finally:
-        card.deleteLater()
-        qt.processEvents()
-
-
-def test_launcher_shutdown_is_idempotent_after_confirmed_success(monkeypatch):
-    import pyappify
-    from src.runtime.startup import install_launcher_shutdown_compat
-    calls = []
-    monkeypatch.setattr(pyappify, 'kill_pyappify', lambda *args, **kwargs: calls.append((args, kwargs)) or True)
-    install_launcher_shutdown_compat()
-    pyappify.kill_pyappify()
-    pyappify.kill_pyappify()
-    assert len(calls) == 1
-
-
-def test_launcher_shutdown_retries_after_failure(monkeypatch):
-    import pyappify
-    from src.runtime.startup import install_launcher_shutdown_compat
-    calls = []
-    def kill(*args, **kwargs):
-        calls.append(1)
-        return len(calls) > 1
-    monkeypatch.setattr(pyappify, 'kill_pyappify', kill)
-    install_launcher_shutdown_compat()
-    assert pyappify.kill_pyappify() is False
-    assert pyappify.kill_pyappify() is True
-    assert len(calls) == 2
 
 
 def test_exit_callback_stops_existing_resources_once(monkeypatch):
@@ -320,54 +251,3 @@ def test_audio_stop_precedes_executor_shutdown(monkeypatch):
     dodge.after_app_shutdown()
     assert order == ['audio_stop', 'pool_shutdown']
     assert dodge.event_listener is None
-
-
-@pytest.mark.parametrize('width', [700, 1200])
-def test_short_update_status_is_not_broken_into_lines(width):
-    from src.runtime.startup import install_update_compat
-    from ok.ui.qt.about.UpdateCard import UpdateCard
-    qt = QApplication.instance() or QApplication([])
-    install_update_compat()
-    module = SimpleNamespace(pyappify_version='1.0', get_version_list=Mock(return_value=[]))
-    card = UpdateCard('0.2.2', module)
-    try:
-        card._set_version_controls_visible(True)
-        card.resize(width, 200)
-        card.show()
-        label = card.status_label
-        for text in ('已是最新版本。', '点击检查更新'):
-            card._set_status(text)
-            qt.processEvents()
-            card.layout().activate()
-            qt.processEvents()
-            assert label.width() >= label.fontMetrics().horizontalAdvance(text)
-            assert label.heightForWidth(label.width()) <= label.fontMetrics().lineSpacing() * 1.5
-        card._set_status('检查失败：网络错误', error=True)
-        assert label.toolTip() == '检查失败：网络错误'  # The wrapper keeps the framework's error styling.
-    finally:
-        card.close()
-        card.deleteLater()
-        qt.processEvents()
-
-
-def test_quarantined_launcher_error_becomes_actionable_hint():
-    from src.runtime.startup import LAUNCHER_MISSING_HINT, install_update_compat, update_status_text
-    from ok.ui.qt.about.UpdateCard import UpdateCard
-    raw = ('检查更新失败：PyAppify executable was not found. Set PYAPPIFY_EXECUTABLE to an existing '
-           'executable or place <app_name>.exe between the working directory and the app root.')
-    assert update_status_text(raw) == LAUNCHER_MISSING_HINT
-    assert 'ok-zzz.exe' in LAUNCHER_MISSING_HINT and '安全软件' in LAUNCHER_MISSING_HINT
-    assert update_status_text('检查更新失败：网络错误') == '检查更新失败：网络错误'
-    qt = QApplication.instance() or QApplication([])
-    install_update_compat()
-    module = SimpleNamespace(pyappify_version='1.0', get_version_list=Mock(return_value=[]))
-    card = UpdateCard('0.2.2', module)
-    try:
-        card._set_version_controls_visible(True)
-        card._set_status(raw, error=True)
-        assert card.status_label.text() == LAUNCHER_MISSING_HINT
-        assert card.status_label.toolTip() == LAUNCHER_MISSING_HINT
-    finally:
-        card.close()
-        card.deleteLater()
-        qt.processEvents()

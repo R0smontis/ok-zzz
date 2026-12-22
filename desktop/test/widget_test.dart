@@ -101,6 +101,8 @@ void main() {
     final position = tester.state<ScrollableState>(logs).position;
     expect(position.pixels, position.maxScrollExtent);
     expect(find.text('截图方式'), findsNothing);
+    expect(find.text('通知'), findsNothing);
+    expect(find.text('游戏连接'), findsNothing);
     expect(find.text('前台模式').hitTestable(), findsOneWidget);
 
     pending = [
@@ -188,6 +190,51 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('About offers updates and repair only on standalone builds', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 760);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final state = fixture()..['updates'] = true;
+    state['status']['update'] = <String, dynamic>{
+      'current': 'v1.0.0',
+      'channel': 'manual',
+      'versions': ['v1.1.0', 'v1.0.0'],
+      'latest': 'v1.1.0',
+    };
+    final commands = <Data>[];
+    Future<Data> request(Data msg) async {
+      if (msg['action'] == 'updates') commands.add(msg);
+      return msg['action'] == 'init' ? state : state['status'];
+    }
+
+    await tester.pumpWidget(DesktopApp(request: request));
+    await tester.pumpAndSettle();
+    expect(find.text('通知'), findsNothing);
+    await tester.tap(find.text('关于').first);
+    await tester.pumpAndSettle();
+    final menus = find.byType(ComboBox<int>).hitTestable();
+    expect(menus, findsNWidgets(2));
+    expect(tester.getSize(menus.first), tester.getSize(menus.last));
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(commands.single['id'], 'check');
+    await tester.tap(find.text('修复安装'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(commands, hasLength(1));
+    await tester.tap(find.text('修复安装'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认'));
+    await tester.pumpAndSettle();
+    expect(commands.last['id'], 'repair');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('Settings open inline, save one option and switch theme', (
     tester,
@@ -461,6 +508,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('截图方式'), findsNothing);
+    expect(find.text('通知'), findsNothing);
+    expect(find.text('游戏连接'), findsOneWidget);
     for (final label in ['运行日志', '时间', '等级', '内容', '游戏窗口', '交互方式']) {
       expect(find.text(label), findsOneWidget);
     }
@@ -475,7 +524,7 @@ void main() {
       events.any((m) => m['action'] == 'interaction' && m['id'] == 'Pynput'),
       isTrue,
     );
-    for (final name in ['一条龙日常', '常驻助手', '任务', '调试', '通知', '设置', '关于']) {
+    for (final name in ['一条龙日常', '常驻助手', '任务', '调试', '设置', '关于']) {
       await tester.tap(find.text(name).first);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
@@ -490,6 +539,7 @@ void main() {
         );
       }
       if (name == '任务') {
+        expect(find.text('全部分类'), findsNothing);
         await shot('tasks');
         tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
         await tester.pumpAndSettle();

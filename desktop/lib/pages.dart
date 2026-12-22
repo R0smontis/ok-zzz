@@ -43,7 +43,7 @@ extension Pages on _Shell {
           212.0,
         );
         final logHeight =
-            (box.maxHeight - selectorHeight - (narrow ? 330 : 288)).clamp(
+            (box.maxHeight - selectorHeight - (narrow ? 268 : 226)).clamp(
               92.0,
               double.infinity,
             );
@@ -156,98 +156,86 @@ extension Pages on _Shell {
           ),
         );
         return _PageList('游戏连接', [
-          Panel([
-            Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              runSpacing: 10,
-              spacing: 12,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    glyph(WindowsIcons.system, size: 22),
-                    gap(12),
-                    const Text(
-                      '游戏连接',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-                Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    if (status['isolated'] == true)
-                      commandButton(
-                        '关闭游戏',
-                        locked
-                            ? null
-                            : () async {
-                                if (await ask(
-                                  context,
-                                  '关闭后台游戏',
-                                  '确认退出当前后台运行的绝区零？',
-                                ))
-                                  await command('closeGame');
-                              },
-                      ),
-                    actionButton(
-                      WindowsIcons.camera,
-                      '截图',
-                      connected ? () => command('screenshot') : null,
-                    ),
-                    actionButton(
-                      WindowsIcons.refresh,
-                      '刷新',
-                      busy || starting ? null : () => command('refresh'),
-                    ),
-                    actionButton(
-                      active ? WindowsIcons.pause : WindowsIcons.play,
-                      starting
-                          ? '正在启动'
-                          : active
-                          ? '暂停'
-                          : connected
-                          ? '开始'
-                          : '启动游戏',
-                      busy || starting
-                          ? null
-                          : () => command(active ? 'toggle' : 'connect'),
-                      primary: true,
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ], padding: 16),
-
-          gap(12),
-          section(
-            '运行日志',
-            SizedBox(
-              height: logHeight,
-              child: ValueListenableBuilder<List<Data>>(
-                valueListenable: log,
-                builder: (context, entries, _) => _LogTable(entries, logHeight),
-              ),
-            ),
-            end: caption.isEmpty
-                ? null
-                : Tooltip(
-                    message: caption,
-                    child: Text(
-                      caption,
-                      textAlign: TextAlign.right,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 13, color: ink(context)),
-                    ),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            runSpacing: 8,
+            spacing: 12,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    '运行日志',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
                   ),
+                  if (caption.isNotEmpty) ...[
+                    gap(14),
+                    Flexible(
+                      child: Text(
+                        caption,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, color: ink(context)),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if (status['isolated'] == true)
+                    commandButton(
+                      '关闭游戏',
+                      locked
+                          ? null
+                          : () async {
+                              if (await ask(
+                                context,
+                                '关闭后台游戏',
+                                '确认退出当前后台运行的绝区零？',
+                              ))
+                                await command('closeGame');
+                            },
+                    ),
+                  actionButton(
+                    WindowsIcons.camera,
+                    '截图',
+                    connected ? () => command('screenshot') : null,
+                  ),
+                  actionButton(
+                    WindowsIcons.refresh,
+                    '刷新',
+                    busy || starting ? null : () => command('refresh'),
+                  ),
+                  actionButton(
+                    active ? WindowsIcons.pause : WindowsIcons.play,
+                    starting
+                        ? '正在启动'
+                        : active
+                        ? '暂停'
+                        : connected
+                        ? '开始'
+                        : '启动游戏',
+                    busy || starting
+                        ? null
+                        : () => command(active ? 'toggle' : 'connect'),
+                    primary: true,
+                  ),
+                ],
+              ),
+            ],
+          ),
+
+          gap(10),
+          SizedBox(
+            height: logHeight,
+            child: ValueListenableBuilder<List<Data>>(
+              valueListenable: log,
+              builder: (context, entries, _) => _LogTable(entries, logHeight),
+            ),
           ),
           if (current != null &&
               (state(current)['info'] as Map? ?? {}).isNotEmpty)
@@ -640,17 +628,7 @@ extension Pages on _Shell {
   );
 
   Widget taskList() {
-    const groups = {
-      '战斗': ['charge_plan', 'notorious_hunt', 'shiyu_defense', 'life_on_line'],
-      '探索': ['withered_domain', 'lost_void', 'world_patrol', 'bagel'],
-      '日常': [
-        'suibian_temple',
-        'intel_board',
-        'commission_assistant',
-        'random_play',
-      ],
-      '工具': ['drive_disc_dismantle', 'redemption_code'],
-    };
+    final search = query.toLowerCase();
     final visible = tasks
         .where(
           (t) =>
@@ -658,13 +636,8 @@ extension Pages on _Shell {
               !t['debug'] &&
               t != daily &&
               (state(t)['enabled'] == true ||
-                  ((filter == '全部' || groups[filter]!.contains(t['app'])) &&
-                      (t['name'].toString().toLowerCase().contains(
-                            query.toLowerCase(),
-                          ) ||
-                          t['app'].toString().toLowerCase().contains(
-                            query.toLowerCase(),
-                          )))),
+                  t['name'].toString().toLowerCase().contains(search) ||
+                  t['app'].toString().toLowerCase().contains(search)),
         )
         .toList();
     return layout(
@@ -683,15 +656,6 @@ extension Pages on _Shell {
           Text(
             visible.length.toString() + ' 项',
             style: TextStyle(color: muted(context)),
-          ),
-          choice(
-            [
-              {'value': '全部', 'label': '全部分类'},
-              for (final g in groups.keys) {'value': g, 'label': g},
-            ],
-            filter,
-            (v) => filterTasks(category: v),
-            maxWidth: 120,
           ),
           SizedBox(
             width: 204,
@@ -963,27 +927,124 @@ extension Pages on _Shell {
     ]);
   }
 
-  Widget notifications() => layout('通知', [
-    for (final s in settings.where((s) => s['id'] == 'Notification')) ...[
-      settingGroup(s),
-      gap(12),
-    ],
-    if (rows(status['messages']).isEmpty)
-      const Panel([Center(child: Text('暂无通知'))]),
-    for (final m in rows(status['messages']))
-      Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: Panel([
-          line(
-            m['error'] ? WindowsIcons.bug : WindowsIcons.info,
-            m['title'],
-            end: Text(m['time']),
-          ),
-          gap(8),
-          Text(m['text']),
-        ]),
+  Widget updatePanel() {
+    final data = status['update'] as Data? ?? {};
+    final ready = data['ready'] == true;
+    final waiting = data['busy'] == true || busy;
+    final versions = List<String>.from(data['versions'] ?? const []);
+    final current = data['current'] ?? model['version'];
+    final target = versions.contains(updateTarget)
+        ? updateTarget
+        : data['latest'];
+    final progress = data['progress'] as num?;
+    Future<void> run(String action, {Data? args}) =>
+        command('updates', id: action, args: args);
+    return Panel([
+      line(
+        WindowsIcons.refresh,
+        '自动更新',
+        end: choice(
+          [
+            {'label': '关闭', 'value': 'manual'},
+            {'label': '仅正式版', 'value': 'stable'},
+            {'label': '含预发布版', 'value': 'beta'},
+          ],
+          data['channel'],
+          waiting || ready ? null : (v) => run('channel', args: {'value': v}),
+          width: 152,
+        ),
       ),
-  ], commands: commandButton('清空', () => command('clear')));
+      gap(12),
+      Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 8,
+        children: [
+          Text('当前版本 $current'),
+          if (!ready)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                commandButton(
+                  '修复安装',
+                  waiting
+                      ? null
+                      : () async {
+                          if (await ask(context, '修复安装', '重新下载当前版本并保留用户配置？')) {
+                            await run('repair');
+                          }
+                        },
+                ),
+                commandButton('检查更新', waiting ? null : () => run('check')),
+              ],
+            ),
+        ],
+      ),
+      if (data['text'] != null) ...[
+        gap(12),
+        Text(
+          data['text'],
+          style: TextStyle(
+            color: data['error'] == true ? Colors.red : muted(context),
+          ),
+        ),
+      ],
+      if (data['busy'] == true) ...[
+        gap(10),
+        ProgressBar(value: progress == null ? null : progress.toDouble() * 100),
+      ],
+      if (!ready && versions.isNotEmpty) ...[
+        gap(12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          alignment: WrapAlignment.end,
+          children: [
+            choice(
+              [
+                for (final version in versions)
+                  {'label': version, 'value': version},
+              ],
+              target,
+              waiting ? null : selectUpdate,
+              width: 152,
+            ),
+            commandButton(
+              '下载版本',
+              waiting || target == null || target == current
+                  ? null
+                  : () async {
+                      if (await ask(context, '下载版本', '下载 $target？')) {
+                        await run('download', args: {'version': target});
+                      }
+                    },
+              primary: true,
+            ),
+          ],
+        ),
+      ],
+      if (ready) ...[
+        gap(10),
+        Align(
+          alignment: Alignment.centerRight,
+          child: commandButton(
+            '重启并安装',
+            locked || waiting
+                ? null
+                : () async {
+                    if (await ask(context, '安装更新', '关闭助手并安装，完成后自动重启？')) {
+                      await run('install');
+                    }
+                  },
+            primary: true,
+          ),
+        ),
+      ],
+    ], padding: 16);
+  }
+
   Widget about() => layout('关于', [
     Panel([
       Row(
@@ -994,41 +1055,13 @@ extension Pages on _Shell {
             'ok-zzz',
             style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
           ),
-          const Spacer(),
-          if (model['launcher'] == true)
-            commandButton('打开启动器', locked ? null : () => command('launcher')),
         ],
       ),
     ]),
-    if (model['updates'] == true) ...[
-      group('检查更新'),
-      Panel([
-        line(
-          WindowsIcons.refresh,
-          status['update']?['text'] ?? '当前版本 ' + model['version'],
-          end: Wrap(
-            spacing: 8,
-            children: [
-              for (final beta in [false, true])
-                commandButton(
-                  beta ? '含预发布版' : '正式版',
-                  status['update']?['busy'] == true
-                      ? null
-                      : () => command('updates', args: {'prerelease': beta}),
-                ),
-            ],
-          ),
-        ),
-        if ((status['update']?['notes'] ?? '').isNotEmpty) ...[
-          gap(12),
-          Text(status['update']['notes']),
-        ],
-      ]),
-    ],
+    if (model['updates'] == true) ...[group('应用更新'), updatePanel()],
     group('项目与支持'),
     for (final pair in const {
       'github': '项目主页',
-      'download': '下载更新',
       'faq': '问题反馈',
       'ok-script': 'ok-script',
     }.entries)

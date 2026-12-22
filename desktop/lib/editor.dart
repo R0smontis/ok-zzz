@@ -302,7 +302,7 @@ class _Editor extends State<Editor> {
   String stringify(dynamic v) =>
       v is List || v is Map ? jsonEncode(v) : v?.toString() ?? '';
 
-  Widget control(Data f) {
+  Widget control(Data f, double? menuWidth) {
     final key = f['key'] as String;
     final value = values[key], items = rows(bagelChoices[key] ?? f['choices']);
     void update(dynamic v) {
@@ -323,6 +323,7 @@ class _Editor extends State<Editor> {
         value,
         loadingChoices ? null : update,
         showState: instant,
+        width: instant ? (menuWidth ?? 136.0).clamp(136.0, 192.0) : menuWidth,
       );
     if (value is num)
       return SizedBox(
@@ -561,7 +562,7 @@ class _Editor extends State<Editor> {
     }
   }
 
-  Widget option(Data f) {
+  Widget option(Data f, double? menuWidth) {
     if ([
       'charge_plans',
       'ordered_choices',
@@ -575,19 +576,32 @@ class _Editor extends State<Editor> {
     if (multiline)
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [Text(f['label']), gap(6), control(f)],
+        children: [Text(f['label']), gap(6), control(f, menuWidth)],
       );
     return Row(
       children: [
         Expanded(child: Text(f['label'])),
         gap(8),
-        control(f),
+        control(f, menuWidth),
       ],
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final shown = fields.where(visible).toList();
+    final menuWidth = _formMenuWidth(
+      context,
+      shown
+          .where(
+            (f) => ![
+              'ordered_choices',
+              'bagel_clean_steps',
+              'charge_plans',
+            ].contains(f['type']),
+          )
+          .map((f) => rows(bagelChoices[f['key']] ?? f['choices'])),
+    );
     final form = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -607,13 +621,13 @@ class _Editor extends State<Editor> {
             ),
           ),
 
-        for (final f in fields.where(visible))
+        for (final f in shown)
           Container(
             key: ValueKey(f['key']),
             constraints: BoxConstraints(minHeight: instant ? 56 : 48),
             alignment: Alignment.centerLeft,
             padding: const EdgeInsets.symmetric(vertical: 6),
-            child: option(f),
+            child: option(f, menuWidth),
           ),
         if (error.isNotEmpty)
           InfoBar(title: Text(error), severity: InfoBarSeverity.error),
@@ -755,6 +769,10 @@ class _PlanEditor extends State<PlanEditor> {
       if (rows(choices['level']).isNotEmpty)
         'notorious_hunt_buff_num': '狩猎增益编号',
     };
+    final menuWidth = _formMenuWidth(
+      context,
+      labels.keys.map((key) => rows(choices[key])),
+    );
     return _dailyDialog(
       title: Text(widget.hunt ? '狩猎计划' : '刷本计划'),
       content: Column(
@@ -771,20 +789,26 @@ class _PlanEditor extends State<PlanEditor> {
                   children: [
                     Expanded(child: Text(e.value)),
                     if (rows(choices[e.key]).isNotEmpty)
-                      choice(rows(choices[e.key]), row[e.key], (v) {
-                        row[e.key] = v;
-                        if (e.key == 'double_fallback' && v != '等体力单倍') {
-                          row['fallback_single_runs'] = 0;
-                        }
-                        if ([
-                          'category_name',
-                          'mission_type_name',
-                        ].contains(e.key)) {
-                          load(row, e.key);
-                        } else {
-                          setState(() {});
-                        }
-                      }, maxWidth: 248)
+                      choice(
+                        rows(choices[e.key]),
+                        row[e.key],
+                        (v) {
+                          row[e.key] = v;
+                          if (e.key == 'double_fallback' && v != '等体力单倍') {
+                            row['fallback_single_runs'] = 0;
+                          }
+                          if ([
+                            'category_name',
+                            'mission_type_name',
+                          ].contains(e.key)) {
+                            load(row, e.key);
+                          } else {
+                            setState(() {});
+                          }
+                        },
+                        width: menuWidth,
+                        maxWidth: 248,
+                      )
                     else
                       SizedBox(
                         width: 136,

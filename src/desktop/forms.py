@@ -5,27 +5,14 @@ from src.tasks.app_option_ui import OPTION_LABELS, option_schema
 
 LABELS = {
     **OPTION_LABELS, 'Game Hotkey Config': '游戏按键', 'Basic Options': '基本设置',
-    'Notification': '通知渠道', 'App Launcher': '启动器',
     'Auto Start Game When App Starts': '打开助手时启动游戏',
     'Minimize Window to System Tray when Closing': '关闭窗口时最小化到托盘',
     'Mute Game while in Background': '后台游戏静音', 'Auto Resize Game Window': '自动调整游戏窗口',
     'Exit App when Game Exits': '游戏退出后关闭助手', 'Use DirectML': 'DirectML 加速',
     'Trigger Interval': '常驻助手检测间隔（毫秒）', 'Start/Stop': '启动和暂停快捷键',
-    'Kill Launcher After Start': '启动后关闭启动器', 'Launch with DX11': '使用 DX11 启动',
+    'Launch with DX11': '使用 DX11 启动',
     'Dodge Key': '闪避', 'Normal Attack Key': '普通攻击', 'Special Attack Key': '特殊技',
     'Ultimate Key': '终结技', 'Switch Agent Key': '切换角色',
-    'Telegram Bot Token': 'Telegram 机器人令牌', 'Telegram Chat ID': 'Telegram 聊天 ID',
-    'Enterprise WeChat Webhook URL': '企业微信 Webhook 地址',
-    'QQ Bot API App ID': 'QQ 机器人应用 ID', 'QQ Bot API Token': 'QQ 机器人令牌',
-    'QQ Bot API Channel ID': 'QQ 机器人频道 ID',
-    'System Notification': '系统通知', 'Discord Notification': 'Discord 通知',
-    'Telegram Notification': 'Telegram 通知', 'QQ Desktop Notification (Not Reliable)': 'QQ 桌面通知',
-    'WeChat Desktop Notification (Not Reliable)': '微信桌面通知', 'QQ Desktop Nickname': 'QQ 昵称',
-    'WeChat Desktop Nickname': '微信昵称', 'QQ Bot API Notification': 'QQ 机器人通知',
-    'Enterprise WeChat Webhook Notification': '企业微信通知', 'Auto Update': '自动更新',
-    'Manual Update': '手动更新', 'Automatic Update(Release Only)': '自动更新正式版',
-    'Auto Start {app_name}': '登录 Windows 时启动 ok-zzz',
-    'Automatic Update (Pre-release)': '自动更新预发布版',
     'Yes': '启用', 'No': '禁用', 'Auto': '自动', 'None': '无',
 }
 
@@ -40,11 +27,8 @@ def bagel_choices(config):
 
 def fields(owner, values):
     result = []
-    defaults = owner.default_config
-    if getattr(owner, 'name', '') == 'App Launcher':
-        defaults = {key: values.get_default(key) for key in values}
-    for key, default in defaults.items():
-        if key.startswith('_') or key == 'Launcher':
+    for key, default in owner.default_config.items():
+        if key.startswith('_') or key in ('Launcher', 'Kill Launcher After Start'):
             continue
         schema = (owner.config_type or {}).get(key) or {}
         if not isinstance(schema, dict):

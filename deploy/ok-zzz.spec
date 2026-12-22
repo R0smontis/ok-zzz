@@ -34,38 +34,23 @@ hiddenimports = (
     + collect_submodules('onedragon')
     + collect_submodules('zzz_od')
     + collect_submodules('onnxocr')
+    + collect_submodules('ok', filter=lambda name: not name.startswith(('ok.test', 'ok.web')))
     + ['onnxocr.onnx_paddleocr', 'vgamepad', 'win32timezone']
 )
 
-# 应用配置：只带模板/路线/战斗配置，排除测试产生的运行时实例目录
-config_datas = []
-for root, dirs, files in os.walk(os.path.join(ROOT, 'config')):
-    rel = os.path.relpath(root, ROOT)
-    parts = rel.split(os.sep)
-    # 排除运行时目录 config/{NN}/ 与运行时单文件
-    if len(parts) >= 2 and parts[1].isdigit():
-        dirs[:] = []
-        continue
-    runtime_files = {'one_dragon.yml', 'game.yml', 'battle_assistant.yml',
-                     'model.yml', 'env.yml', 'redemption_codes.yml'}
-    for f in files:
-        if not f.endswith(('.yml', '.yaml')):
-            continue
-        if len(parts) == 1 and f in runtime_files:
-            continue  # config 根目录的运行时用户配置
-        config_datas.append((os.path.join(root, f), rel))
-
+# Never distribute local accounts, saved routes or other untracked working files.
+import subprocess
+tracked = subprocess.check_output(
+    ['git', 'ls-files', '-z', '--', 'config', 'assets', 'i18n', 'icons'], cwd=ROOT,
+).decode('utf8').split('\0')
+resources = [(os.path.join(ROOT, f), os.path.dirname(f)) for f in tracked if f]
 datas = [
-    (os.path.join(ROOT, 'assets'), 'assets'),
-    (os.path.join(ROOT, 'i18n'), 'i18n'),
-    (os.path.join(ROOT, 'icons'), 'icons'),
-    (os.path.join(ROOT, 'pyappify.yml'), '.'),
     (os.path.join(ROOT, 'LICENSE'), '.'),
     (os.path.join(ROOT, 'THIRD_PARTY_NOTICES.md'), '.'),
     (os.path.join(ROOT, 'README.md'), '.'),
     (os.path.join(ROOT, 'docs/live-debug.md'), 'docs'),
     (os.path.join(ROOT, 'docs/character-templates-claret-roxy.md'), 'docs'),
-] + config_datas + collect_data_files('vgamepad') \
+] + resources + collect_data_files('vgamepad') \
     + collect_data_files('onnxocr') \
     + collect_data_files('ok')
 
@@ -90,7 +75,7 @@ runtime_datas = []
 for item in a.datas:
     destination, source, kind = item
     first = destination.replace('\\', '/').split('/')[0]
-    if first in ('assets', 'config', 'i18n', 'icons', 'docs', 'pyappify.yml',
+    if first in ('assets', 'config', 'i18n', 'icons', 'docs',
                  'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md') \
             and os.path.commonpath([ROOT, os.path.abspath(source)]) == ROOT:
         project_resources.append(item)
@@ -114,7 +99,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,  # GUI 子系统：启动时不创建黑色 CMD 窗口，诊断保留到日志文件。
-    icon=None,
+    icon=os.path.join(ROOT, 'desktop/windows/runner/resources/app_icon.ico'),
 )
 coll = COLLECT(
     exe,

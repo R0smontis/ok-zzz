@@ -31,17 +31,16 @@
 | 运行形态 | `<运行目录>` 路径 |
 | --- | --- |
 | 源码直接运行 | 项目根目录（如 `D:\ok-zzz-dev`） |
-| PyAppify 在线更新安装版 | `<安装目录>\data\apps\ok-zzz\working`（如 `D:\ok-zzz\data\apps\ok-zzz\working`） |
-| 旧独立冻结版（0.1.x / PyInstaller） | `%LOCALAPPDATA%\ok-zzz` |
+| Windows 独立版 | `%LOCALAPPDATA%\ok-zzz` |
 
 安装包不附带源码树的 `tools/` 目录；在源码环境运行 `tools/live_debug.py`（或 `python main.py --live-client`），把 `--root` 指向目标实例的 `<运行目录>` 即可连接：
 
 ```powershell
 # 查看实时状态、抓取单帧 PNG、读取事件流、导出完整现场包
-python tools/live_debug.py --root D:\ok-zzz\data\apps\ok-zzz\working status
-python tools/live_debug.py --root D:\ok-zzz\data\apps\ok-zzz\working frame D:\Temp\live-frame.png
-python tools/live_debug.py --root D:\ok-zzz\data\apps\ok-zzz\working events
-python tools/live_debug.py --root D:\ok-zzz\data\apps\ok-zzz\working bundle D:\Temp\live-bundle
+python tools/live_debug.py --root "$env:LOCALAPPDATA\ok-zzz" status
+python tools/live_debug.py --root "$env:LOCALAPPDATA\ok-zzz" frame D:\Temp\live-frame.png
+python tools/live_debug.py --root "$env:LOCALAPPDATA\ok-zzz" events
+python tools/live_debug.py --root "$env:LOCALAPPDATA\ok-zzz" bundle D:\Temp\live-bundle
 ```
 
 `frame` 和 `bundle` 的截图与同名 JSON 使用同一个帧 ID。若画面已被淘汰或截取时窗口已改变，命令会报错，不会改存更新的画面。
@@ -53,7 +52,7 @@ python tools/live_debug.py --root D:\ok-zzz\data\apps\ok-zzz\working bundle D:\T
 ```
 
 ```powershell
-python tools/live_debug.py --root D:\ok-zzz\data\apps\ok-zzz\working command @D:\Temp\command.json
+python tools/live_debug.py --root "$env:LOCALAPPDATA\ok-zzz" command @D:\Temp\command.json
 ```
 
 ---

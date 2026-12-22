@@ -1,6 +1,31 @@
 import sys
 
 if __name__ == '__main__':
+    if getattr(sys, 'frozen', False) and sys.argv[1:2] == ['--apply-update']:
+        from src.desktop.updates import complete_update
+        raise SystemExit(complete_update(int(sys.argv[2]), sys.argv[3] == '1'))
+    if getattr(sys, 'frozen', False) and sys.argv[1:2] == ['--verify-update']:
+        from pathlib import Path
+        from src.runtime.startup import ensure_output_streams
+        import os
+        ensure_output_streams(os.devnull)
+        try:
+            from src.config import version
+            from src.desktop.host import executable
+            from src.desktop.updates import MARKER
+            import ok
+            import cv2
+            import onnxruntime
+            ui = executable().parent
+            for name in ('flutter_windows.dll', 'file_selector_windows_plugin.dll', 'data/app.so', 'data/icudtl.dat'):
+                if not (ui / name).is_file():
+                    raise FileNotFoundError(name)
+            tag = Path(sys.executable).with_name(MARKER).read_text(encoding='utf8').strip()
+            raise SystemExit(0 if tag == 'v' + version.lstrip('v') else 1)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            raise SystemExit(1)
     from src.runtime.performance_policy import configure_native_threads
     configure_native_threads()
     from src.runtime.startup import ensure_output_streams, prepare_runtime_directory, prepare_source_directory

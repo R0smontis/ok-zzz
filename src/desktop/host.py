@@ -1,4 +1,4 @@
-"""The Python launcher owns the task engine and a single, local Flutter client."""
+"""The desktop application owns the task engine and a single, local Flutter client."""
 import json
 import logging
 import os
@@ -63,7 +63,13 @@ def create_engine(config):
     config.pop('gui', None)
     language = appearance()['language']
     config.update(locale=QLocale.system().name() if language == 'Auto' else language, use_gui=False)
-    return app, OK(config)
+    engine = OK(config)
+    # Keep local diagnostics on the framework signal without dispatching to external channels.
+    headless = engine.headless_app
+    if headless.notification_manager is not None:
+        headless.notification_manager.stop()
+        headless.notification_manager = None
+    return app, engine
 
 
 def run(config):
@@ -72,7 +78,7 @@ def run(config):
     exe = executable()
     app, engine = create_engine(config)
     done = threading.Event()
-    process = None
+    process = bridge = None
     try:
         bridge = Desktop(engine)
         with socket.socket() as server:
@@ -86,7 +92,7 @@ def run(config):
             engine.start_runtime()
             timer = QTimer()
             def tick():
-                if done.is_set() or engine.exit_event.is_set() or process.poll() is not None:
+                if bridge.updates.restart or done.is_set() or engine.exit_event.is_set() or process.poll() is not None:
                     app.quit()
                 else:
                     bridge.hotkey()
@@ -101,3 +107,5 @@ def run(config):
                 process.wait(2)
             except subprocess.TimeoutExpired:
                 process.terminate()
+        if bridge is not None:
+            bridge.updates.close()

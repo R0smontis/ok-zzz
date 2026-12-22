@@ -51,7 +51,10 @@ bool FlutterWindow::OnCreate() {
       &flutter::StandardMethodCodec::GetInstance());
   channel.SetMethodCallHandler([this](const auto& call, auto result) {
     auto flag = std::get_if<bool>(call.arguments());
-    if (call.method_name() == "tray" && flag) {
+    if (call.method_name() == "theme") {
+      SetThemeMode(flag ? (*flag ? 1 : 0) : -1);
+      result->Success();
+    } else if (call.method_name() == "tray" && flag) {
       close_to_tray_ = *flag;
       result->Success();
     } else {

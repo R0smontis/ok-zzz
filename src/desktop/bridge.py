@@ -1,6 +1,5 @@
 """Desktop operations on ok-script's headless task manager."""
 import base64
-from collections import deque
 from datetime import datetime
 import logging
 import os
@@ -12,6 +11,7 @@ from types import SimpleNamespace
 
 from ok import og
 from ok.core.events import communicate
+from src.desktop.updates import Updates
 from src.desktop.appearance import appearance, save_appearance
 from src.desktop.forms import LABELS, RouteEditor, bagel_choices, fields, plan, save
 from src.live.runtime import GuiCalls, GameRuntime
@@ -55,12 +55,11 @@ class Desktop:
         self.manager = engine.device_manager
         self.tasks = {type(t).__name__: t for t in self.executor.get_all_tasks()}
         self.options = {name: (owner, values) for name, values, owner in
-                        engine.global_config.get_all_visible_configs() if owner}
+                        engine.global_config.get_all_visible_configs() if owner and name not in ('Notification', 'App Launcher')}
         self.editors = {}
         self.routes = None
-        self.update_info = {}
+        self.updates = Updates(engine.config['version'], engine.exit_event)
         self.exporting = False
-        self.messages = deque(maxlen=50)
         self.gui = GuiCalls()
         self.live = None
         self.down = False
@@ -70,8 +69,8 @@ class Desktop:
             lambda finished, error, *_: self.notify(error, '启动失败', True) if finished and error else None)
 
     def notify(self, message, title=None, error=False, tray=False, show_tab=None, params=None, images=None):
-        self.messages.appendleft(dict(title=title or ('错误' if error else '通知'), error=bool(error),
-                                      text=str(message), time=datetime.now().strftime('%H:%M:%S')))
+        logging.getLogger('ok').log(logging.ERROR if error else logging.INFO,
+                                    '%s%s', f'{title} · ' if title else '', message)
         if error:
             from src.tasks.error_report_ui import record_notification
             record_notification(message, title, images)
@@ -98,8 +97,6 @@ class Desktop:
                     fields=fields(t, t.config))
 
     def init(self):
-        import pyappify
-        from src.runtime.startup import supports_online_updates
         from zzz_od.application.app_options_data import APP_OPTIONS
         from src.tasks.plan_model import app_has_settings
         return dict(appearance=appearance(), tasks=[self.task(k, t) for k, t in self.tasks.items()],
@@ -107,8 +104,7 @@ class Desktop:
                            and o.get('app_id') and app_has_settings(o['app_id'])},
                     settings=[dict(id=k, name=LABELS.get(k, k), fields=fields(*v))
                               for k, v in self.options.items()],
-                    version=self.engine.config['version'], launcher='App Launcher' in self.options,
-                    updates=supports_online_updates(pyappify),
+                    version=self.engine.config['version'], updates=self.updates.installed,
                     links=self.engine.config['links']['default'], status=self.status())
 
     def status(self, preview=False):
@@ -135,7 +131,7 @@ class Desktop:
                                     connected=d.get('connected')) for d in m.get_devices() if d.get('device') == 'windows'],
                       capture=capture,
                       interaction=m.config.get('interaction') or 'BackgroundGamepad',
-                      exporting=self.exporting, update=self.update_info, messages=list(self.messages.copy()))
+                      exporting=self.exporting, update=self.updates.status())
         if self.live and self.live.started:
             status = self.live.status()
             result.update(live=True, control=status['control'], captureError=status['capture_error'])
@@ -145,29 +141,6 @@ class Desktop:
                 except ValueError as exc:
                     result['captureError'] = str(exc)
         return result
-
-    def check_updates(self, prerelease):
-        import pyappify
-        from src.runtime.startup import supports_online_updates, update_status_text
-        if not supports_online_updates(pyappify) or self.update_info.get('busy'):
-            return
-        self.update_info = dict(busy=True, text='正在检查更新')
-
-        def check():
-            try:
-                versions = pyappify.get_version_list(release_only=not prerelease, exit_event=self.engine.exit_event)
-                if not versions:
-                    self.update_info = dict(text='暂无可用版本')
-                    return
-                latest = versions[0]
-                version = latest['version']
-                notes = latest.get('update_note') or ''
-                text = '已是最新版本' if version == self.engine.config['version'] else f'可用版本 {version}'
-                self.update_info = dict(text=text, notes='\n'.join(notes) if isinstance(notes, list) else str(notes))
-            except Exception as exc:
-                self.update_info = dict(text=update_status_text(str(exc)))
-
-        threading.Thread(target=check, name='CheckUpdates', daemon=True).start()
 
     def export_logs(self):
         from ok.util.file import get_downloads_folder
@@ -313,11 +286,22 @@ class Desktop:
             os.startfile(folder)
         elif action == 'link':
             os.startfile(self.engine.config['links']['default'][key])
-        elif action == 'updates':
-            self.check_updates(msg.get('prerelease', False))
-        elif action == 'launcher' and 'App Launcher' in self.options:
-            import pyappify
-            pyappify.show_pyappify()
+        elif action == 'updates' and self.updates.installed:
+            if key == 'channel':
+                self.updates.set_channel(msg['value'])
+            elif key == 'install':
+                if (not self.executor.paused or self.start.starting or self.executor.current_task
+                        or any(task.enabled for task in self.tasks.values()) or self.live and self.live.started):
+                    raise ValueError('请先停止任务和监控')
+                self.updates.apply(True)
+            elif key == 'repair':
+                self.updates.start(self.updates.current)
+            elif key == 'download':
+                self.updates.start(msg['version'])
+            elif key == 'check':
+                self.updates.start()
+            else:
+                raise ValueError('未知更新操作')
         elif action in ('monitor', 'endMonitor', 'gamepad', 'messages', 'release'):
             self.monitor(action)
         elif action == 'screenshot':
@@ -343,8 +327,6 @@ class Desktop:
                 raise ValueError('暂无错误记录')
             archive = build_report(failure, Path.cwd(), version=self.engine.config['version'])
             os.startfile(Path(archive).parent)
-        elif action == 'clear':
-            self.messages.clear()
         else:
             raise ValueError('未知操作')
         return self.status()

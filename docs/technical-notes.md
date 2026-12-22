@@ -56,8 +56,8 @@ src/
   onedragon/           # 一条龙底层框架子集（画面区域/模板匹配/CV 流水线缓存/条件引擎）
 assets/  config/       # 画面 YAML、模板图、内置 ONNX 模型、战斗 DSL 配置
 tests/                 # 隔离运行目录的离线回归与仓库卫生测试；fixtures/ 为实机截图
-tools/                 # 模型下载、任务选项生成器（gen_app_tasks.py）、实时调试入口、launcher/ 启动器构建补丁、port/ 移植脚本
-deploy/                # 可选：手工 PyInstaller/NSIS 独立打包配置（正式发布走 PyAppify）
+tools/                 # 模型下载、任务选项生成器（gen_app_tasks.py）、实时调试入口、独立版构建脚本、port/ 移植脚本
+deploy/                # PyInstaller 和 NSIS 独立打包配置
 ```
 
 - **资产与许可来源**：`tools/port/fetch_onedragon_assets.py` 用于从上游一条龙仓库拉取画面定义、战斗配置与模板资产；移植范围与第三方组件许可详见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
@@ -198,8 +198,8 @@ deploy/                # 可选：手工 PyInstaller/NSIS 独立打包配置（�
 「全局设置 → 阶段超时检测」默认开启（阈值默认 300 秒，范围 30～7200 秒；自动打包默认关闭）。独立低频监控线程在操作节点停留超时后（即使执行线程阻塞也能触发，同一节点只报一次）：
 
 1. 在 `debug/stalls/<时间>/` 保存脱敏后的运行状态快照、全线程调用栈与最近日志（含 `runtime.log`）。
-2. 发送带当前画面的程序错误通知，并尝试启动 60 秒诊断录制（已有录制时不打断）。
-3. 开启自动打包时生成与「发送错误报告」一致的 ZIP。监控**只记录与通知，不会自动停止任务或向游戏发送输入**。
+2. 在本地记录错误和当前画面，并尝试启动 60 秒诊断录制（已有录制时不打断）。
+3. 开启自动打包时生成与「发送错误报告」一致的 ZIP。监控**只记录诊断信息，不会自动停止任务或向游戏发送输入**。
 
 ### 实时调试与游戏控制
 
@@ -211,7 +211,6 @@ deploy/                # 可选：手工 PyInstaller/NSIS 独立打包配置（�
 
 - **管理员权限匹配**：启动 `ok-zzz` 默认不要求管理员权限；但若《绝区零》以管理员身份运行，Windows UIPI 会拦截普通权限进程发出的窗口消息与输入，`ok-zzz` 也必须以管理员身份运行。
 - **ViGEmBus 驱动蓝屏风险**：上游 ViGEmBus `1.21.442` 已停止维护，存在客户端异常断开或开关机阶段的内核空指针缺陷（BSOD `0x50`）。`ok-zzz` 仅在实际使用后台手柄时连接驱动，并在正常退出或系统注销/关机时主动移除虚拟手柄——**请勿用任务管理器强杀 `ok-zzz` 进程**。UU 远程、MuMu 远程、Parsec 等常驻连接 ViGEmBus 的软件在不用手柄功能时建议关闭开机自启。
-- **杀毒软件误报启动器**：安装目录下的原生启动器 `ok-zzz.exe` 可能被 Windows Defender 误报隔离（常见签名 `Trojan:Win32/Bearfoos.A!ml`），表现为检查更新提示未找到启动器；恢复文件并将安装目录加入安全中心排除项即可。
 
 ---
 
@@ -238,21 +237,17 @@ python main.py --check-package          # 离线自检依赖、资源、UI 控�
 python tools/gen_app_tasks.py --check   # 校验生成的任务选项文件无漂移
 ```
 
-### 发布流程（PyAppify）
+### 独立版构建与发布
 
-分支选择、版本准备、验收和失败恢复见[开发与发布规范](../CONTRIBUTING.md)。`.github/workflows/build.yml` 只在推送版本标签时发布。测试版不会推送给仅自动更新正式版的用户，可在「关于」手动切换，或选择「自动含测试版」。
-
-1. **Run tests**：安装 ViGEmBus、锁定依赖与开发依赖，运行全量离线回归。
-2. **Synchronize update repository**：按 `deploy.txt` 与 `.update_repo_gitignore` 将运行时代码与资源同步到 `ok-zzz-update` 仓库并打标签（启动器在线更新从此拉取，工作目录位于 `<安装目录>/data/apps/ok-zzz/working`）。
-3. **Build launcher and installers**：运行 `tools/launcher/build.ps1` 编译固定版本 PyAppify 1.2.3，再生成 `ok-zzz-win32-Global-setup.exe`、`ok-zzz-win32-online-setup.exe`、`ok-zzz-win32.zip` 与 `win32_sha256.txt`。完整安装包内置本次标签对应的应用；在线安装包首次安装仍默认选择最新正式版。
-4. **Publish GitHub release**：上传安装包并读取 `docs/releases/<标签>.md` 作为更新说明，不再直接将英文提交标题作为发布正文。注意：在线更新只替换 `working/` 下的 Python 工作目录，原生启动器 `ok-zzz.exe` 本身的改动需覆盖启动器或运行新版安装包生效。
-
-### 可选：离线独立打包（PyInstaller / NSIS）
-
-`deploy/` 保留了旧版单机冻结打包配置，仅供无 PyAppify 环境手工验证（冻结版运行目录位于 `%LOCALAPPDATA%/ok-zzz`，不含在线更新服务）：
+分支、标签和失败恢复见[开发与发布规范](../CONTRIBUTING.md)。Windows x64 使用 Python 3.12、Flutter、Visual Studio C++ 桌面工具与 NSIS 3。在独立构建环境中运行以下命令。
 
 ```powershell
-python -m PyInstaller --noconfirm deploy/ok-zzz.spec
-& ./dist/ok-zzz/ok-zzz.exe --check-package
-makensis /DAPP_VERSION=0.2.15 /DBUILD_TAG=v0.2.15 "%CD%\deploy\ok-zzz.nsi"
+python -m pip install --no-deps -r requirements.lock.txt
+python -m pip install pyinstaller==6.22.3
+./tools/build_desktop.ps1
+./tools/build_standalone.ps1 -MakeNSIS "${env:ProgramFiles(x86)}/NSIS/makensis.exe"
 ```
+
+`deploy/ok-zzz.spec` 只收集已跟踪的项目资源和指定的文档。安装程序在当前用户下创建指向 `app/ok-zzz.exe` 的快捷方式。用户配置与运行资源位于 `%LOCALAPPDATA%\ok-zzz`。在隔离目录测试时使用 `/S /PORTABLE /D=<绝对目录>`，最后一项指定目录并跳过系统注册和快捷方式。
+
+桌面应用从本仓库 GitHub Releases 选择符合通道的更新，通过 API 返回的大小和 SHA-256 校验 ZIP，检查解压路径、版本和程序依赖。Windows 会锁定运行中的程序，因此由新版本自身在原进程退出后替换 `app` 目录。激活后的自检失败时恢复原目录。自动更新在正常退出时安装，手动更新和修复由用户确认重启。

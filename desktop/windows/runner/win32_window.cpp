@@ -228,6 +228,7 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
+    case WM_SETTINGCHANGE:
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);
       return 0;
@@ -287,6 +288,11 @@ void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
 }
 
+void Win32Window::SetThemeMode(int mode) {
+  theme_mode_ = mode;
+  UpdateTheme(GetHandle());
+}
+
 void Win32Window::UpdateTheme(HWND const window) {
   DWORD light_mode;
   DWORD light_mode_size = sizeof(light_mode);
@@ -295,9 +301,18 @@ void Win32Window::UpdateTheme(HWND const window) {
                                RRF_RT_REG_DWORD, nullptr, &light_mode,
                                &light_mode_size);
 
-  if (result == ERROR_SUCCESS) {
-    BOOL enable_dark_mode = light_mode == 0;
-    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                          &enable_dark_mode, sizeof(enable_dark_mode));
+  BOOL dark = theme_mode_ < 0 ? result == ERROR_SUCCESS && light_mode == 0
+                              : theme_mode_ == 1;
+  if (FAILED(DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                                   &dark, sizeof(dark)))) {
+    // Windows 10 prior to build 18985 used attribute 19.
+    DwmSetWindowAttribute(window, 19, &dark, sizeof(dark));
+  }
+  // Windows 10 caches caption colors until a non-client activation change.
+  // Repaint without taking focus from another window.
+  if (IsWindowVisible(window)) {
+    const BOOL active = GetForegroundWindow() == window;
+    SendMessage(window, WM_NCACTIVATE, !active, 0);
+    SendMessage(window, WM_NCACTIVATE, active, 0);
   }
 }

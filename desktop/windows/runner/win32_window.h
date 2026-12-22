@@ -56,6 +56,7 @@ class Win32Window {
   RECT GetClientArea();
 
  protected:
+  void SetThemeMode(int mode);
   // Processes and route salient window messages for mouse handling,
   // size change and DPI. Delegates handling of these to member overloads that
   // inheriting classes can handle.
@@ -88,7 +89,8 @@ class Win32Window {
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
 
   // Update the window frame's theme to match the system theme.
-  static void UpdateTheme(HWND const window);
+  void UpdateTheme(HWND const window);
+  int theme_mode_ = -1;
 
   bool quit_on_close_ = false;
 

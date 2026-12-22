@@ -129,7 +129,7 @@ def _locked():
 
 
 def test_user_lock_is_complete_for_a_no_deps_install():
-    """pyappify installs the lock with --no-deps, so every runtime dependency must be locked itself."""
+    """The standalone build installs the lock with --no-deps, so every runtime dependency must be locked itself."""
     import importlib.metadata as md
     from packaging.requirements import Requirement
     from packaging.utils import canonicalize_name
@@ -164,4 +164,7 @@ def test_unused_heavy_packages_stay_out_of_the_user_lock():
                     'opencv-contrib-python'):
         assert package not in locked, f'{package} 不应进入用户锁文件（见 requirements.txt 说明）'
     assert 'pyside6-essentials' in locked and 'opencv-python' in locked
-    assert '--no-deps' in (ROOT / 'pyappify.yml').read_text(encoding='utf-8')
+    workflow = (ROOT / '.github/workflows/build.yml').read_text(encoding='utf-8')
+    assert 'pip install --no-deps -r requirements.lock.txt' in workflow
+    assert 'build_standalone.ps1' in workflow
+    assert 'pyappify-action' not in workflow

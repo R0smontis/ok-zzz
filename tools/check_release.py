@@ -1,4 +1,4 @@
-"""发布前检查。只读源码与公开更新仓库，不加载应用。"""
+"""发布前检查。只读源码和仓库版本标签，不加载应用。"""
 import argparse
 import os
 import re
@@ -46,26 +46,27 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('tag')
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--publish', action='store_true', help='检查远端分支和已同步的版本')
-    mode.add_argument('--synced', action='store_true', help='确认已同步且未被更新版本取代')
+    mode.add_argument('--publish', action='store_true', help='检查远端分支与版本顺序')
+    mode.add_argument('--tagged', action='store_true', help='确认远端标签与待发布提交一致')
     args = parser.parse_args()
     branch, title = release_info(ROOT, args.tag)
-    if args.publish or args.synced:
+    if args.publish or args.tagged:
         def git(*cmd: str) -> str:
             return subprocess.check_output(['git', *cmd], cwd=ROOT, text=True).strip()
 
-        if args.publish and git('rev-parse', 'HEAD') != git('rev-parse', f'refs/remotes/origin/{branch}'):
+        refs = git('ls-remote', 'origin', 'refs/heads/' + branch, 'refs/tags/v*')
+        remote = {name: sha for sha, name in (line.split() for line in refs.splitlines())}
+        sha = git('rev-parse', 'HEAD')
+        if sha != remote.get('refs/heads/' + branch):
             raise ValueError(f'{args.tag} 必须指向 origin/{branch} 最新提交')
-        refs = git('ls-remote', '--tags', '--refs', 'https://github.com/R0smontis/ok-zzz-update.git')
-        if not refs:
-            raise ValueError('未读取到更新仓库标签，停止发布')
-        published = [line.split('refs/tags/')[1] for line in refs.splitlines()]
-        if args.synced:
-            if args.tag not in published:
-                raise ValueError(f'更新仓库缺少 {args.tag}')
+        ref = 'refs/tags/' + args.tag
+        published = [name.removeprefix('refs/tags/') for name in remote if name.startswith('refs/tags/')]
+        if args.tagged:
+            if remote.get(ref + '^{}', remote.get(ref)) != sha:
+                raise ValueError(f'远端标签 {args.tag} 与待发布提交不符')
             published.remove(args.tag)
         check_order(args.tag, published)
-        if args.publish and 'GITHUB_OUTPUT' in os.environ:
+        if 'GITHUB_OUTPUT' in os.environ:
             with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
                 print(f'title={title}', file=output)
                 print(f'stable={str(branch == "main").lower()}', file=output)

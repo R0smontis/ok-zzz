@@ -1,0 +1,165 @@
+"""Offline checks for the Windows standalone update protocol."""
+from hashlib import sha256
+from io import BytesIO
+import os
+from pathlib import Path
+import threading
+from unittest.mock import Mock
+from zipfile import ZipFile
+
+import pytest
+
+from src.desktop import updates as u
+
+
+def bundle(tag):
+    stream = BytesIO()
+    with ZipFile(stream, 'w') as archive:
+        for name in (u.EXE, '_internal/python312.dll', 'flutter_ui/ok_zzz.exe', 'flutter_ui/data/app.so'):
+            archive.writestr('app/' + name, b'test')
+        archive.writestr('app/' + u.MARKER, tag)
+    return stream.getvalue()
+
+
+def release(tag, data=b'data'):
+    return dict(tag_name=tag, prerelease='-beta.' in tag, draft=False, assets=[dict(
+        name=u.ASSET, digest='sha256:' + sha256(data).hexdigest(), size=len(data),
+        browser_download_url=f'https://github.com/{u.REPO}/releases/download/{tag}/{u.ASSET}')])
+
+
+def response(*, data=b'', payload=None):
+    from unittest.mock import MagicMock
+    result = MagicMock()
+    result.__enter__.return_value = result
+    result.json.return_value = payload
+    result.iter_content.return_value = [data[:3], data[3:]]
+    return result
+
+
+def test_channels_and_version_order():
+    releases = [release(t) for t in ['v1.0.0-beta.2', 'v1.0.0-beta.10', 'v1.0.0', 'v2.0.0-beta.1', 'vbad']]
+    releases += [dict(release('v2.0.0'), draft=True), dict(release('v3.0.0'), assets=[])]
+    assert list(u.candidates(releases, False)) == ['v1.0.0']
+    assert list(u.candidates(releases, True)) == ['v2.0.0-beta.1', 'v1.0.0', 'v1.0.0-beta.10', 'v1.0.0-beta.2']
+
+
+@pytest.mark.parametrize('field, value', [
+    ('name', 'legacy.exe'), ('size', 0), ('digest', None), ('browser_download_url', 'https://example.com/app'),
+])
+def test_untrusted_or_incomplete_release_is_skipped(field, value):
+    record = release('v1.0.0')
+    record['assets'][0][field] = value
+    assert not u.candidates([record], True)
+
+
+@pytest.mark.parametrize('data', [b'same', b'short', b''])
+def test_bad_download_is_rejected(tmp_path, monkeypatch, data):
+    asset = u.candidates([release('v1.0.0')], False)['v1.0.0']
+    monkeypatch.setattr(u.requests, 'get', Mock(return_value=response(data=data)))
+    with pytest.raises(ValueError):
+        u.download(asset, tmp_path / 'download', Mock(), threading.Event())
+
+
+@pytest.mark.parametrize('path', ['app/../escape', 'app/windows\\..\\escape', 'C:/not-app', 'app/file:bad', '/abs'])
+def test_extract_rejects_invalid_paths_before_writing(tmp_path, path):
+    archive = tmp_path / 'package.zip'
+    with ZipFile(archive, 'w') as z:
+        z.writestr('app/test', b'a')
+        z.writestr(path, b'b')
+    with pytest.raises(ValueError, match='路径'):
+        u.extract(archive, tmp_path, 'v1.0.0')
+    assert list(tmp_path.iterdir()) == [archive]
+
+
+def test_wrong_version_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match='版本'):
+        u.extract(BytesIO(bundle('v1.0.0')), tmp_path, 'v1.1.0')
+
+
+@pytest.mark.parametrize('fail_at', [None, 'incoming', 'app'])
+def test_replace_or_rollback_preserves_user_files(tmp_path, fail_at):
+    def check(app):
+        if app.name == fail_at:
+            raise RuntimeError('verification failed')
+    config = tmp_path / 'config'
+    config.write_text('saved')
+    active = u.extract(BytesIO(bundle('v1.0.0')), tmp_path, 'v1.0.0')
+    candidate = u.extract(BytesIO(bundle('v1.1.0')), tmp_path / 'download', 'v1.1.0')
+    if fail_at:
+        with pytest.raises(RuntimeError):
+            u.switch(tmp_path, candidate, check)
+    else:
+        u.switch(tmp_path, candidate, check)
+    assert (active / u.MARKER).read_text() == ('v1.0.0' if fail_at else 'v1.1.0')
+    assert config.read_text() == 'saved'
+    assert not list(tmp_path.glob('.switch-*'))
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    app = u.extract(BytesIO(bundle('v1.0.0')), tmp_path, 'v1.0.0')
+    monkeypatch.setattr(u.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(u.sys, 'executable', str(app / u.EXE))
+    monkeypatch.setattr(u, 'verify', Mock())
+    Path('configs').mkdir()
+    Path('configs/update-channel.txt').write_text('manual')
+    updater = u.Updates('1.0.0', threading.Event())
+    assert updater.installed and updater.channel == 'manual'
+    return updater
+
+
+def run_update(updater, target=None, automatic=False):
+    assert updater.lock.acquire(False)
+    updater._run(target, automatic)
+    assert not updater.lock.locked()
+
+
+def test_automatic_update_only_upgrades_and_installs_on_exit(installed, monkeypatch):
+    data = bundle('v1.1.0')
+    get = Mock(side_effect=[response(payload=[release('v0.9.0')]),
+                            response(payload=[release('v1.1.0', data)]), response(data=data)])
+    monkeypatch.setattr(u.requests, 'get', get)
+    spawn = Mock()
+    monkeypatch.setattr(u.subprocess, 'Popen', spawn)
+    installed.channel = 'stable'
+    run_update(installed, automatic=True)
+    assert not installed.stage
+    run_update(installed, automatic=True)
+    assert installed.status()['ready'] and not spawn.called
+    with pytest.raises(ValueError):
+        installed.set_channel('manual')
+    installed.close()
+    assert spawn.call_args.args[0][1:] == ['--apply-update', str(os.getpid()), '0']
+
+
+def test_manual_check_and_repair_require_confirmation(installed, monkeypatch):
+    data = bundle(installed.current)
+    get = Mock(side_effect=[response(payload=[release('v1.1.0')]),
+                            response(payload=release(installed.current, data)), response(data=data)])
+    monkeypatch.setattr(u.requests, 'get', get)
+    run_update(installed)
+    assert installed.status()['latest'] == 'v1.1.0' and installed.stage is None
+    run_update(installed, installed.current)
+    assert installed.status()['ready'] and not installed.automatic
+    spawn = Mock()
+    monkeypatch.setattr(u.subprocess, 'Popen', spawn)
+    installed.apply(True)
+    assert installed.restart and spawn.call_args.args[0][-1] == '1'
+    assert spawn.call_args.kwargs['env']['PYINSTALLER_RESET_ENVIRONMENT'] == '1'
+
+
+def test_cancel_and_orphan_cleanup(installed, monkeypatch):
+    installed.stop.set()
+    target = installed.root / 'cancel'
+    monkeypatch.setattr(u.requests, 'get', Mock(return_value=response(data=b'data')))
+    with pytest.raises(InterruptedError):
+        u.download(('test', '', 4), target, Mock(), installed.stop)
+    old, live, unknown = [installed.root / ('.ok-zzz-update-' + i) for i in ('old', 'live', 'unknown')]
+    for path in (old, live, unknown):
+        path.mkdir()
+    (old / '.owner').write_text('111')
+    (live / '.owner').write_text('222')
+    monkeypatch.setattr(u.psutil, 'pid_exists', lambda pid: pid == 222)
+    u.clean_staging(installed.root)
+    assert not old.exists() and live.exists() and unknown.exists()

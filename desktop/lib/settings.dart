@@ -61,8 +61,7 @@ extension Preferences on _Shell {
           glyph(WindowsIcons.locale_language),
           _languages,
         ),
-        for (final group in settings.where((s) => s['id'] != 'Notification'))
-          settingGroup(group),
+        for (final group in settings) settingGroup(group),
       ]),
     ]);
   }
@@ -75,7 +74,6 @@ extension Preferences on _Shell {
       const {
             'Basic Options': WindowsIcons.game,
             'Game Hotkey Config': WindowsIcons.locale_language,
-            'Notification': WindowsIcons.ringer,
             '游戏安装设置': WindowsIcons.folder,
             '识别计算设置': WindowsIcons.system,
             '阶段超时检测': WindowsIcons.shield,

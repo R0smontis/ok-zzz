@@ -265,6 +265,21 @@ Widget _switch(
   ],
 );
 
+double? _formMenuWidth(BuildContext context, Iterable<List<Data>> menus) {
+  final groups = menus
+      .where(
+        (m) =>
+            m.isNotEmpty &&
+            !(m.length == 2 &&
+                _binaryOption(m.first) != null &&
+                _binaryOption(m.last) == !_binaryOption(m.first)!),
+      )
+      .toList();
+  if (groups.length < 2) return null;
+  final labels = groups.expand((m) => m.map((e) => e['label'].toString()));
+  return _choiceWidth(context, labels, 192).clamp(112.0, 192.0);
+}
+
 Widget choice(
   List<Data> items,
   dynamic value,

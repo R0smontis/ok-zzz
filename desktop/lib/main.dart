@@ -36,6 +36,14 @@ class _DesktopApp extends State<DesktopApp> {
       theme = prefs['theme'] ?? 'Auto';
       language = prefs['language'] ?? 'Auto';
     });
+    if (Platform.isWindows &&
+        Platform.environment.containsKey('OKZZZ_UI_PORT')) {
+      unawaited(
+        const MethodChannel(
+          'ok_zzz/window',
+        ).invokeMethod<void>('theme', theme == 'Auto' ? null : theme == 'Dark'),
+      );
+    }
   }
 
   @override
@@ -80,7 +88,9 @@ class Shell extends StatefulWidget {
 class _Shell extends State<Shell> {
   Data model = {}, status = {};
   int index = 0;
-  String error = '', filter = '全部', query = '';
+  String? updateTarget;
+  void selectUpdate(dynamic version) => setState(() => updateTarget = version);
+  String error = '', query = '';
   bool busy = false, polling = false;
   final expandedTasks = <String>{};
   final log = ValueNotifier<List<Data>>([]);
@@ -179,10 +189,7 @@ class _Shell extends State<Shell> {
     }
   });
 
-  void filterTasks({String? text, String? category}) => setState(() {
-    if (text != null) query = text;
-    if (category != null) filter = category;
-  });
+  void filterTasks({required String text}) => setState(() => query = text);
   Future<void> load() => command('init');
   Future<void> command(String action, {String? id, Data? args}) async {
     if (busy) return;
@@ -255,14 +262,13 @@ class _Shell extends State<Shell> {
         ),
       );
     final wide = MediaQuery.sizeOf(context).width >= 870;
-    final titles = ['游戏连接', '常驻助手', '任务', '一条龙日常', '调试', '通知', '设置', '关于'];
+    final titles = ['游戏连接', '常驻助手', '任务', '一条龙日常', '调试', '设置', '关于'];
     const icons = [
       WindowsIcons.game,
       WindowsIcons.shield,
       WindowsIcons.all_apps,
       WindowsIcons.calendar,
       WindowsIcons.developer_tools,
-      WindowsIcons.ringer,
       WindowsIcons.settings,
       WindowsIcons.info,
     ];
@@ -272,7 +278,6 @@ class _Shell extends State<Shell> {
       taskList,
       dailyPage,
       debug,
-      notifications,
       preferences,
       about,
     ];
@@ -321,7 +326,7 @@ class _Shell extends State<Shell> {
         size: const NavigationPaneSize(openWidth: 150),
         displayMode: wide ? PaneDisplayMode.expanded : PaneDisplayMode.compact,
         items: [for (int i = 0; i < 5; i++) item(i)],
-        footerItems: [for (int i = 5; i < 8; i++) item(i)],
+        footerItems: [for (int i = 5; i < titles.length; i++) item(i)],
       ),
     );
   }

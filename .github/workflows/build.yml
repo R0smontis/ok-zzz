@@ -23,7 +23,6 @@ env:
   PYTHON_VERSION: '3.12'
   PYTHONIOENCODING: 'UTF-8'
   PYTHONUTF8: '1'
-  UPDATE_REPO: 'git@github.com:R0smontis/ok-zzz-update.git'
 
 jobs:
   validate:
@@ -87,169 +86,60 @@ jobs:
           retention-days: 7
           overwrite: true
 
-  synchronize:
-    name: Synchronize update repository
+  package:
+    name: Build standalone Windows app
     needs: validate
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       stable: ${{ steps.release_version.outputs.stable }}
       title: ${{ steps.release_version.outputs.title }}
     steps:
-      - name: Configure runner
-        shell: pwsh
-        run: |
-          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-          git config --global core.autocrlf false
-          git config --global core.eol lf
-          git config --global user.email "R0smontis@users.noreply.github.com"
-          git config --global user.name "ok-zzz release"
-
-      - name: Check out source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # 生成更新日志需要全部标签
           persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: requirements.lock.txt
-
-      - name: Check publishing branch and version order
+      - name: Check tag and publishing branch
         id: release_version
-        shell: bash
-        run: python tools/check_release.py "$GITHUB_REF_NAME" --publish
-
-      - name: Install ViGEmBus
-        uses: ./.github/actions/install-vigembus
-
-      - name: Install dependencies
-        run: python -m pip install -r requirements.lock.txt
-
-      - name: Prepare release requirements
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: python -m ok.update.inline_ok_requirements --tag "$env:RELEASE_TAG"
-
-      - name: Configure update repository key
-        shell: bash
-        env:
-          UPDATE_REPO_SSH_KEY: ${{ secrets.UPDATE_REPO_SSH_KEY }}
-        run: |
-          mkdir -p "$HOME/.ssh"
-          printf '%s\n' "$UPDATE_REPO_SSH_KEY" > "$HOME/.ssh/update_repo_key"
-          chmod 600 "$HOME/.ssh/update_repo_key"
-          ssh-keyscan -t ed25519 github.com >> "$HOME/.ssh/known_hosts" 2>/dev/null
-          git config --global core.sshCommand "ssh -i '$HOME/.ssh/update_repo_key' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-
-      - name: Include Windows interface in update
-        uses: actions/download-artifact@v4
+        run: python tools/check_release.py "${{ github.ref_name }}" --tagged
+      - uses: ./.github/actions/install-vigembus
+      - uses: actions/download-artifact@v4
         with:
           name: windows-desktop
           path: flutter_ui
-
-      - name: Synchronize update repository
-        id: sync
-        uses: ok-oldking/partial-sync-repo@c55d1e590ccab2a14669e9d5da291dde8ee282f3 # master 2026-10-18
-        with:
-          repos: ${{ env.UPDATE_REPO }}
-          sync_list: 'deploy.txt'
-          tag: ${{ github.ref_name }}
-          gitignore_file: '.update_repo_gitignore'
-          show_author: false
-
-      - name: Remove update repository key
-        if: always()
-        shell: bash
-        run: rm -f "$HOME/.ssh/update_repo_key"
-
-  package:
-    name: Build launcher and installers
-    needs: synchronize
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - name: Configure runner
-        shell: pwsh
+      - name: Install build dependencies
         run: |
-          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-          git config --global core.autocrlf false
-          git config --global core.eol lf
-
-      - name: Check out source
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Install ViGEmBus
-        uses: ./.github/actions/install-vigembus
-
-      - name: Set up Node for native launcher
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install pnpm
-        run: npm install --global pnpm@10
-
-      - name: Download Windows interface for verification
-        uses: actions/download-artifact@v4
-        with:
-          name: windows-desktop
-          path: flutter_ui
-
-      - name: Build pinned patched PyAppify launcher
-        shell: pwsh
-        run: ./tools/launcher/build.ps1 -BuildDir "$env:RUNNER_TEMP/p"
-
-      - name: Build launcher and installers
-        env:
-          PYAPPIFY_SETUP_TAG: ${{ github.ref_name }}
-        uses: ok-oldking/pyappify-action@c5cc8fe5c9bd5c732969018694a2645474c48b7e # master 2026-10-18
-        with:
-          version: v1.2.3
-
-      - name: Verify bundled application matches the tag
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          python -m pip install --no-deps -r requirements.lock.txt
+          python -m pip install pyinstaller==6.22.3
+          choco install nsis --yes --no-progress
+      - name: Build and verify Windows installer and update archive
         run: |
-          $app = Join-Path $env:RUNNER_TEMP 'p/src-tauri/data/apps/ok-zzz'
-          $head = git -C "$app/repo" rev-parse HEAD
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $tag = git -C "$app/repo" rev-parse "refs/tags/$($env:RELEASE_TAG)^{commit}"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $workingConfig = "$app/working/src/config.py"
-          foreach ($file in 'ok_zzz.exe','flutter_windows.dll','file_selector_windows_plugin.dll','data/app.so','data/icudtl.dat') {
-            if ((Get-FileHash "flutter_ui/$file").Hash -ne (Get-FileHash "$app/working/flutter_ui/$file").Hash) {
-              throw "Flutter 文件校验失败 $file"
-            }
+          ./tools/build_standalone.ps1 -MakeNSIS "${env:ProgramFiles(x86)}/NSIS/makensis.exe"
+          $log = Join-Path $env:RUNNER_TEMP 'package-check.log'
+          $p = Start-Process -WindowStyle Hidden -FilePath (Resolve-Path 'dist/ok-zzz/ok-zzz.exe') -ArgumentList @('--check-package', '--check-package-output', ('"' + $log + '"')) -PassThru
+          if (!$p.WaitForExit(180000) -or $p.ExitCode -or !(Select-String -LiteralPath $log -Pattern '^PACKAGE_CHECK=.*"status": "ok"' -Quiet)) {
+            Get-Content $log -Tail 20
+            throw 'Package self-test failed'
           }
-          if ($head -ne $tag -or (Get-FileHash $workingConfig).Hash -ne (Get-FileHash "$app/repo/src/config.py").Hash) {
-            throw "完整安装包内容不是 $env:RELEASE_TAG"
-          }
-          $versionLine = 'version = "{0}"' -f $env:RELEASE_TAG
-          if (-not (Select-String -LiteralPath $workingConfig -Pattern $versionLine -SimpleMatch -Quiet)) {
-            throw "完整安装包应用版本不是 $env:RELEASE_TAG"
-          }
-
       - name: Stage release assets
         uses: actions/upload-artifact@v4
         with:
           name: release-assets
-          path: 'pyappify_dist/*'
+          path: |
+            dist/ok-zzz-windows-x64-setup.exe
+            dist/ok-zzz-windows-x64.zip
           if-no-files-found: error
           retention-days: 7
           overwrite: true
 
   publish:
     name: Publish GitHub release
-    needs: [synchronize, package]
+    needs: package
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -264,12 +154,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: release-assets
-          path: pyappify_dist
+          path: release-assets
 
       - name: Verify assets and generate release checksums
-        working-directory: pyappify_dist
+        working-directory: release-assets
         run: |
-          files=(ok-zzz-win32-Global-setup.exe ok-zzz-win32-online-setup.exe ok-zzz-win32.zip)
+          files=(ok-zzz-windows-x64-setup.exe ok-zzz-windows-x64.zip)
           for file in "${files[@]}"; do
             test -s "$file" || { echo "Missing or empty: $file"; exit 1; }
           done
@@ -277,13 +167,13 @@ jobs:
           sha256sum --check win32_sha256.txt
 
       - name: Reject superseded releases on retry
-        run: python3 tools/check_release.py "$GITHUB_REF_NAME" --synced
+        run: python3 tools/check_release.py "$GITHUB_REF_NAME" --tagged
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          TITLE: ${{ needs.synchronize.outputs.title }}
-          STABLE: ${{ needs.synchronize.outputs.stable }}
+          TITLE: ${{ needs.package.outputs.title }}
+          STABLE: ${{ needs.package.outputs.stable }}
         run: |
           case "$STABLE" in
             true) channel=--latest ;;
@@ -292,4 +182,4 @@ jobs:
           esac
           gh release create "$GITHUB_REF_NAME" --verify-tag "$channel" \
             --title "$TITLE" --notes-file "docs/releases/$GITHUB_REF_NAME.md" \
-            pyappify_dist/{ok-zzz-win32-Global-setup.exe,ok-zzz-win32-online-setup.exe,ok-zzz-win32.zip,win32_sha256.txt}
+            release-assets/{ok-zzz-windows-x64-setup.exe,ok-zzz-windows-x64.zip,win32_sha256.txt}
