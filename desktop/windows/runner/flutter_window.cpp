@@ -2,6 +2,8 @@
 
 #include <optional>
 #include <shellapi.h>
+#include <commctrl.h>
+#include <windowsx.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
@@ -9,6 +11,33 @@
 #include "resource.h"
 
 namespace {
+// Keep resize, the system menu, dragging and double-click in Windows. Only
+// the caption buttons and the rest of the client are handled by Flutter.
+LRESULT CaptionHit(HWND window, LPARAM location) {
+  POINT point = {GET_X_LPARAM(location), GET_Y_LPARAM(location)};
+  ScreenToClient(window, &point);
+  RECT bounds{};
+  GetClientRect(window, &bounds);
+  const int dpi = GetDpiForWindow(window);
+  if (point.y >= MulDiv(36, dpi, 96)) return HTCLIENT;
+  const int edge = MulDiv(6, dpi, 96);
+  if (!IsZoomed(window) && point.y < edge) {
+    if (point.x < edge) return HTTOPLEFT;
+    if (point.x >= bounds.right - edge) return HTTOPRIGHT;
+    return HTTOP;
+  }
+  if (point.x < MulDiv(38, dpi, 96)) return HTSYSMENU;
+  return point.x < bounds.right - MulDiv(3 * 46, dpi, 96) ? HTCAPTION : HTCLIENT;
+}
+
+LRESULT CALLBACK ViewProc(HWND view, UINT message, WPARAM wp, LPARAM lp,
+                          UINT_PTR id, DWORD_PTR) {
+  if (message == WM_NCHITTEST && CaptionHit(GetParent(view), lp) != HTCLIENT)
+    return HTTRANSPARENT;
+  if (message == WM_NCDESTROY) RemoveWindowSubclass(view, ViewProc, id);
+  return DefSubclassProc(view, message, wp, lp);
+}
+
 constexpr UINT kTrayMessage = WM_APP + 32;
 const UINT kTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 }
@@ -54,6 +83,17 @@ bool FlutterWindow::OnCreate() {
     if (call.method_name() == "theme") {
       SetThemeMode(flag ? (*flag ? 1 : 0) : -1);
       result->Success();
+    } else if (call.method_name() == "isMaximized") {
+      result->Success(flutter::EncodableValue(IsZoomed(GetHandle()) != FALSE));
+    } else if (call.method_name() == "minimize" ||
+               call.method_name() == "maximize" ||
+               call.method_name() == "close") {
+      const auto window = GetHandle();
+      const auto command = call.method_name() == "close" ? SC_CLOSE :
+          call.method_name() == "minimize" ? SC_MINIMIZE :
+          IsZoomed(window) ? SC_RESTORE : SC_MAXIMIZE;
+      PostMessage(window, WM_SYSCOMMAND, command, 0);
+      result->Success();
     } else if (call.method_name() == "tray" && flag) {
       close_to_tray_ = *flag;
       result->Success();
@@ -61,7 +101,9 @@ bool FlutterWindow::OnCreate() {
       result->NotImplemented();
     }
   });
-  SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  HWND view = flutter_controller_->view()->GetNativeWindow();
+  SetChildContent(view);
+  SetWindowSubclass(view, ViewProc, 1, 0);
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -87,6 +129,25 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_NCCALCSIZE) {
+    // Preserve the resize borders and maximized work area. Replace just the
+    // native caption, including on Windows 10 without custom DWM colors.
+    auto& client = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
+                          : *reinterpret_cast<RECT*>(lparam);
+    const RECT frame = client;
+    DefWindowProc(hwnd, message, wparam, lparam);
+    if (!IsIconic(hwnd)) {
+      client.top = frame.top + (IsZoomed(hwnd) ? client.left - frame.left : 1);
+    }
+    return 0;
+  }
+  if (message == WM_NCHITTEST) {
+    const auto hit = DefWindowProc(hwnd, message, wparam, lparam);
+    if (hit == HTCLIENT || hit == HTCAPTION || hit == HTSYSMENU ||
+        hit == HTMINBUTTON || hit == HTMAXBUTTON || hit == HTCLOSE)
+      return CaptionHit(hwnd, lparam);
+    return hit;
+  }
   if (message == WM_CLOSE && close_to_tray_ && TrayIcon(hwnd, NIM_ADD)) {
     hidden_ = true;
     ShowWindow(hwnd, SW_HIDE);

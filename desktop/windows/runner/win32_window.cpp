@@ -91,7 +91,7 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
     WNDCLASS window_class{};
     window_class.hCursor = LoadCursor(nullptr, IDC_ARROW);
     window_class.lpszClassName = kWindowClassName;
-    window_class.style = CS_HREDRAW | CS_VREDRAW;
+    window_class.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     window_class.cbClsExtra = 0;
     window_class.cbWndExtra = 0;
     window_class.hInstance = GetModuleHandle(nullptr);
@@ -152,6 +152,11 @@ bool Win32Window::Create(const std::wstring& title,
     return false;
   }
 
+  // Windows restores WS_CAPTION during overlapped window creation. Remove
+  // it after creation, before sizing the Flutter surface for the first frame.
+  SetWindowLongPtr(window, GWL_STYLE, GetWindowLongPtr(window, GWL_STYLE) & ~WS_CAPTION);
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
   UpdateTheme(window);
 
   return OnCreate();
@@ -207,8 +212,21 @@ Win32Window::MessageHandler(HWND hwnd,
     }
     case WM_GETMINMAXINFO: {
       auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
-      const double scale = FlutterDesktopGetDpiForMonitor(
-          MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) / 96.0;
+      const auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+      const double scale = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
+      // Without WS_CAPTION Windows maximizes across the taskbar by default.
+      MONITORINFO info{sizeof(MONITORINFO)};
+      if (GetMonitorInfo(monitor, &info)) {
+        const auto& work = info.rcWork;
+        RECT border{};
+        AdjustWindowRectExForDpi(&border, GetWindowLong(hwnd, GWL_STYLE), FALSE,
+                                 GetWindowLong(hwnd, GWL_EXSTYLE), GetDpiForWindow(hwnd));
+        const LONG edge = -border.left;
+        limits->ptMaxPosition = {work.left - info.rcMonitor.left - edge,
+                                 work.top - info.rcMonitor.top - edge};
+        limits->ptMaxSize = {work.right - work.left + edge * 2,
+                             work.bottom - work.top + edge * 2};
+      }
       limits->ptMinTrackSize = {Scale(600, scale), Scale(450, scale)};
       return 0;
     }

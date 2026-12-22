@@ -213,7 +213,7 @@ class _PageListState extends State<_PageList> {
 }
 
 Future<bool> ask(BuildContext c, String title, String body) async =>
-    await showDialog<bool>(
+    await _showPanel<bool>(
       context: c,
       builder: (context) => ContentDialog(
         title: Text(title),
@@ -366,3 +366,62 @@ Widget spacing(Iterable<Widget> children, {double space = 8}) => Column(
       ),
   ],
 );
+
+class _PaneBody extends StatelessWidget {
+  const _PaneBody({required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final width = context
+          .dependOnInheritedWidgetOfExactType<_DesktopScope>()!
+          .paneWidth;
+      final inset = MediaQuery.sizeOf(context).width - box.maxWidth;
+      if (width.value != inset) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted && width.value != inset) width.value = inset;
+        });
+      }
+      return child;
+    },
+  );
+}
+
+Future<T?> _showPanel<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+}) {
+  // The navigator also covers the sidebar. Inset only the panel, not its barrier.
+  final pane = context
+      .getInheritedWidgetOfExactType<_DesktopScope>()
+      ?.paneWidth;
+  return showDialog<T>(
+    context: context,
+    builder: builder,
+    transitionDuration: MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 165),
+    transitionBuilder: (context, animation, secondary, child) {
+      final panel = FadeTransition(
+        opacity: animation.drive(CurveTween(curve: Curves.easeOut)),
+        child: SlideTransition(
+          position: Tween(
+            begin: const Offset(0, .035),
+            end: Offset.zero,
+          ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation),
+          child: child,
+        ),
+      );
+      if (pane == null) return panel;
+      return ValueListenableBuilder<double>(
+        valueListenable: pane,
+        child: panel,
+        builder: (c, inset, body) => Padding(
+          key: const ValueKey('panel-inset'),
+          padding: EdgeInsets.only(left: inset),
+          child: body,
+        ),
+      );
+    },
+  );
+}

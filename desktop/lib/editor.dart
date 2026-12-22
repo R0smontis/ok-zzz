@@ -1,29 +1,5 @@
 part of 'main.dart';
 
-Future<Data?> _showEditor({
-  required BuildContext context,
-  required WidgetBuilder builder,
-}) => showDialog<Data>(
-  context: context,
-  builder: builder,
-  transitionDuration: MediaQuery.disableAnimationsOf(context)
-      ? Duration.zero
-      : const Duration(milliseconds: 180),
-  transitionBuilder: (context, animation, secondary, child) {
-    final motion = animation.drive(CurveTween(curve: Curves.easeOutCubic));
-    return FadeTransition(
-      opacity: animation.drive(CurveTween(curve: Curves.easeOut)),
-      child: SlideTransition(
-        position: Tween(
-          begin: const Offset(0, .05),
-          end: Offset.zero,
-        ).animate(motion),
-        child: child,
-      ),
-    );
-  },
-);
-
 Widget _dailyDialog({
   required Widget title,
   required Widget content,
@@ -428,7 +404,7 @@ class _Editor extends State<Editor> {
     }
 
     Future<void> editPlan(int i) async {
-      final data = await _showEditor(
+      final data = await _showPanel<Data>(
         context: context,
         builder: (c) => PlanEditor(
           request: widget.request,
@@ -551,7 +527,7 @@ class _Editor extends State<Editor> {
         'mode': values['mode'],
       });
       if (!mounted) return;
-      await showDialog<Data>(
+      await _showPanel<Data>(
         context: context,
         builder: (_) =>
             Editor(task: data, scope: 'routes', request: widget.request),

@@ -2,11 +2,12 @@ part of 'main.dart';
 
 // Keep the original engine text in the log buffer. This also lets a language
 // change re-render existing entries without losing diagnostic values.
-class _MessageLocale extends InheritedWidget {
+class _DesktopScope extends InheritedWidget {
   final bool english;
-  const _MessageLocale(this.english, {required super.child});
+  final ValueNotifier<double> paneWidth;
+  const _DesktopScope(this.paneWidth, this.english, {required super.child});
   @override
-  bool updateShouldNotify(_MessageLocale old) => old.english != english;
+  bool updateShouldNotify(_DesktopScope old) => old.english != english;
 }
 
 const _messages = <String, String>{
@@ -358,7 +359,7 @@ String runtimeMessage(String text, {required bool english}) {
 }
 
 bool _english(BuildContext context) =>
-    context.dependOnInheritedWidgetOfExactType<_MessageLocale>()?.english ??
+    context.dependOnInheritedWidgetOfExactType<_DesktopScope>()?.english ??
     false;
 String _msg(BuildContext context, String text) =>
     runtimeMessage(text, english: _english(context));

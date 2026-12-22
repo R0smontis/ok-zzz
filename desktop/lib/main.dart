@@ -17,6 +17,7 @@ import 'package:flutter/services.dart'
 import 'channel.dart';
 
 part 'controls.dart';
+part 'window_caption.dart';
 part 'pages.dart';
 part 'runtime_log.dart';
 part 'messages.dart';
@@ -25,18 +26,32 @@ part 'settings.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(DesktopApp(request: Engine().request));
+  runApp(
+    DesktopApp(request: Engine().request, showCaption: Platform.isWindows),
+  );
 }
 
 class DesktopApp extends StatefulWidget {
   final Request request;
-  const DesktopApp({super.key, required this.request});
+  final bool showCaption;
+  const DesktopApp({
+    super.key,
+    required this.request,
+    this.showCaption = false,
+  });
   @override
   State<DesktopApp> createState() => _DesktopApp();
 }
 
 class _DesktopApp extends State<DesktopApp> {
   String theme = 'Auto', language = 'Auto';
+
+  final paneWidth = ValueNotifier<double>(0);
+  @override
+  void dispose() {
+    paneWidth.dispose();
+    super.dispose();
+  }
 
   void setAppearance(Data prefs) {
     if (!mounted || (prefs['theme'] == theme && prefs['language'] == language))
@@ -68,6 +83,10 @@ class _DesktopApp extends State<DesktopApp> {
       _ => ThemeMode.system,
     },
     theme: FluentThemeData(
+      scaffoldBackgroundColor: const Color(0xfff6f6f6),
+      navigationPaneTheme: const NavigationPaneThemeData(
+        backgroundColor: Color(0xfff6f6f6),
+      ),
       accentColor: Colors.blue,
       fastAnimationDuration: const Duration(milliseconds: 130),
       mediumAnimationDuration: const Duration(milliseconds: 160),
@@ -75,6 +94,10 @@ class _DesktopApp extends State<DesktopApp> {
       fontFamily: 'Microsoft YaHei UI',
     ),
     darkTheme: FluentThemeData(
+      scaffoldBackgroundColor: const Color(0xff282828),
+      navigationPaneTheme: const NavigationPaneThemeData(
+        backgroundColor: Color(0xff282828),
+      ),
       brightness: Brightness.dark,
       accentColor: Colors.blue,
       fastAnimationDuration: const Duration(milliseconds: 130),
@@ -82,9 +105,17 @@ class _DesktopApp extends State<DesktopApp> {
       slowAnimationDuration: const Duration(milliseconds: 190),
       fontFamily: 'Microsoft YaHei UI',
     ),
-    builder: (context, child) => _MessageLocale(
+    builder: (context, child) => _DesktopScope(
+      paneWidth,
       (language == 'Auto' ? Platform.localeName : language).startsWith('en'),
-      child: child!,
+      child: widget.showCaption
+          ? Column(
+              children: [
+                const _WindowCaption(),
+                Expanded(child: child!),
+              ],
+            )
+          : child!,
     ),
     home: Shell(request: widget.request, onAppearance: setAppearance),
   );
@@ -232,7 +263,7 @@ class _Shell extends State<Shell> {
   }
 
   Future<void> edit(Data task, {String scope = 'task'}) async {
-    final response = await _showEditor(
+    final response = await _showPanel<Data>(
       context: context,
       builder: (c) => Editor(task: task, scope: scope, request: widget.request),
     );
@@ -304,35 +335,38 @@ class _Shell extends State<Shell> {
       body: KeyedSubtree(
         key: ValueKey(i),
         child: i == index
-            ? Column(
-                children: [
-                  if (error.isNotEmpty)
-                    InfoBar(
-                      title: _errorLabel(context, error),
-                      severity: InfoBarSeverity.error,
-                      onClose: () => setState(() => error = ''),
+            ? _PaneBody(
+                child: Column(
+                  children: [
+                    if (error.isNotEmpty)
+                      InfoBar(
+                        title: _errorLabel(context, error),
+                        severity: InfoBarSeverity.error,
+                        onClose: () => setState(() => error = ''),
+                      ),
+                    Expanded(
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (i < 4) workspace(pages[i]()) else pages[i](),
+                          if (busy || starting)
+                            const Positioned(
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              child: ProgressBar(),
+                            ),
+                        ],
+                      ),
                     ),
-                  Expanded(
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        if (i < 4) workspace(pages[i]()) else pages[i](),
-                        if (busy || starting)
-                          const Positioned(
-                            top: 0,
-                            left: 0,
-                            right: 0,
-                            child: ProgressBar(),
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               )
             : const SizedBox.shrink(),
       ),
     );
     return NavigationView(
+      contentShape: const RoundedRectangleBorder(),
       pane: NavigationPane(
         selected: index,
         onChanged: (i) => setState(() {

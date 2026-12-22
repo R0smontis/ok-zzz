@@ -73,6 +73,90 @@ Data fixture() {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   testWidgets(
+    'Title bar, capture selector and right pane dialog follow window size',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final state = fixture();
+      state['dailyReset'] = <String, dynamic>{'邮件': 'email'};
+      final events = <String>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel('ok_zzz/window');
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        events.add(call.method);
+        if (call.method == 'isMaximized') return false;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      Future<Data> request(Data message) async {
+        if (message['action'] == 'capture') {
+          events.add(message['id']);
+          state['status']['capture'] = message['id'];
+        }
+        if (message['action'] == 'init') return state;
+        return {...state['status'] as Data};
+      }
+
+      await tester.pumpWidget(DesktopApp(request: request, showCaption: true));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSize(find.byKey(const ValueKey('window-caption'))).height,
+        36,
+      );
+      for (final command in ['minimize', 'maximize', 'close']) {
+        await tester.tap(find.byKey(ValueKey('window-$command')));
+        await tester.pumpAndSettle();
+        expect(events, contains(command));
+      }
+      for (final method in ['BitBlt_RenderFull', 'BitBlt', 'WGC']) {
+        await tester.tap(find.byKey(const ValueKey('capture-menu')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(method).hitTestable().last);
+        await tester.pumpAndSettle();
+        expect(events.last, method);
+      }
+      await tester.tap(find.text('一条龙日常').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('reset-email')).first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 35));
+      final dialog = find.byType(ContentDialog);
+      final entering = tester.getCenter(dialog);
+      final fade = find
+          .ancestor(of: dialog, matching: find.byType(FadeTransition))
+          .first;
+      expect(
+        tester.widget<FadeTransition>(fade).opacity.value,
+        inExclusiveRange(0, 1),
+      );
+      await tester.pumpAndSettle();
+      final centered = tester.getCenter(dialog);
+      expect(entering.dy, greaterThan(centered.dy));
+      expect(centered.dx, closeTo(675, 1));
+      expect(centered.dy, closeTo(418, 1));
+      tester.view.physicalSize = const Size(600, 450);
+      await tester.pumpAndSettle();
+      final compact = tester.getCenter(dialog);
+      expect(compact.dx, closeTo(325, 1));
+      expect(compact.dy, closeTo(243, 1));
+      await tester.tap(find.text('取消').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.getCenter(dialog).dy, greaterThan(compact.dy));
+      expect(
+        tester.widget<FadeTransition>(fade).opacity.value,
+        inExclusiveRange(0, 1),
+      );
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'Nonadjacent log copy stays in chronological order as the buffer rotates',
     (tester) async {
       tester.view.physicalSize = const Size(1000, 700);
@@ -356,10 +440,14 @@ void main() {
         .first;
     final position = tester.state<ScrollableState>(logs).position;
     expect(position.pixels, position.maxScrollExtent);
-    expect(find.text('截图方式'), findsNothing);
+    expect(find.text('截图方式'), findsOneWidget);
     expect(find.text('通知'), findsNothing);
     expect(find.text('游戏连接'), findsNothing);
     expect(find.text('前台模式').hitTestable(), findsOneWidget);
+    expect(
+      tester.getCenter(find.byKey(const ValueKey('capture-menu'))).dy,
+      closeTo(tester.getCenter(find.text('刷新')).dy, 1),
+    );
 
     pending = [
       {'time': '10:01:00', 'level': 30, 'text': '任务重试'},
@@ -771,7 +859,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('截图方式'), findsNothing);
+    expect(find.text('截图方式'), findsOneWidget);
     expect(find.text('通知'), findsNothing);
     expect(find.text('游戏连接'), findsOneWidget);
     for (final label in ['运行日志', '时间', '等级', '内容', '游戏窗口', '交互方式']) {

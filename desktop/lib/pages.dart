@@ -37,6 +37,29 @@ extension Pages on _Shell {
           136.0,
           240.0,
         );
+        final captureMenu = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('截图方式', style: TextStyle(fontSize: 13)),
+            gap(8),
+            KeyedSubtree(
+              key: const ValueKey('capture-menu'),
+              child: choice(
+                [
+                  for (final method in const [
+                    'WGC',
+                    'BitBlt_RenderFull',
+                    'BitBlt',
+                  ])
+                    {'value': method, 'label': method},
+                ],
+                status['capture'],
+                locked ? null : (id) => command('capture', id: id),
+                width: box.maxWidth < 560 ? 148 : 164,
+              ),
+            ),
+          ],
+        );
         final actions = Align(
           alignment: Alignment.centerRight,
           child: Wrap(
@@ -162,6 +185,9 @@ extension Pages on _Shell {
               ),
             ),
           ),
+          end: inline
+              ? Align(alignment: Alignment.centerRight, child: captureMenu)
+              : null,
           tall: inline,
         );
         final inputs = section(
@@ -197,7 +223,22 @@ extension Pages on _Shell {
           tall: inline,
         );
         return _PageList('游戏连接', [
-          if (!inline) ...[actions, gap(8)],
+          if (!inline) ...[
+            if (box.maxWidth >= 532 && status['isolated'] != true)
+              Row(
+                children: [
+                  captureMenu,
+                  gap(8),
+                  Expanded(child: actions),
+                ],
+              )
+            else ...[
+              Align(alignment: Alignment.centerLeft, child: captureMenu),
+              gap(6),
+              actions,
+            ],
+            gap(8),
+          ],
           if (box.maxWidth >= 500)
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -262,7 +303,7 @@ extension Pages on _Shell {
     try {
       final result = await widget.request({'action': 'log'});
       if (!mounted) return;
-      await showDialog<void>(
+      await _showPanel<void>(
         context: context,
         builder: (c) => ContentDialog(
           constraints: const BoxConstraints(maxWidth: 840, maxHeight: 650),
