@@ -72,6 +72,132 @@ Data fixture() {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets(
+    'Nonadjacent log copy stays in chronological order as the buffer rotates',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final state = fixture();
+      var batch = List<Data>.generate(
+        500,
+        (i) => {
+          'time': '10:00:00',
+          'level': i == 499 ? 40 : 20,
+          'text': '记录 $i',
+        },
+      );
+      Future<Data> request(Data msg) async {
+        final rows = batch;
+        batch = [];
+        return {
+          ...(msg['action'] == 'init' ? state : state['status'] as Data),
+          'logs': rows,
+        };
+      }
+
+      String? copied;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await tester.pumpWidget(DesktopApp(request: request));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('记录 499'));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.tap(find.text('记录 497'));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(find.text('已选择 2'), findsOneWidget);
+      batch = [
+        {'time': '10:01:00', 'level': 20, 'text': '记录 500'},
+      ];
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(copied, '10:00:00\t信息\t记录 497\r\n10:00:00\t错误\t记录 499');
+      await tester.tap(find.text('记录 499'), buttons: 2);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('仅复制内容'));
+      await tester.pumpAndSettle();
+      expect(copied, '记录 497\r\n记录 499');
+      await tester.tap(find.text('记录 497'));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.tap(find.text('记录 499'));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      expect(find.text('已选择 3'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('copy-log')));
+      await tester.pumpAndSettle();
+      expect(copied, contains('记录 498'));
+      await tester.tap(find.byKey(const ValueKey('clear-log-selection')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('copy-log')), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Splitter persists only after a drag, shares across pages and resets',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 740);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final state = fixture();
+      final writes = <int>[];
+      Future<Data> request(Data msg) async {
+        if (msg['action'] == 'appearance') {
+          expect(msg['id'], 'menuRatio');
+          writes.add(msg['value']);
+          state['appearance']['menuRatio'] = msg['value'];
+          return {};
+        }
+        return msg['action'] == 'init' ? state : state['status'];
+      }
+
+      final divider = find.byKey(const ValueKey('log-divider'));
+      await tester.pumpWidget(DesktopApp(request: request));
+      await tester.pumpAndSettle();
+      final center = tester.getCenter(divider);
+      final drag = await tester.startGesture(center);
+      await drag.moveBy(const Offset(0, 24));
+      await drag.moveBy(const Offset(0, 72));
+      await tester.pump();
+      expect(writes, isEmpty);
+      await drag.up();
+      await tester.pumpAndSettle();
+      final moved = tester.getCenter(divider).dy;
+      expect(moved, greaterThan(center.dy + 60));
+      expect(writes.single, greaterThan(500));
+      for (final name in ['任务', '一条龙日常', '常驻助手']) {
+        await tester.tap(find.text(name).first);
+        await tester.pumpAndSettle();
+        expect(tester.getCenter(divider).dy, closeTo(moved, 1));
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(DesktopApp(request: request));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(divider).dy, closeTo(moved, 1));
+      await tester.tap(divider);
+      await tester.pump(const Duration(milliseconds: 70));
+      await tester.tap(divider);
+      await tester.pumpAndSettle();
+      expect(writes.last, 500);
+      expect(tester.getCenter(divider).dy, closeTo(center.dy, 1));
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   test('Runtime events and desktop failures have English labels', () {
     for (final text in [
       '执行状态:实时战斗响应：预警=闪避识别-红光，响应=闪避，回退原因=None',

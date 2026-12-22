@@ -4,7 +4,15 @@ import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/services.dart'
+    show
+        MethodChannel,
+        Clipboard,
+        ClipboardData,
+        HardwareKeyboard,
+        LogicalKeyboardKey,
+        KeyDownEvent,
+        KeyEvent;
 
 import 'channel.dart';
 
@@ -98,6 +106,7 @@ class _Shell extends State<Shell> {
   String error = '';
   bool busy = false, polling = false;
   final expandedTasks = <String>{};
+  final menuRatio = ValueNotifier<int>(500);
   final log = ValueNotifier<List<Data>>([]);
   String? lastStatus;
   Timer? timer;
@@ -120,12 +129,16 @@ class _Shell extends State<Shell> {
   @override
   void dispose() {
     timer?.cancel();
+    menuRatio.dispose();
     log.dispose();
     super.dispose();
   }
 
   void update(Data response) {
     if (!mounted) return;
+    if (model.isEmpty && response['appearance']?['menuRatio'] is int) {
+      menuRatio.value = response['appearance']['menuRatio'];
+    }
     if (response['appearance'] != null)
       widget.onAppearance(response['appearance']);
     final added = rows(response['logs']);

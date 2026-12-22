@@ -235,7 +235,7 @@ class Desktop:
             return dict(self.init(), logs=display_logs())
         if action == 'appearance':
             save_appearance(key, msg['value'])
-            return self.init()
+            return {} if key == 'menuRatio' else self.init()
         if action == 'plan':
             return plan(msg['hunt'], msg.get('row'), msg.get('changed'))
         if action == 'editor':

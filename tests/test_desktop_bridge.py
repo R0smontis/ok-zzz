@@ -31,6 +31,21 @@ def test_appearance_preserves_existing_qt_preferences(monkeypatch, tmp_path):
     assert path.read_text(encoding='utf8') == '{'
 
 
+def test_log_split_survives_restart_and_invalid_sizes_are_ignored(monkeypatch, tmp_path):
+    from src.desktop import appearance
+    path = tmp_path / 'ui_config.json'
+    monkeypatch.setattr(appearance, '_FILE', path)
+    path.write_text('{"MainWindow":{"MenuRatio":-1,"Language":"en_US"}}', encoding='utf8')
+    assert 'menuRatio' not in appearance.appearance()
+    desktop = object.__new__(Desktop)
+    assert desktop.call(dict(action='appearance', id='menuRatio', value=615)) == {}
+    appearance.save_appearance('theme', 'Dark')
+    for bad in (50, 980, 400.0, False, '470', None):
+        with pytest.raises(ValueError):
+            appearance.save_appearance('menuRatio', bad)
+    assert appearance.appearance() == {'menuRatio': 615, 'language': 'en_US', 'theme': 'Dark'}
+
+
 def test_status_log_is_redacted_and_sent_once(monkeypatch):
     from collections import deque
     from src.runtime import logging_bridge

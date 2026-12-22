@@ -10,6 +10,13 @@ class _MessageLocale extends InheritedWidget {
 }
 
 const _messages = <String, String>{
+  '复制所选行': 'Copy selected rows',
+  '仅复制内容': 'Copy messages only',
+  '全选': 'Select all',
+  '取消选择': 'Clear selection',
+  '已选择': 'Selected',
+  '已复制': 'Copied',
+  '无法复制日志': 'Could not copy log entries',
   '运行日志': 'Activity log',
   '时间': 'Time',
   '等级': 'Level',
