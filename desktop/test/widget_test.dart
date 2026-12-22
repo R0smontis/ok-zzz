@@ -236,6 +236,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(saves.single['values'], {'Launch with DX11': true});
     expect(saves.single['scope'], 'settings');
+    await tester.tap(find.text('恢复默认').hitTestable().first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认').hitTestable().first);
+    await tester.pumpAndSettle();
+    expect(saves.last['values'], {'Launch with DX11': false});
+    expect(
+      tester
+          .widget<ToggleSwitch>(find.byType(ToggleSwitch).hitTestable().first)
+          .checked,
+      isFalse,
+    );
     Finder menu(String id) => find.descendant(
       of: find.byKey(ValueKey(id)),
       matching: find.byType(ComboBox<int>),
@@ -271,6 +282,127 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'Task labels, empty header space and arrows toggle without changing controls',
+    (tester) async {
+      final state = fixture();
+      tester.view.physicalSize = const Size(1100, 760);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final task = rows(
+        state['tasks'],
+      ).firstWhere((t) => t['id'] == 'AutoCombatTask');
+      task['fields'] = <Data>[
+        {'key': 'mode', 'label': '测试开关', 'value': false, 'default': false},
+      ];
+      Future<Data> request(Data msg) async =>
+          msg['action'] == 'status' ? state['status'] : state;
+      await tester.pumpWidget(DesktopApp(request: request));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('常驻助手').first);
+      await tester.pumpAndSettle();
+      final row = find.byKey(const ValueKey('header-AutoCombatTask'));
+      await tester.tap(
+        find.descendant(of: row, matching: find.byType(ToggleSwitch)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('测试开关'), findsNothing);
+      await tester.tap(find.text('自动战斗'));
+      await tester.pumpAndSettle();
+      expect(find.text('测试开关'), findsOneWidget);
+      final toggle = find.descendant(
+        of: find.byType(Editor),
+        matching: find.byType(ToggleSwitch),
+      );
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ToggleSwitch>(toggle).checked, isTrue);
+      await tester.tapAt(tester.getRect(row).topCenter + const Offset(0, 3));
+      await tester.pumpAndSettle();
+      expect(find.text('测试开关'), findsNothing);
+      await tester.tap(
+        find.descendant(of: row, matching: find.byType(IconButton)).last,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('测试开关'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+    skip: full,
+  );
+
+  testWidgets(
+    'Daily forms slide both ways, keep actions fixed and scroll long content',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 760);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final state = fixture();
+      state['daily'] = {'邮件': 'mail'};
+      var count = 1;
+      Future<Data> request(Data msg) async {
+        if (msg['action'] == 'status') return state['status'];
+        if (msg['action'] == 'editor')
+          return {
+            'id': 'mail',
+            'name': '编辑邮件',
+            'fields': <Data>[
+              for (var i = 0; i < count; i++)
+                {
+                  'key': 'f$i',
+                  'label': '选项$i',
+                  'value': true,
+                  'default': false,
+                },
+            ],
+          };
+        return state;
+      }
+
+      await tester.pumpWidget(DesktopApp(request: request));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('一条龙日常').first);
+      await tester.pumpAndSettle();
+      final title = find.text('编辑邮件');
+      final cancel = find.text('取消');
+      await tester.tap(find.text('编辑').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 38));
+      final entering = tester.getTopLeft(title).dy;
+      await tester.pumpAndSettle();
+      final top = tester.getTopLeft(title);
+      final bottom = tester.getBottomLeft(cancel);
+      expect(entering, greaterThan(top.dy));
+      await tester.tap(cancel);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 112));
+      expect(tester.getTopLeft(title).dy, greaterThan(top.dy));
+      await tester.pumpAndSettle();
+      expect(title, findsNothing);
+      count = 24;
+      await tester.tap(find.text('编辑').first);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(title), top);
+      expect(tester.getBottomLeft(cancel), bottom);
+      expect(find.text('选项23').hitTestable(), findsNothing);
+      await tester.drag(find.text('选项1'), const Offset(0, -1200));
+      await tester.pumpAndSettle();
+      expect(find.text('选项23').hitTestable(), findsOneWidget);
+      expect(tester.getTopLeft(title), top);
+      expect(tester.getBottomLeft(cancel), bottom);
+      tester.view.physicalSize = const Size(600, 450);
+      await tester.pumpAndSettle();
+      expect(cancel.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(cancel);
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+    },
+    skip: full,
+  );
 
   testWidgets('Windows navigation, input selection and daily order', (
     tester,

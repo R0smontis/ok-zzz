@@ -517,88 +517,115 @@ extension Pages on _Shell {
     final id = t['id'] as String;
     final expanded = expandedTasks.contains(id);
     void toggle() => expandTask(id, !expanded);
-    return Panel([
-      Row(
-        children: [
-          gap(6),
-          glyph(icon),
-          gap(12),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, box) {
-                final name = Text(
-                  t['name'],
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                );
-                if (detail == null || box.maxWidth < 240) return name;
-                return Row(
-                  children: [
-                    SizedBox(
-                      width: box.maxWidth < 400 ? 120 : 152,
-                      child: name,
-                    ),
-                    gap(12),
-                    Expanded(
-                      child: Tooltip(
-                        message: detail,
-                        child: Text(
-                          detail,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, color: muted(context)),
-                        ),
+    final expandable = rows(t['fields']).isNotEmpty;
+    final header = Row(
+      children: [
+        gap(6),
+        glyph(icon),
+        gap(12),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final name = Text(
+                t['name'],
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              );
+              if (detail == null || box.maxWidth < 240) return name;
+              return Row(
+                children: [
+                  SizedBox(width: box.maxWidth < 400 ? 120 : 152, child: name),
+                  gap(12),
+                  Expanded(
+                    child: Tooltip(
+                      message: detail,
+                      child: Text(
+                        detail,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: muted(context)),
                       ),
                     ),
-                  ],
-                );
-              },
-            ),
-          ),
-          gap(10),
-          ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: _controlHeight),
-            child: Center(child: taskActions(t)),
-          ),
-          if (rows(t['fields']).isNotEmpty) ...[
-            gap(10),
-            SizedBox(
-              width: 32,
-              child: Tooltip(
-                message: '配置' + t['name'],
-                child: IconButton(
-                  icon: AnimatedRotation(
-                    turns: expanded ? .5 : 0,
-                    duration: const Duration(milliseconds: 140),
-                    child: glyph(WindowsIcons.chevron_down, size: 12),
                   ),
-                  onPressed: toggle,
+                ],
+              );
+            },
+          ),
+        ),
+        gap(10),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: _controlHeight),
+          child: Center(child: taskActions(t)),
+        ),
+        if (expandable) ...[
+          gap(10),
+          SizedBox(
+            width: 32,
+            child: Tooltip(
+              message: '配置' + t['name'],
+              child: IconButton(
+                icon: AnimatedRotation(
+                  turns: expanded ? .5 : 0,
+                  duration: const Duration(milliseconds: 140),
+                  child: glyph(WindowsIcons.chevron_down, size: 12),
                 ),
+                onPressed: toggle,
               ),
             ),
-          ] else
-            gap(42),
-        ],
-      ),
-      taskInfo(t),
+          ),
+        ] else
+          gap(42),
+      ],
+    );
+    return Panel([
+      if (expandable)
+        Semantics(
+          expanded: expanded,
+          child: HoverButton(
+            key: ValueKey('header-$id'),
+            hitTestBehavior: HitTestBehavior.opaque,
+            onPressed: toggle,
+            builder: (context, states) => AnimatedContainer(
+              duration: const Duration(milliseconds: 100),
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: states.isHovered
+                    ? muted(context).withValues(alpha: .06)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(7),
+              ),
+              child: header,
+            ),
+          ),
+        )
+      else
+        Padding(padding: const EdgeInsets.all(8), child: header),
+      if ((s['info'] as Map? ?? {}).isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+          child: taskInfo(t),
+        ),
       AnimatedSize(
         duration: const Duration(milliseconds: 150),
         curve: Curves.easeOutCubic,
         alignment: Alignment.topCenter,
         child: expanded
-            ? Editor(
-                key: ValueKey(id),
-                task: t,
-                scope: 'task',
-                request: widget.request,
-                onDone: (result) {
-                  if (result != null) update(result);
-                  if (mounted) expandTask(id, false);
-                },
+            ? Padding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                child: Editor(
+                  key: ValueKey(id),
+                  task: t,
+                  scope: 'task',
+                  request: widget.request,
+                  onDone: (result) {
+                    if (result != null) update(result);
+                    if (mounted) expandTask(id, false);
+                  },
+                ),
               )
             : const SizedBox(width: double.infinity),
       ),
-    ], padding: 8);
+    ], padding: 0);
   }
 
   Widget assistants() => layout(

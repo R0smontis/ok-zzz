@@ -208,7 +208,7 @@ class _Shell extends State<Shell> {
   }
 
   Future<void> edit(Data task, {String scope = 'task'}) async {
-    final response = await showDialog<Data>(
+    final response = await _showEditor(
       context: context,
       builder: (c) => Editor(task: task, scope: scope, request: widget.request),
     );

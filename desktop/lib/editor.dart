@@ -1,5 +1,78 @@
 part of 'main.dart';
 
+Future<Data?> _showEditor({
+  required BuildContext context,
+  required WidgetBuilder builder,
+}) => showDialog<Data>(
+  context: context,
+  builder: builder,
+  transitionDuration: MediaQuery.disableAnimationsOf(context)
+      ? Duration.zero
+      : const Duration(milliseconds: 180),
+  transitionBuilder: (context, animation, secondary, child) {
+    final motion = animation.drive(CurveTween(curve: Curves.easeOutCubic));
+    return FadeTransition(
+      opacity: animation.drive(CurveTween(curve: Curves.easeOut)),
+      child: SlideTransition(
+        position: Tween(
+          begin: const Offset(0, .05),
+          end: Offset.zero,
+        ).animate(motion),
+        child: child,
+      ),
+    );
+  },
+);
+
+Widget _dailyDialog({
+  required Widget title,
+  required Widget content,
+  required List<Widget> actions,
+}) => Padding(
+  padding: const EdgeInsets.all(20),
+  child: ContentDialog(
+    constraints: const BoxConstraints.tightFor(width: 560, height: 480),
+    title: DefaultTextStyle.merge(
+      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+      child: title,
+    ),
+    content: _ScrollableForm(child: content),
+    actions: [
+      Wrap(
+        alignment: WrapAlignment.end,
+        spacing: 8,
+        runSpacing: 8,
+        children: actions,
+      ),
+    ],
+  ),
+);
+
+class _ScrollableForm extends StatefulWidget {
+  final Widget child;
+  const _ScrollableForm({required this.child});
+  @override
+  State<_ScrollableForm> createState() => _ScrollableFormState();
+}
+
+class _ScrollableFormState extends State<_ScrollableForm> {
+  final controller = _WheelController(keepScrollOffset: false);
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox.expand(
+    child: SingleChildScrollView(
+      controller: controller,
+      padding: const EdgeInsetsDirectional.only(end: 10),
+      child: widget.child,
+    ),
+  );
+}
+
 class Editor extends StatefulWidget {
   final Data task;
   final String scope;
@@ -173,11 +246,52 @@ class _Editor extends State<Editor> {
     }
   }
 
+  bool canReset(Data field) =>
+      field['secret'] != true &&
+      field.containsKey('default') &&
+      !['执行顺序', '启用应用'].contains(field['key']);
+
+  Future<void> restoreDefaults() async {
+    final changes = <String, dynamic>{
+      for (final f in fields.where(canReset))
+        if (values[f['key']] != f['default']) f['key']: f['default'],
+    };
+    if (changes.isEmpty ||
+        !await ask(context, '恢复默认', '确认恢复本组的默认设置？') ||
+        !mounted)
+      return;
+    setState(() {
+      saving = true;
+      error = '';
+    });
+    try {
+      final result = await widget.request({
+        'action': 'save',
+        'scope': widget.scope,
+        'id': widget.task['id'],
+        'values': changes,
+      });
+      if (!mounted) return;
+      setState(() {
+        values.addAll(changes);
+        for (final entry in changes.entries) {
+          controllers[entry.key]?.text = stringify(entry.value);
+        }
+      });
+      finish(result);
+    } catch (e) {
+      if (mounted)
+        setState(() => error = e is FormatException ? e.message : e.toString());
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
   void reset() {
     setState(() {
       for (final f in fields) {
         final key = f['key'];
-        if (f['secret'] == true || ['执行顺序', '启用应用'].contains(key)) continue;
+        if (!canReset(f)) continue;
         values[key] = f['default'];
         controllers[key]?.text = stringify(values[key]);
       }
@@ -313,7 +427,7 @@ class _Editor extends State<Editor> {
     }
 
     Future<void> editPlan(int i) async {
-      final data = await showDialog<Data>(
+      final data = await _showEditor(
         context: context,
         builder: (c) => PlanEditor(
           request: widget.request,
@@ -505,7 +619,28 @@ class _Editor extends State<Editor> {
           InfoBar(title: Text(error), severity: InfoBarSeverity.error),
       ],
     );
-    if (instant) return form;
+    if (instant) {
+      final changed = fields
+          .where(canReset)
+          .any((f) => values[f['key']] != f['default']);
+      return AbsorbPointer(
+        absorbing: saving,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            form,
+            if (changed)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: commandButton('恢复默认', saving ? null : restoreDefaults),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
     final actions = [
       commandButton('恢复默认', saving ? null : reset),
       commandButton('取消', saving ? null : () => finish()),
@@ -533,6 +668,13 @@ class _Editor extends State<Editor> {
             ),
           ],
         ),
+      );
+    }
+    if (widget.scope == 'app') {
+      return _dailyDialog(
+        title: Text(widget.task['name']),
+        content: form,
+        actions: actions,
       );
     }
     return ContentDialog(
@@ -613,64 +755,61 @@ class _PlanEditor extends State<PlanEditor> {
       if (rows(choices['level']).isNotEmpty)
         'notorious_hunt_buff_num': '狩猎增益编号',
     };
-    return ContentDialog(
-      constraints: const BoxConstraints(maxWidth: 560, maxHeight: 760),
+    return _dailyDialog(
       title: Text(widget.hunt ? '狩猎计划' : '刷本计划'),
-      content: SingleChildScrollView(
-        child: Column(
-          children: [
-            if (loading)
-              const ProgressRing()
-            else if (error.isNotEmpty)
-              Text(error)
-            else
-              for (final e in labels.entries)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Row(
-                    children: [
-                      Expanded(child: Text(e.value)),
-                      if (rows(choices[e.key]).isNotEmpty)
-                        choice(rows(choices[e.key]), row[e.key], (v) {
-                          row[e.key] = v;
-                          if (e.key == 'double_fallback' && v != '等体力单倍') {
-                            row['fallback_single_runs'] = 0;
-                          }
-                          if ([
-                            'category_name',
-                            'mission_type_name',
-                          ].contains(e.key)) {
-                            load(row, e.key);
-                          } else {
-                            setState(() {});
-                          }
-                        }, maxWidth: 248)
-                      else
-                        SizedBox(
-                          width: 136,
-                          height: _controlHeight,
-                          child: NumberBox<int>(
-                            value: row[e.key] ?? 0,
-                            min: dual ? 0 : 1,
-                            max: e.key == 'notorious_hunt_buff_num' ? 3 : 99999,
-                            onChanged: (v) {
-                              if (v != null) setState(() => row[e.key] = v);
-                            },
-                          ),
+      content: Column(
+        children: [
+          if (loading)
+            const ProgressRing()
+          else if (error.isNotEmpty)
+            Text(error)
+          else
+            for (final e in labels.entries)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Row(
+                  children: [
+                    Expanded(child: Text(e.value)),
+                    if (rows(choices[e.key]).isNotEmpty)
+                      choice(rows(choices[e.key]), row[e.key], (v) {
+                        row[e.key] = v;
+                        if (e.key == 'double_fallback' && v != '等体力单倍') {
+                          row['fallback_single_runs'] = 0;
+                        }
+                        if ([
+                          'category_name',
+                          'mission_type_name',
+                        ].contains(e.key)) {
+                          load(row, e.key);
+                        } else {
+                          setState(() {});
+                        }
+                      }, maxWidth: 248)
+                    else
+                      SizedBox(
+                        width: 136,
+                        height: _controlHeight,
+                        child: NumberBox<int>(
+                          value: row[e.key] ?? 0,
+                          mode: SpinButtonPlacementMode.inline,
+                          clearButton: false,
+                          min: dual ? 0 : 1,
+                          max: e.key == 'notorious_hunt_buff_num' ? 3 : 99999,
+                          onChanged: (v) {
+                            if (v != null) setState(() => row[e.key] = v);
+                          },
                         ),
-                    ],
-                  ),
+                      ),
+                  ],
                 ),
-          ],
-        ),
+              ),
+        ],
       ),
       actions: [
-        Button(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: loading || error.isNotEmpty
+        commandButton('取消', () => Navigator.pop(context)),
+        commandButton(
+          '确定',
+          loading || error.isNotEmpty
               ? null
               : () {
                   if (dual)
@@ -678,7 +817,7 @@ class _PlanEditor extends State<PlanEditor> {
                         (row['single_times'] ?? 0) + (row['double_times'] ?? 0);
                   Navigator.pop(context, row);
                 },
-          child: const Text('确定'),
+          primary: true,
         ),
       ],
     );
