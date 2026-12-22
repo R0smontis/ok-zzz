@@ -73,7 +73,7 @@ Data fixture() {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   testWidgets(
-    'Title bar, capture selector and right pane dialog follow window size',
+    'Title bar, three side-by-side selectors and right pane dialog follow window size',
     (tester) async {
       tester.view.physicalSize = const Size(1200, 800);
       tester.view.devicePixelRatio = 1;
@@ -112,12 +112,33 @@ void main() {
         expect(events, contains(command));
       }
       for (final method in ['BitBlt_RenderFull', 'BitBlt', 'WGC']) {
-        await tester.tap(find.byKey(const ValueKey('capture-menu')));
-        await tester.pumpAndSettle();
         await tester.tap(find.text(method).hitTestable().last);
         await tester.pumpAndSettle();
         expect(events.last, method);
       }
+      tester.view.physicalSize = const Size(586, 442);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getCenter(find.text('截图方式')).dy,
+        tester.getCenter(find.text('游戏窗口')).dy,
+      );
+      expect(
+        tester.getCenter(find.text('截图方式')).dy,
+        tester.getCenter(find.text('交互方式')).dy,
+      );
+      expect(
+        tester.getCenter(find.text('截图方式')).dx,
+        greaterThan(tester.getCenter(find.text('游戏窗口')).dx),
+      );
+      expect(
+        tester.getCenter(find.text('截图方式')).dx,
+        lessThan(tester.getCenter(find.text('交互方式')).dx),
+      );
+      for (final method in ['WGC', 'BitBlt_RenderFull', 'BitBlt']) {
+        expect(find.text(method).hitTestable(), findsOneWidget);
+      }
+      tester.view.physicalSize = const Size(1200, 800);
+      await tester.pumpAndSettle();
       await tester.tap(find.text('一条龙日常').first);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('reset-email')).first);
@@ -445,9 +466,24 @@ void main() {
     expect(find.text('游戏连接'), findsNothing);
     expect(find.text('前台模式').hitTestable(), findsOneWidget);
     expect(
-      tester.getCenter(find.byKey(const ValueKey('capture-menu'))).dy,
-      closeTo(tester.getCenter(find.text('刷新')).dy, 1),
+      tester.getCenter(find.text('截图方式')).dy,
+      tester.getCenter(find.text('游戏窗口')).dy,
     );
+    expect(
+      tester.getCenter(find.text('截图方式')).dy,
+      tester.getCenter(find.text('交互方式')).dy,
+    );
+    expect(
+      tester.getCenter(find.text('截图方式')).dx,
+      greaterThan(tester.getCenter(find.text('游戏窗口')).dx),
+    );
+    expect(
+      tester.getCenter(find.text('截图方式')).dx,
+      lessThan(tester.getCenter(find.text('交互方式')).dx),
+    );
+    for (final method in ['WGC', 'BitBlt_RenderFull', 'BitBlt']) {
+      expect(find.text(method).hitTestable(), findsOneWidget);
+    }
 
     pending = [
       {'time': '10:01:00', 'level': 30, 'text': '任务重试'},

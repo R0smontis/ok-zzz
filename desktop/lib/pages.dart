@@ -32,39 +32,33 @@ extension Pages on _Shell {
     return LayoutBuilder(
       builder: (context, box) {
         final inline =
-            box.maxWidth >= (status['isolated'] == true ? 1040 : 810);
-        final selectorHeight = (box.maxHeight - (inline ? 174 : 260)).clamp(
-          136.0,
+            box.maxWidth >= (status['isolated'] == true ? 1260 : 1000);
+        final narrow = box.maxWidth < 760;
+        final compact = box.maxHeight < 278;
+        final gutter = narrow ? 8.0 : 12.0;
+        final selectorHeight = (box.maxHeight - (inline ? 174 : 208)).clamp(
+          compact ? 118.0 : 186.0,
           240.0,
         );
-        final captureMenu = Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('截图方式', style: TextStyle(fontSize: 13)),
-            gap(8),
-            KeyedSubtree(
-              key: const ValueKey('capture-menu'),
-              child: choice(
-                [
-                  for (final method in const [
-                    'WGC',
-                    'BitBlt_RenderFull',
-                    'BitBlt',
-                  ])
-                    {'value': method, 'label': method},
-                ],
-                status['capture'],
-                locked ? null : (id) => command('capture', id: id),
-                width: box.maxWidth < 560 ? 148 : 164,
-              ),
+        final inset = EdgeInsets.all(narrow || compact ? 4 : 8);
+        Widget selector(String title, Widget child, {Widget? end}) => section(
+          title,
+          SizedBox(
+            height: selectorHeight,
+            child: Card(
+              borderRadius: BorderRadius.circular(8),
+              padding: inset,
+              child: child,
             ),
-          ],
+          ),
+          end: end,
+          tall: inline,
         );
         final actions = Align(
           alignment: Alignment.centerRight,
           child: Wrap(
             crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
+            spacing: box.maxWidth < 560 ? 4 : 8,
             runSpacing: 6,
             children: [
               if (status['isolated'] == true)
@@ -108,151 +102,135 @@ extension Pages on _Shell {
             ],
           ),
         );
-        final windows = section(
+        final windows = selector(
           '游戏窗口',
-          SizedBox(
-            height: selectorHeight,
-            child: Card(
-              borderRadius: BorderRadius.circular(8),
-              padding: const EdgeInsets.all(8),
-              child: Column(
-                children: [
-                  Expanded(
-                    child: devices.isEmpty
-                        ? Center(
-                            child: Text(
-                              '未发现游戏窗口',
-                              style: TextStyle(color: muted(context)),
+          Column(
+            children: [
+              Expanded(
+                child: devices.isEmpty
+                    ? Center(
+                        child: Text(
+                          '未发现游戏窗口',
+                          style: TextStyle(color: muted(context)),
+                        ),
+                      )
+                    : ListView(
+                        padding: EdgeInsets.zero,
+                        primary: false,
+                        children: [
+                          for (final device in devices)
+                            modeTile(
+                              device['id'],
+                              device['name'] == 'ZenlessZoneZero.exe'
+                                  ? '绝区零'
+                                  : device['name'] ?? '绝区零',
+                              device['detail'],
+                              WindowsIcons.system,
+                              'device',
+                              connected: device['connected'] == true,
+                              narrow: narrow,
+                              compact: compact,
                             ),
-                          )
-                        : ListView(
-                            padding: EdgeInsets.zero,
-                            primary: false,
-                            children: [
-                              for (final device in devices)
-                                modeTile(
-                                  device['id'],
-                                  device['name'] == 'ZenlessZoneZero.exe'
-                                      ? '绝区零'
-                                      : device['name'] ?? '绝区零',
-                                  device['detail'],
-                                  WindowsIcons.system,
-                                  'device',
-                                  connected: device['connected'] == true,
-                                ),
-                            ],
-                          ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Row(
-                      children: [
-                        Text(
-                          '游戏路径',
-                          style: TextStyle(color: muted(context), fontSize: 12),
-                        ),
-                        gap(12),
-                        Expanded(
-                          child: Tooltip(
-                            message: path,
-                            child: Text(
-                              path.isEmpty ? '未选择游戏程序' : path,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: muted(context),
-                              ),
-                            ),
-                          ),
-                        ),
-                        tool(
-                          WindowsIcons.folder,
-                          '更改游戏路径',
-                          locked
-                              ? null
-                              : () => edit(
-                                  settings.firstWhere(
-                                    (s) => s['id'] == '游戏安装设置',
-                                  ),
-                                  scope: 'settings',
-                                ),
-                        ),
-                      ],
+                        ],
+                      ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Row(
+                  children: [
+                    Text(
+                      '游戏路径',
+                      style: TextStyle(color: muted(context), fontSize: 12),
                     ),
-                  ),
-                ],
+                    gap(12),
+                    Expanded(
+                      child: Tooltip(
+                        message: path,
+                        child: Text(
+                          path.isEmpty ? '未选择游戏程序' : path,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: muted(context)),
+                        ),
+                      ),
+                    ),
+                    tool(
+                      WindowsIcons.folder,
+                      '更改游戏路径',
+                      locked
+                          ? null
+                          : () => edit(
+                              settings.firstWhere((s) => s['id'] == '游戏安装设置'),
+                              scope: 'settings',
+                            ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ),
-          end: inline
-              ? Align(alignment: Alignment.centerRight, child: captureMenu)
-              : null,
-          tall: inline,
-        );
-        final inputs = section(
-          '交互方式',
-          SizedBox(
-            height: selectorHeight,
-            child: Card(
-              borderRadius: BorderRadius.circular(8),
-              padding: const EdgeInsets.all(8),
-              child: ListView(
-                primary: false,
-                padding: EdgeInsets.zero,
-                children: [
-                  modeTile(
-                    'BackgroundGamepad',
-                    '后台模式',
-                    '虚拟手柄 · ViGEmBus',
-                    WindowsIcons.game,
-                    'interaction',
-                  ),
-                  modeTile(
-                    'Pynput',
-                    '前台模式',
-                    '键鼠 · 切换至游戏窗口',
-                    WindowsIcons.system,
-                    'interaction',
-                  ),
-                ],
-              ),
-            ),
-          ),
-          end: inline ? actions : null,
-          tall: inline,
-        );
-        return _PageList('游戏连接', [
-          if (!inline) ...[
-            if (box.maxWidth >= 532 && status['isolated'] != true)
-              Row(
-                children: [
-                  captureMenu,
-                  gap(8),
-                  Expanded(child: actions),
-                ],
-              )
-            else ...[
-              Align(alignment: Alignment.centerLeft, child: captureMenu),
-              gap(6),
-              actions,
             ],
-            gap(8),
-          ],
-          if (box.maxWidth >= 500)
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(child: windows),
-                gap(12),
-                Expanded(child: inputs),
-              ],
-            )
-          else ...[
-            windows,
-            gap(12),
-            inputs,
-          ],
+          ),
+        );
+        Widget modes(
+          String title,
+          String field,
+          List<(String, String, String, IconData)> options, {
+          Widget? end,
+        }) => selector(
+          title,
+          ListView(
+            primary: false,
+            padding: EdgeInsets.zero,
+            children: [
+              for (final (id, name, description, icon) in options)
+                modeTile(
+                  id,
+                  name,
+                  description,
+                  icon,
+                  field,
+                  narrow: narrow,
+                  compact: compact,
+                ),
+            ],
+          ),
+          end: end,
+        );
+        final captures = modes('截图方式', 'capture', [
+          ('WGC', 'WGC', 'Windows 10 及以上', WindowsIcons.camera),
+          (
+            'BitBlt_RenderFull',
+            'BitBlt_RenderFull',
+            '兼容性优先',
+            WindowsIcons.camera,
+          ),
+          ('BitBlt', 'BitBlt', '速度优先', WindowsIcons.camera),
+        ]);
+        final inputs = modes('交互方式', 'interaction', [
+          (
+            'BackgroundGamepad',
+            '后台模式',
+            narrow ? '虚拟手柄' : '虚拟手柄 · ViGEmBus',
+            WindowsIcons.game,
+          ),
+          (
+            'Pynput',
+            '前台模式',
+            narrow ? '键鼠' : '键鼠 · 切换至游戏窗口',
+            WindowsIcons.system,
+          ),
+        ], end: inline ? actions : null);
+        return _PageList('游戏连接', [
+          if (!inline) ...[actions, gap(compact ? 4 : 8)],
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(flex: inline ? 32 : 33, child: windows),
+              gap(gutter),
+              Expanded(flex: inline ? 31 : 34, child: captures),
+              gap(gutter),
+              Expanded(flex: inline ? 37 : 33, child: inputs),
+            ],
+          ),
           gap(12),
           section(
             '开发工具',
@@ -294,7 +272,7 @@ extension Pages on _Shell {
               ),
             ], padding: 12),
           ),
-        ]);
+        ], top: compact ? 8 : 16);
       },
     );
   }
@@ -332,6 +310,8 @@ extension Pages on _Shell {
     IconData icon,
     String field, {
     bool? connected,
+    required bool narrow,
+    required bool compact,
   }) {
     final selected = status[field == 'device' ? 'selected' : field] == id;
     final change = locked || selected ? null : () => command(field, id: id);
@@ -342,8 +322,11 @@ extension Pages on _Shell {
         builder: (c, states) => AnimatedContainer(
           duration: const Duration(milliseconds: 105),
           curve: Curves.easeOut,
-          constraints: const BoxConstraints(minHeight: 52),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          constraints: BoxConstraints(minHeight: compact ? 32 : 52),
+          padding: EdgeInsets.symmetric(
+            horizontal: narrow ? 5 : 10,
+            vertical: compact ? 3 : 6,
+          ),
           decoration: BoxDecoration(
             color: selected
                 ? ink(c).withValues(alpha: .105)
@@ -362,9 +345,8 @@ extension Pages on _Shell {
                   color: selected ? ink(c) : Colors.transparent,
                 ),
               ),
-              gap(10),
-              glyph(icon),
-              gap(10),
+              gap(narrow ? 5 : 10),
+              if (!narrow) ...[glyph(icon), gap(10)],
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -378,7 +360,7 @@ extension Pages on _Shell {
                         style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
                     ),
-                    if (detail != null && detail.isNotEmpty)
+                    if (!compact && detail != null && detail.isNotEmpty)
                       Text(
                         detail,
                         overflow: TextOverflow.ellipsis,
@@ -388,7 +370,7 @@ extension Pages on _Shell {
                   ],
                 ),
               ),
-              gap(6),
+              gap(narrow ? 3 : 6),
               if (connected != null)
                 Status(connected ? '已连接' : '未连接', connected)
               else if (selected)
