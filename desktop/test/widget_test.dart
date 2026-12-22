@@ -177,6 +177,114 @@ void main() {
     },
   );
 
+  testWidgets('Log selects characters, words and wrapped ranges across cells', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(740, 760);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final state = fixture();
+    final long = 'before ' + 'abc def ' * 9 + 'after';
+    const first = 'Start 编辑器 message';
+    const last = 'Finish 内容 xyz';
+    List<Data> batch = [
+      {'time': '10:21:01', 'level': 20, 'text': first},
+      {'time': '10:21:02', 'level': 30, 'text': long},
+      {'time': '10:21:03', 'level': 40, 'text': last},
+    ];
+    Future<Data> request(Data msg) async {
+      final entries = batch;
+      batch = [];
+      return {
+        ...(msg['action'] == 'init' ? state : state['status'] as Data),
+        'logs': entries,
+      };
+    }
+
+    String? copied;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.pumpWidget(DesktopApp(request: request));
+    await tester.pumpAndSettle();
+
+    Offset at(String value, int index) {
+      final paragraph = tester.renderObject<RenderParagraph>(find.text(value));
+      final rect = paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: index, extentOffset: index + 1),
+          )
+          .first
+          .toRect();
+      return paragraph.localToGlobal(rect.centerLeft + const Offset(.5, 0));
+    }
+
+    Future<void> drag(Offset start, Offset end) async {
+      final gesture = await tester.startGesture(
+        start,
+        kind: ui.PointerDeviceKind.mouse,
+      );
+      await gesture.moveTo(end);
+      await tester.pump();
+      await gesture.up();
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> checkCopy(String expected) async {
+      copied = null;
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(copied, expected);
+    }
+
+    await drag(at(first, 6), at(first, 9));
+    await checkCopy('编辑器');
+    await tester.tapAt(at(first, 7), buttons: 2);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('复制所选文字'));
+    await tester.pumpAndSettle();
+    expect(copied, '编辑器');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await drag(at(last, 9), at(last, 7));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await checkCopy('编辑器\r\n内容');
+
+    expect(at(long, long.length - 1).dy, greaterThan(at(long, 1).dy));
+    await drag(at(long, 2), at(long, long.length - 1));
+    await checkCopy(long.substring(2, long.length - 1));
+    await drag(at(last, 9), at(first, 6));
+    final expected =
+        '编辑器 message\r\n10:21:02\t警告\t$long\r\n10:21:03\t错误\tFinish 内容';
+    await checkCopy(expected);
+    batch = [
+      {'time': '10:21:04', 'level': 20, 'text': 'later'},
+    ];
+    await tester.pump(const Duration(milliseconds: 800));
+    await tester.pumpAndSettle();
+    await checkCopy(expected);
+    await drag(at('10:21:01', 3), at(first, 5));
+    await checkCopy('21:01\t信息\tStart');
+    await tester.tapAt(at(first, 2));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('copy-log')), findsNothing);
+    await tester.tapAt(at(first, 2));
+    await tester.pumpAndSettle();
+    await checkCopy('Start');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('copy-log')), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'Nonadjacent log copy stays in chronological order as the buffer rotates',
     (tester) async {
@@ -247,6 +355,35 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('clear-log-selection')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('copy-log')), findsNothing);
+      final last = tester.renderObject<RenderParagraph>(find.text('记录 499'));
+      final end = last
+          .getBoxesForSelection(
+            const TextSelection(baseOffset: 5, extentOffset: 6),
+          )
+          .single
+          .toRect();
+      final drag = await tester.startGesture(
+        last.localToGlobal(end.centerRight),
+        kind: ui.PointerDeviceKind.mouse,
+      );
+      await drag.moveTo(Offset(350, tester.getTopLeft(find.text('时间')).dy));
+      for (var i = 0; i < 45; ++i) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await drag.up();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('copy-log')));
+      await tester.pumpAndSettle();
+      expect(copied!.split('\r\n').length, greaterThan(13));
+      expect(copied, endsWith('记录 499'));
+      expect(copied, isNot(contains('记录 500')));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(copied!.split('\r\n'), hasLength(500));
+      expect(copied, endsWith('记录 500'));
       await tester.pumpWidget(const SizedBox());
     },
   );

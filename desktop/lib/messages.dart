@@ -11,7 +11,7 @@ class _DesktopScope extends InheritedWidget {
 }
 
 const _messages = <String, String>{
-  '复制所选行': 'Copy selected rows',
+  '复制所选文字': 'Copy selected text',
   '仅复制内容': 'Copy messages only',
   '全选': 'Select all',
   '取消选择': 'Clear selection',

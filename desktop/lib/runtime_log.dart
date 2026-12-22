@@ -263,47 +263,229 @@ class _LogTable extends StatefulWidget {
   State<_LogTable> createState() => _LogTableState();
 }
 
+// Offsets include the two tab separators of a copied log line. Keep them tied
+// to the record as rows move through the rolling buffer and off screen.
+class _LogLine {
+  _LogLine(this.fields) : text = fields.join('\t');
+  final List<String> fields;
+  final String text;
+  late final keys = List.generate(3, (_) => GlobalKey());
+  int start(int column) => switch (column) {
+    0 => 0,
+    1 => fields[0].length + 1,
+    _ => fields[0].length + fields[1].length + 2,
+  };
+
+  TextRange get full => TextRange(start: 0, end: text.length);
+  double? width;
+  double height = 28;
+
+  // Measure wrapping once per width, including for rows that haven't been
+  // built yet. This keeps scrolling to the end and buffer eviction exact.
+  double extent(double available, TextPainter painter) {
+    if (width != available) {
+      width = available;
+      painter.text = TextSpan(text: fields.last, style: painter.text!.style);
+      painter.layout(maxWidth: available);
+      height = (painter.height + 8).clamp(28.0, double.infinity);
+    }
+    return height;
+  }
+
+  RenderParagraph? paragraph(int column) =>
+      keys[column].currentContext?.findRenderObject() as RenderParagraph?;
+
+  // Use actual glyph boundaries (including CJK, ligatures and surrogate pairs).
+  TextRange hit(Offset point, {bool word = false}) {
+    for (var i = 2; i >= 0; --i) {
+      final box = paragraph(i)!;
+      final local = box.globalToLocal(point);
+      if (i > 0 && local.dx < 0) continue;
+      final pos = box.getPositionForOffset(
+        Offset(local.dx, local.dy.clamp(0.0, box.size.height - .01)),
+      );
+      final offset = start(i);
+      if (word) {
+        final range = box.getWordBoundary(pos);
+        return TextRange(start: offset + range.start, end: offset + range.end);
+      }
+      return TextRange.collapsed(offset + pos.offset);
+    }
+    return const TextRange.collapsed(0);
+  }
+}
+
 class _LogTableState extends State<_LogTable> {
   final focus = FocusNode();
   final menu = FlyoutController();
-  // Track the actual entries. Indices move every time the 500-row buffer rolls over.
-  final selected = Set<Data>.identity();
+  final lines = Map<Data, _LogLine>.identity();
+  final selected = Map<Data, TextRange>.identity();
+  final beforeDrag = Map<Data, TextRange>.identity();
+  final controller = _WheelController(keepScrollOffset: false);
+  final viewport = GlobalKey();
+  final measure = TextPainter(textDirection: TextDirection.ltr);
+  bool? english;
   Data? anchor;
+  int anchorOffset = 0;
   bool copied = false;
+  int? pointer;
+  Offset? dragPoint;
+  EdgeDraggingAutoScroller? autoScroll;
+  PointerDownEvent? lastClick;
+  int clicks = 0;
 
-  void select(Data entry) {
+  _LogLine line(Data e) => lines.putIfAbsent(
+    e,
+    () => _LogLine([
+      e['time'],
+      _msg(context, levelLabel(e['level'])),
+      _msg(context, e['text']),
+    ]),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final locale = _english(context);
+    final style = DefaultTextStyle.of(context).style.copyWith(fontSize: 13);
+    final scaler = MediaQuery.textScalerOf(context);
+    if (english != locale) {
+      endDrag();
+      lines.clear();
+      selected.clear();
+      anchor = null;
+      english = locale;
+    }
+    if (measure.text?.style != style || measure.textScaler != scaler) {
+      measure.text = TextSpan(style: style);
+      measure.textScaler = scaler;
+      for (final item in lines.values) {
+        item.width = null;
+      }
+    }
+  }
+
+  void begin(Data entry, BuildContext row, PointerDownEvent event) {
+    if (event.buttons != kPrimaryButton || pointer != null) return;
     focus.requestFocus();
     final keys = HardwareKeyboard.instance;
+    final ctrl = keys.isControlPressed;
     final extend = keys.isShiftPressed && anchor != null;
+    final previous = lastClick;
+    clicks =
+        !ctrl &&
+            !extend &&
+            previous != null &&
+            event.timeStamp - previous.timeStamp < kDoubleTapTimeout &&
+            (previous.position - event.position).distance < 4
+        ? clicks % 3 + 1
+        : 1;
+    lastClick = ctrl || extend ? null : event;
+    final item = line(entry);
+    final hit = item.hit(event.position, word: clicks == 2);
+    pointer = event.pointer;
+    dragPoint = event.position;
+    autoScroll = EdgeDraggingAutoScroller(
+      Scrollable.of(row),
+      velocityScalar: 25,
+      onScrollViewScrolled: updateDrag,
+    );
     setState(() {
       copied = false;
-      if (!keys.isControlPressed) selected.clear();
+      if (!ctrl) selected.clear();
+      beforeDrag
+        ..clear()
+        ..addAll(selected);
       if (extend) {
-        final first = widget.entries.indexOf(anchor!);
-        final last = widget.entries.indexOf(entry);
-        selected.addAll(
-          widget.entries.getRange(
-            first < last ? first : last,
-            (first > last ? first : last) + 1,
-          ),
-        );
-      } else {
-        if (!selected.add(entry)) selected.remove(entry);
-        anchor = entry;
+        selectThrough(entry, hit.start, wholeRows: true);
+        return;
+      }
+      if (ctrl && selected.isEmpty && anchor != null && anchor != entry) {
+        selected[anchor!] = line(anchor!).full;
+      }
+      anchor = entry;
+      anchorOffset = hit.start;
+      if (ctrl) {
+        if (selected.remove(entry) == null) selected[entry] = item.full;
+      } else if (clicks == 3) {
+        selected[entry] = item.full;
+      } else if (!hit.isCollapsed) {
+        selected[entry] = hit;
       }
     });
+  }
+
+  void selectThrough(Data end, int offset, {bool wholeRows = false}) {
+    final a = widget.entries.indexOf(anchor!);
+    final b = widget.entries.indexOf(end);
+    final reverse = a > b || (a == b && anchorOffset > offset);
+    final first = reverse ? b : a;
+    final last = reverse ? a : b;
+    selected
+      ..clear()
+      ..addAll(beforeDrag);
+    for (int i = first; i <= last; i++) {
+      final entry = widget.entries[i];
+      final start = i == first && !wholeRows
+          ? (reverse ? offset : anchorOffset)
+          : 0;
+      final finish = i == last && !wholeRows
+          ? (reverse ? anchorOffset : offset)
+          : line(entry).text.length;
+      if (finish > start) {
+        selected[entry] = TextRange(start: start, end: finish);
+      }
+    }
+  }
+
+  void updateDrag() {
+    final point = dragPoint;
+    if (point == null || anchor == null || !mounted) return;
+    final box = viewport.currentContext!.findRenderObject() as RenderBox;
+    final local = box.globalToLocal(point);
+    final clamped = Offset(
+      local.dx,
+      local.dy.clamp(0.0, box.size.height - .01),
+    );
+    final global = box.localToGlobal(clamped);
+    autoScroll!.startAutoScrollIfNecessary(
+      Rect.fromCenter(center: clamped, width: 1, height: 20),
+    );
+    var y = clamped.dy + controller.offset;
+    for (final entry in widget.entries) {
+      final item = line(entry);
+      y -= item.height;
+      if (y >= 0 && entry != widget.entries.last) continue;
+      final body = item.paragraph(2);
+      if (body == null || !body.attached) return;
+      final end = y > 0 ? item.text.length : item.hit(global).start;
+      setState(() => selectThrough(entry, end));
+      return;
+    }
+  }
+
+  void endDrag() {
+    autoScroll?.stopAutoScroll();
+    autoScroll = null;
+    beforeDrag.clear();
+    pointer = null;
+    dragPoint = null;
   }
 
   void selectAll() {
     focus.requestFocus();
     setState(() {
       copied = false;
-      selected.addAll(widget.entries);
+      for (final e in widget.entries) {
+        selected[e] = line(e).full;
+      }
       anchor = widget.entries.firstOrNull;
+      anchorOffset = 0;
     });
   }
 
   void clearSelection() => setState(() {
+    endDrag();
     selected.clear();
     copied = false;
     anchor = null;
@@ -311,14 +493,19 @@ class _LogTableState extends State<_LogTable> {
 
   Future<void> copy({bool contentOnly = false}) async {
     if (selected.isEmpty) return;
-    final lines = widget.entries.where(selected.contains).map((e) {
-      final text = _msg(context, e['text']);
-      return contentOnly
-          ? text
-          : [e['time'], _msg(context, levelLabel(e['level'])), text].join('\t');
-    });
+    final output = <String>[];
+    for (final entry in widget.entries) {
+      final range = selected[entry];
+      if (range == null) continue;
+      final item = line(entry);
+      final start = contentOnly && range.start < item.start(2)
+          ? item.start(2)
+          : range.start;
+      if (start < range.end) output.add(item.text.substring(start, range.end));
+    }
+    if (output.isEmpty) return;
     try {
-      await Clipboard.setData(ClipboardData(text: lines.join('\r\n')));
+      await Clipboard.setData(ClipboardData(text: output.join('\r\n')));
       if (mounted) setState(() => copied = true);
     } catch (_) {
       if (mounted)
@@ -353,12 +540,13 @@ class _LogTableState extends State<_LogTable> {
 
   void contextMenu(Data entry, Offset point) {
     focus.requestFocus();
-    if (!selected.contains(entry)) {
+    if (!selected.containsKey(entry)) {
       setState(() {
         selected
           ..clear()
-          ..add(entry);
+          ..[entry] = line(entry).full;
         anchor = entry;
+        anchorOffset = 0;
         copied = false;
       });
     }
@@ -368,7 +556,7 @@ class _LogTableState extends State<_LogTable> {
         items: [
           MenuFlyoutItem(
             leading: glyph(WindowsIcons.copy),
-            text: Text(_msg(context, '复制所选行')),
+            text: Text(_msg(context, '复制所选文字')),
             onPressed: () => copy(),
           ),
           MenuFlyoutItem(
@@ -393,9 +581,6 @@ class _LogTableState extends State<_LogTable> {
     _ => '信息',
   };
 
-  static const rowHeight = 28.0;
-  final controller = _WheelController(keepScrollOffset: false);
-
   @override
   void initState() {
     super.initState();
@@ -413,14 +598,24 @@ class _LogTableState extends State<_LogTable> {
         !controller.hasClients)
       return;
     final position = controller.position;
-    final atEnd = position.extentAfter < 1;
+    final atEnd =
+        position.extentAfter < 1 && pointer == null && selected.isEmpty;
     // Preserve the row being read when old records fall out of the buffer.
     final first = widget.entries.firstOrNull;
-    final removed = first == null ? 0 : oldWidget.entries.indexOf(first);
-    if (removed != 0 && (selected.isNotEmpty || anchor != null)) {
+    final removed = first == null ? -1 : oldWidget.entries.indexOf(first);
+    var removedHeight = 0.0;
+    if (removed != 0) {
       final retained = widget.entries.toSet();
-      selected.retainAll(retained);
-      if (!retained.contains(anchor)) anchor = null;
+      for (final entry in oldWidget.entries) {
+        if (retained.contains(entry)) continue;
+        removedHeight += lines.remove(entry)?.height ?? 28;
+        selected.remove(entry);
+        beforeDrag.remove(entry);
+        if (anchor == entry) {
+          anchor = null;
+          endDrag();
+        }
+      }
     }
     final offset = position.pixels;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -443,7 +638,7 @@ class _LogTableState extends State<_LogTable> {
         controller.jumpTo(
           removed < 0
               ? 0
-              : (offset - removed * rowHeight).clamp(
+              : (offset - removedHeight).clamp(
                   0.0,
                   controller.position.maxScrollExtent,
                 ),
@@ -454,26 +649,61 @@ class _LogTableState extends State<_LogTable> {
 
   @override
   void dispose() {
+    endDrag();
+    measure.dispose();
     focus.dispose();
     menu.dispose();
     controller.dispose();
     super.dispose();
   }
 
+  Widget cell(Data entry, int column, TextStyle style) {
+    final item = line(entry);
+    final value = item.fields[column];
+    final range = selected[entry];
+    final offset = item.start(column);
+    final start = ((range?.start ?? 0) - offset).clamp(0, value.length);
+    final end = ((range?.end ?? 0) - offset).clamp(0, value.length);
+    return Text.rich(
+      start == end
+          ? TextSpan(text: value)
+          : TextSpan(
+              children: [
+                TextSpan(text: value.substring(0, start)),
+                TextSpan(
+                  text: value.substring(start, end),
+                  style: TextStyle(
+                    backgroundColor: ink(context).withValues(alpha: .28),
+                  ),
+                ),
+                TextSpan(text: value.substring(end)),
+              ],
+            ),
+      key: item.keys[column],
+      style: style,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final dark = FluentTheme.of(context).brightness == Brightness.dark;
-    Widget row(
-      String time,
-      String level,
-      String text,
-      Color color, {
-      bool heading = false,
-    }) {
+    Widget message(Data entry) {
+      final text = cell(entry, 2, const TextStyle(fontSize: 13));
+      if (pointer != null || selected.isNotEmpty) return text;
+      final translation = runtimeMessage(
+        entry['text'],
+        english: !_english(context),
+      );
+      return translation == line(entry).fields.last
+          ? text
+          : Tooltip(message: translation, child: text);
+    }
+
+    Widget row({Data? entry, Color? color}) {
       final style = TextStyle(
         fontSize: 13,
         color: muted(context),
-        fontWeight: heading ? FontWeight.w600 : FontWeight.normal,
+        fontWeight: entry == null ? FontWeight.w600 : FontWeight.normal,
       );
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -481,30 +711,20 @@ class _LogTableState extends State<_LogTable> {
           children: [
             SizedBox(
               width: 96,
-              child: Text(heading ? _msg(context, time) : time, style: style),
+              child: entry == null
+                  ? Text(_msg(context, '时间'), style: style)
+                  : cell(entry, 0, style),
             ),
             SizedBox(
               width: 66,
-              child: Text(
-                _msg(context, level),
-                style: style.copyWith(color: color),
-              ),
+              child: entry == null
+                  ? Text(_msg(context, '等级'), style: style)
+                  : cell(entry, 1, style.copyWith(color: color)),
             ),
             Expanded(
-              child: heading
-                  ? Text(_msg(context, text), style: style)
-                  : Tooltip(
-                      message: runtimeMessage(
-                        text,
-                        english: !_english(context),
-                      ),
-                      child: Text(
-                        _msg(context, text),
-                        style: const TextStyle(fontSize: 13),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
+              child: entry == null
+                  ? Text(_msg(context, '内容'), style: style)
+                  : message(entry),
             ),
           ],
         ),
@@ -512,6 +732,9 @@ class _LogTableState extends State<_LogTable> {
     }
 
     final selectedCount = selected.length;
+    final wholeRows = selected.entries.every(
+      (e) => e.value == line(e.key).full,
+    );
     return Focus(
       focusNode: focus,
       onKeyEvent: keyEvent,
@@ -526,23 +749,18 @@ class _LogTableState extends State<_LogTable> {
                 height: 32,
                 child: Row(
                   children: [
-                    Expanded(
-                      child: row(
-                        '时间',
-                        '等级',
-                        '内容',
-                        muted(context),
-                        heading: true,
-                      ),
-                    ),
+                    Expanded(child: row()),
                     if (selectedCount > 0) ...[
-                      Text(
-                        '${_msg(context, copied ? "已复制" : "已选择")} $selectedCount',
-                        style: TextStyle(fontSize: 12, color: muted(context)),
-                      ),
+                      if (wholeRows || copied)
+                        Text(
+                          wholeRows
+                              ? '${_msg(context, copied ? "已复制" : "已选择")} $selectedCount'
+                              : _msg(context, '已复制'),
+                          style: TextStyle(fontSize: 12, color: muted(context)),
+                        ),
                       gap(6),
                       Tooltip(
-                        message: _msg(context, '复制所选行'),
+                        message: _msg(context, '复制所选文字'),
                         child: IconButton(
                           key: const ValueKey('copy-log'),
                           icon: glyph(WindowsIcons.copy, size: 14),
@@ -564,53 +782,70 @@ class _LogTableState extends State<_LogTable> {
               ),
               const Divider(),
               Expanded(
-                child: ListView.builder(
-                  controller: controller,
-                  padding: EdgeInsets.zero,
-                  itemExtent: rowHeight,
-                  itemCount: widget.entries.length,
-                  itemBuilder: (c, i) {
-                    final entry = widget.entries[i];
-                    final level = entry['level'] as int;
-                    final color = switch (level) {
-                      >= 50 =>
-                        dark
-                            ? const Color(0xffff87ac)
-                            : const Color(0xffa71745),
-                      >= 40 =>
-                        dark
-                            ? const Color(0xffff949c)
-                            : const Color(0xffbd3039),
-                      >= 30 =>
-                        dark
-                            ? const Color(0xffffca78)
-                            : const Color(0xff995500),
-                      _ => ink(c),
-                    };
-                    final chosen = selected.contains(entry);
-                    return Semantics(
-                      selected: chosen,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onSecondaryTapUp: (d) =>
-                            contextMenu(entry, d.globalPosition),
-                        child: HoverButton(
-                          hitTestBehavior: HitTestBehavior.opaque,
-                          onPressed: () => select(entry),
-                          builder: (c, states) => ColoredBox(
-                            color: chosen
-                                ? ink(c).withValues(alpha: dark ? .20 : .10)
-                                : states.isHovered
-                                ? muted(c).withValues(alpha: .07)
-                                : Colors.transparent,
-                            child: row(
-                              entry['time'],
-                              levelLabel(level),
-                              entry['text'],
-                              color,
+                child: LayoutBuilder(
+                  builder: (c, constraints) {
+                    const paddingAndLabels = 32.0 + 96 + 66;
+                    final width = (constraints.maxWidth - paddingAndLabels)
+                        .clamp(1.0, double.infinity);
+                    return Listener(
+                      key: viewport,
+                      onPointerMove: (event) {
+                        if (event.pointer != pointer) return;
+                        if (lastClick != null &&
+                            (event.position - lastClick!.position).distance < 2)
+                          return;
+                        lastClick = null;
+                        dragPoint = event.position;
+                        updateDrag();
+                      },
+                      onPointerUp: (e) {
+                        if (e.pointer == pointer) setState(endDrag);
+                      },
+                      onPointerCancel: (e) {
+                        if (e.pointer == pointer) setState(endDrag);
+                      },
+                      child: ListView.builder(
+                        controller: controller,
+                        padding: EdgeInsets.zero,
+                        itemCount: widget.entries.length,
+                        itemExtentBuilder: (i, _) => i >= widget.entries.length
+                            ? null
+                            : line(widget.entries[i]).extent(width, measure),
+                        itemBuilder: (c, i) {
+                          final entry = widget.entries[i];
+                          final level = entry['level'] as int;
+                          final color = switch (level) {
+                            >= 50 =>
+                              dark
+                                  ? const Color(0xffff87ac)
+                                  : const Color(0xffa71745),
+                            >= 40 =>
+                              dark
+                                  ? const Color(0xffff949c)
+                                  : const Color(0xffbd3039),
+                            >= 30 =>
+                              dark
+                                  ? const Color(0xffffca78)
+                                  : const Color(0xff995500),
+                            _ => ink(c),
+                          };
+                          return Semantics(
+                            selected: selected.containsKey(entry),
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.text,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onSecondaryTapUp: (d) =>
+                                    contextMenu(entry, d.globalPosition),
+                                child: Listener(
+                                  behavior: HitTestBehavior.opaque,
+                                  onPointerDown: (e) => begin(entry, c, e),
+                                  child: row(entry: entry, color: color),
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
+                          );
+                        },
                       ),
                     );
                   },
