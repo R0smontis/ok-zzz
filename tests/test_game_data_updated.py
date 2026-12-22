@@ -93,7 +93,7 @@ def test_stuck_dialog_never_waits_forever_even_with_ocr_gaps(update_popup, deliv
     assert fallback.call_count == (2 if delivered else op.MAX_UPDATE_CHECKS - 2)
 
 
-def test_changed_frame_during_hover_cancels_fallback(update_popup):
+def test_changed_frame_before_background_click_cancels_fallback(update_popup):
     op, rows = update_popup
     op._update_presses = 2
     op.screenshot = Mock(side_effect=lambda: rows.clear() or op.last_screenshot)

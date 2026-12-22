@@ -63,22 +63,14 @@ def test_restarted_window_aborts_and_releases_original_target(backend, monkeypat
     assert not any(p[0] == 202 for p in posts)
 
 
-@pytest.mark.parametrize('case', ['confirm', 'busy', 'drag', 'changed', 'moved', 'stop', 'window', 'exception'])
-def test_update_confirm_only_hovers_and_posts_to_verified_window(backend, monkeypatch, case):
+@pytest.mark.parametrize('case', ['confirm', 'hidden', 'minimized', 'changed', 'resized', 'stop', 'window', 'exception'])
+def test_update_confirm_posts_to_verified_window_without_moving_cursor(backend, monkeypatch, case):
     import src.controls.window_input as source
     device, posts, selected = backend
-    origin, target = (5, 10), (1640, 1410)
-    cursor = [origin]
-    monkeypatch.setattr(source.win32api, 'GetCursorPos', lambda: cursor[-1])
-    monkeypatch.setattr(source.win32api, 'SetCursorPos', cursor.append)
-    monkeypatch.setattr(source.win32api, 'GetTickCount', lambda: 1500)
-    monkeypatch.setattr(source.win32api, 'GetLastInputInfo', lambda: 1400 if case == 'busy' else 50)
-    monkeypatch.setattr(source.win32api, 'GetAsyncKeyState', lambda k: -32768 if case == 'drag' else 0)
-    monkeypatch.setattr(source.win32gui, 'IsIconic', lambda hwnd: False)
-    monkeypatch.setattr(source.win32gui, 'IsWindowVisible', lambda hwnd: True)
+    monkeypatch.setattr(source.win32gui, 'IsIconic', lambda hwnd: case == 'minimized')
+    monkeypatch.setattr(source.win32gui, 'IsWindowVisible', lambda hwnd: case != 'hidden')
 
     def verify():
-        assert cursor[-1] == target
         if case == 'exception':
             raise RuntimeError('capture')
         if case == 'window':
@@ -87,8 +79,8 @@ def test_update_confirm_only_hovers_and_posts_to_verified_window(backend, monkey
 
     def pause(seconds, epoch):
         if seconds == .04:  # Between WM_MOUSEMOVE and WM_LBUTTONDOWN.
-            if case == 'moved':
-                cursor.append((44, 55))
+            if case == 'resized':
+                device.window.get_scaled_game_pos = lambda p: p
             if case == 'stop':
                 device.reset()
 
@@ -98,11 +90,43 @@ def test_update_confirm_only_hovers_and_posts_to_verified_window(backend, monkey
             device.click_update_confirm(Point(970, 655), verify)
     else:
         assert device.click_update_confirm(Point(970, 655), verify) == (case == 'confirm')
-    assert cursor[-1] == ((44, 55) if case == 'moved' else origin)
-    if case in ('busy', 'drag'):
-        assert cursor == [origin]
+    source.win32api.SetCursorPos.assert_not_called()
+    source.win32gui.SetForegroundWindow.assert_not_called()
     buttons = [(p[0], p[1]) for p in posts if p[1] in (win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP)]
     assert buttons == ([(101, win32con.WM_LBUTTONDOWN), (101, win32con.WM_LBUTTONUP)] if case == 'confirm' else [])
+
+
+@pytest.mark.parametrize('aborted', [False, True])
+def test_background_login_does_not_activate_for_pad_or_mouse(backend, monkeypatch, aborted):
+    from onedragon.base.controller.pc_controller_base import PcControllerBase
+    from zzz_od.operation.enter_game.enter_game import EnterGame, ZOperation
+
+    device, posts, _ = backend
+    controller = PcControllerBase.__new__(PcControllerBase)
+    controller.background_mode = True
+    controller.game_win, controller.window_input = device.window, device
+    controller.btn_controller = Mock()
+    controller._game_input_mode = 'gamepad'
+    login = EnterGame.__new__(EnterGame)
+    login.ctx = SimpleNamespace(controller=controller)
+
+    def run(op):
+        controller.btn_press('xbox_a', .12)
+        assert controller.click(Point(30, 40), press_time=0)
+        if aborted:
+            raise RuntimeError('cancelled')
+        return 'entered'
+
+    monkeypatch.setattr(ZOperation, 'execute', run)
+    if aborted:
+        with pytest.raises(RuntimeError, match='cancelled'):
+            login.execute()
+    else:
+        assert login.execute() == 'entered'
+    controller.btn_controller.press.assert_called_once_with('xbox_a', .12)
+    assert all(p[1] != win32con.WM_ACTIVATE for p in posts)
+    controller.btn_press('xbox_b', .12)
+    assert posts[-1][1] == win32con.WM_ACTIVATE
 
 
 def test_stop_cancels_long_key_and_releases_mouse(backend):

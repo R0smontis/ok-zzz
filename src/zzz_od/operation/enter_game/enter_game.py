@@ -11,6 +11,7 @@ from cv2.typing import MatLike
 
 from onedragon.base.config.basic_game_config import TypeInputWay
 from onedragon.base.config.game_account_config import GameRegionEnum
+from onedragon.base.controller.input_guard import allow_window_activation
 from onedragon.base.controller.pc_clipboard import PcClipboard
 from onedragon.base.geometry.point import Point
 from onedragon.base.matcher.match_result import MatchResultList
@@ -66,11 +67,22 @@ class EnterGame(ZOperation):
         self.after_first_enter_click: bool = False  # 是否已经完成第一次进入游戏点击
         self.after_second_enter_click: bool = False  # 是否已经完成加载配置后的第二次进入游戏点击
         self.resource_download_start_time: float | None = None  # 资源下载开始时间
-        self.use_clipboard: bool = self.ctx.game_config.type_input_way == TypeInputWay.CLIPBOARD.value.value  # 使用剪切板输入
+        self.use_clipboard = (not self.ctx.controller.is_background_input
+                              and self.ctx.game_config.type_input_way == TypeInputWay.CLIPBOARD.value.value)
 
         self.interact_ignore_word_list: list[str] = []  # 进入游戏时 交互需要忽略的文本
 
         self.screenshot_func: str = self.ctx.controller.screenshot_method
+
+    def execute(self) -> OperationResult:
+        if not self.ctx.controller.is_background_input:
+            return super().execute()
+        # 标题页和加载期间的激活消息可能触发 Unity 重新捕获鼠标。
+        token = allow_window_activation.set(False)
+        try:
+            return super().execute()
+        finally:
+            allow_window_activation.reset(token)
 
     def handle_init(self):
         # 本OP会被复用 多次登录时重置这个记录
@@ -414,7 +426,7 @@ class EnterGame(ZOperation):
                 if not pad(self.ctx, 'a'):
                     return self.round_retry('游戏数据更新手柄确认未送达', wait=1)
             else:
-                # 下载完成页实测会忽略 A 和普通后台点击，只有光标在按钮上时响应窗口消息。
+                # 手柄无响应时只向原窗口补发点击，下一轮继续检查弹窗是否消失。
                 def still_visible():
                     fresh = self.screenshot()
                     return (update_message_visible(self.ctx, fresh)
@@ -422,9 +434,9 @@ class EnterGame(ZOperation):
 
                 area = self.ctx.screen_loader.get_area('打开游戏', '游戏数据更新-确定')
                 if not controller.window_input.click_update_confirm(area.center, still_visible):
-                    return self.round_wait('等待鼠标空闲并复核游戏数据更新提示', wait=1)
+                    return self.round_wait('重新核验游戏数据更新提示', wait=1)
                 controller.forget_game_input_mode()
-                log.info('游戏数据更新：手柄确认未生效，已悬停并向游戏窗口发送确定')
+                log.info('游戏数据更新：已向游戏窗口发送后台确认')
                 self._update_clicks = clicks + 1
         else:
             self._update_clicks = clicks + 1
@@ -693,7 +705,8 @@ class EnterGame(ZOperation):
                 if getattr(self.ctx.controller, 'background_mode', False):
                     # The title ignores window-message clicks. With keyboard prompts the first A only switches
                     # to controller prompts; the button text stays, so the next round presses again.
-                    pad(self.ctx, 'a')
+                    if not pad(self.ctx, 'a'):
+                        return self.round_retry('进入游戏手柄确认未送达', wait=1)
                     click_result = self.round_success()
                 else:
                     click_result = self.round_by_click_area('打开游戏', '点击进入游戏')

@@ -35,7 +35,7 @@ from onedragon.base.controller.pc_screenshot.pc_screenshot_controller import (
 from onedragon.base.geometry.point import Point
 from onedragon.utils.log_utils import log
 from src.controls.window_input import WindowMessageInput
-from onedragon.base.controller.input_guard import execution_input_allowed
+from onedragon.base.controller.input_guard import allow_window_activation, execution_input_allowed
 
 
 class PcControllerBase(ControllerBase):
@@ -338,18 +338,13 @@ class PcControllerBase(ControllerBase):
         return 'xbox_rs_up', 'xbox_rs_down'
 
     def _send_activate(self) -> bool:
-        """发送 WM_ACTIVATE(WA_ACTIVE) 到游戏窗口。
-
-        让游戏认为自己被激活，但不实际改变前台窗口。
-        后台 PostMessage 点击前必须调用。
-
-        Returns:
-            是否成功
-        """
+        """检查手柄目标。登录阶段跳过可能让游戏捕获光标的激活消息。"""
         hwnd = self.game_win.get_hwnd()
         if hwnd is None:
             log.error('游戏窗口未就绪，无法发送 WM_ACTIVATE')
             return False
+        if not allow_window_activation.get():
+            return bool(hwnd and self.game_win.is_win_valid)
         try:
             win32gui.PostMessage(hwnd, win32con.WM_ACTIVATE, win32con.WA_ACTIVE, 0)
             return True

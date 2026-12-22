@@ -8,6 +8,7 @@ debug_control_owned = threading.Event()
 
 execution_input_guard = ContextVar('execution_input_guard', default=None)
 execution_action = ContextVar('execution_action', default=None)
+allow_window_activation = ContextVar('allow_window_activation', default=True)
 
 
 def execution_input_allowed() -> bool:

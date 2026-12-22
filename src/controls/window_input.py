@@ -8,7 +8,7 @@ import win32gui
 
 from onedragon.base.controller.pc_button.pc_button_controller import PcButtonController
 from onedragon.base.controller.pc_button import pc_button_utils
-from onedragon.base.controller.input_guard import execution_input_allowed
+from onedragon.base.controller.input_guard import allow_window_activation, execution_input_allowed
 from onedragon.base.geometry.point import Point
 from onedragon.utils.log_utils import log
 from src.diagnostics.recorder import record_event
@@ -79,7 +79,8 @@ class WindowMessageInput(PcButtonController):
         win32gui.PostMessage(hwnd, message, wparam, lparam)
 
     def activate(self, hwnd):
-        self._post(hwnd, win32con.WM_ACTIVATE, win32con.WA_ACTIVE)
+        if allow_window_activation.get():
+            self._post(hwnd, win32con.WM_ACTIVATE, win32con.WA_ACTIVE)
 
     def _point(self, pos):
         pos = pos or self.position
@@ -106,39 +107,18 @@ class WindowMessageInput(PcButtonController):
             return False
 
     def click_update_confirm(self, pos, verify):
-        """资源下载页会检查系统光标位置。只悬停，点击仍仅投递给原游戏窗口。"""
+        """复核原窗口和弹窗，只投递客户区鼠标消息。"""
         epoch = self._epoch
         hwnd, point = self.target(), self._point(pos)
         if point is None or not self._valid(hwnd, epoch):
             return False
-        target = win32gui.ClientToScreen(hwnd, point)
 
         def safe():
             return (execution_input_allowed() and self._valid(hwnd, epoch)
                     and not win32gui.IsIconic(hwnd) and win32gui.IsWindowVisible(hwnd)
-                    and self._point(pos) == point and win32gui.ClientToScreen(hwnd, point) == target
-                    and not any(win32api.GetAsyncKeyState(k) & 0x8000 for k in
-                                (win32con.VK_LBUTTON, win32con.VK_RBUTTON, win32con.VK_MBUTTON)))
+                    and self._point(pos) == point)
 
-        def hovering():
-            return safe() and win32api.GetCursorPos() == target
-
-        # 用户正在操作时等到下一轮。移鼠后重新截图核验，避免点到刚切换的页面。
-        origin = win32api.GetCursorPos()
-        idle_ms = (win32api.GetTickCount() - win32api.GetLastInputInfo()) & 0xffffffff
-        if idle_ms < 800 or not safe():
-            return False
-        try:
-            win32api.SetCursorPos(target)
-            self._pause(.2, epoch)
-            if not hovering() or not verify() or not hovering():
-                return False
-            clicked = self.click(pos, duration=.12, before_press=hovering)
-            self._pause(.15, epoch)
-            return clicked
-        finally:
-            if win32api.GetCursorPos() == target:
-                win32api.SetCursorPos(origin)
+        return safe() and verify() and safe() and self.click(pos, duration=.12, before_press=safe)
 
     def click(self, pos=None, duration=.02, alt=False, button='left', *, before_press=None):
         epoch = self._epoch
