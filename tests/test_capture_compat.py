@@ -220,10 +220,11 @@ def test_wgc_recovers_without_delivering_invalid_frames(monkeypatch, missing):
     method.close.assert_called_once()  # Do not rebuild while the game is minimized or hidden.
 
 
-@pytest.fixture
-def position_check(monkeypatch):
+@pytest.fixture(params=['BitBlt', 'WGC'])
+def position_check(monkeypatch, request):
     import win32gui
     from ok.device.capture_methods import hwnd_window, bitblt
+    from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
     # Exercise the same call boundary as the framework's window update.
     def update(window):
         return hwnd_window.check_pos(*window.geometry, [(0, 0, 2560, 1440)])
@@ -233,8 +234,9 @@ def position_check(monkeypatch):
     monkeypatch.setattr(win32gui, 'IsWindow', lambda hwnd: hwnd == 7)
     monkeypatch.setattr(win32gui, 'IsIconic', lambda hwnd: hwnd == 8)
     install_window_position_compat()
+    method = WindowsGraphicsCaptureMethod if request.param == 'WGC' else bitblt.BitBltCaptureMethod
     window = SimpleNamespace(hwnd=7, geometry=(0, 0, 3200, 1440),
-                             device_manager=SimpleNamespace(capture_method=object.__new__(bitblt.BitBltCaptureMethod)))
+                             device_manager=SimpleNamespace(capture_method=object.__new__(method)))
     return hwnd_window, bitblt, window
 
 

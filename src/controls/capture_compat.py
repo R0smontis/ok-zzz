@@ -462,7 +462,7 @@ def install_wgc_close_outside_lock():
 
 
 def install_window_position_compat():
-    """Window-DC capture does not require the client to fit a desktop monitor.
+    """WGC and window-DC captures do not require the client to fit a desktop monitor.
 
     Keep the framework's on-screen check for desktop captures. Use thread-local
     context so only the bound window's own size update gets this exemption.
@@ -470,6 +470,7 @@ def install_window_position_compat():
     import win32gui
     from ok.device.capture_methods import hwnd_window
     from ok.device.capture_methods.bitblt import BitBltCaptureMethod
+    from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
 
     original_update = hwnd_window.HwndWindow.do_update_window_size
     if getattr(original_update, '_zzz_background_position', False) is True:
@@ -480,7 +481,8 @@ def install_window_position_compat():
     def check_position(x, y, width, height, monitors_bounds):
         on_screen = original_check(x, y, width, height, monitors_bounds)
         window = getattr(current, 'window', None)
-        if window is None or not isinstance(window.device_manager.capture_method, BitBltCaptureMethod):
+        if window is None or not isinstance(window.device_manager.capture_method,
+                                            (BitBltCaptureMethod, WindowsGraphicsCaptureMethod)):
             return on_screen
         hwnd = window.hwnd
         try:
