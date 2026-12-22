@@ -3,7 +3,6 @@
 # 来源: https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon
 # 路径: zzz_od/operation/enter_game/open_game.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
-import os
 import subprocess
 import sys
 
@@ -13,6 +12,7 @@ from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_round_result import OperationRoundResult
 from onedragon.utils.i18_utils import gt
 from onedragon.utils.log_utils import log
+from src.runtime.game_launch import launch_game
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.enter_game.auto_hdr import DisableAutoHDR, EnableAutoHDR
 
@@ -27,20 +27,16 @@ class OpenGame(Operation):
     @operation_node(name='打开游戏', is_start_node=True, screenshot_before_round=False)
     def open_game(self) -> OperationRoundResult:
         """禁用自动 HDR + 启动游戏 exe。"""
+        self._already_open = False
         if self.ctx.controller is not None and self.ctx.controller.is_game_window_ready:
             # Reached from an app whose open window is still on the title screen: never start a second copy.
             self._already_open = True
             return self.round_success('游戏已打开')
-        hdr_op = DisableAutoHDR(self.ctx)
-        hdr_op.execute()
-
         if self.ctx.game_account_config.game_path == '':
             return self.round_fail('未配置游戏路径，请前往 [ 账户管理 ] -> [ 游戏路径 ] 手动设置')
         full_path = self.ctx.game_account_config.game_path
-        dir_path = os.path.dirname(full_path)
-        exe_name = os.path.basename(full_path)
         log.info('尝试自动启动游戏 路径为 %s', full_path)
-        command = f'cmd /c "start "" /d "{dir_path}" "{exe_name}"'
+        arguments = ''
         if self.ctx.game_config.launch_argument:
             screen_size = self.ctx.game_config.screen_size
             screen_width = screen_size.split('x')[0]
@@ -48,32 +44,30 @@ class OpenGame(Operation):
             full_screen = self.ctx.game_config.full_screen
             popup_window = "-popupwindow" if self.ctx.game_config.popup_window else ""
             monitor = self.ctx.game_config.monitor
-            arguement = (f'{self.ctx.game_config.launch_argument_advance}'
+            arguments = (f'{self.ctx.game_config.launch_argument_advance}'
                          f' -screen-width {screen_width} -screen-height {screen_height}'
                          f' -screen-fullscreen {full_screen} {popup_window} -monitor {monitor}')
-            command = f'{command} {arguement}'
-        command = f'{command} & exit"'
-        log.info('命令行指令 %s', command)
-
-        if not getattr(sys, 'frozen', False):
-            # CREATE_BREAKAWAY_FROM_JOB:启动器用进程组管理时,使子进程逃离 jobobject,
-            # 避免 OneDragon-Launcher.exe 退出后游戏被杀死。
-            subprocess.Popen(
-                command,
-                creationflags=subprocess.CREATE_BREAKAWAY_FROM_JOB
-            )
-        else:
-            subprocess.Popen(command)
+        # 保留原启动器退出后游戏继续运行的行为。
+        flags = 0 if getattr(sys, 'frozen', False) else subprocess.CREATE_BREAKAWAY_FROM_JOB
+        background = self.ctx.controller is None or self.ctx.controller.is_background_input
+        hdr = DisableAutoHDR(self.ctx).execute()
+        try:
+            launch_game(full_path, arguments, background=background, creationflags=flags)
+        except (OSError, ValueError) as error:
+            if hdr.success:
+                EnableAutoHDR(self.ctx).enable_auto_hdr()
+            return self.round_fail(f'启动游戏失败，{error}')
 
         return self.round_success(wait=5)
 
     @node_from(from_name='打开游戏')
     @operation_node(name='等待游戏打开', node_max_retry_times=60, screenshot_before_round=False)
     def wait_game(self) -> OperationRoundResult:
-        """等游戏窗口就绪 → 激活窗口 + 恢复 HDR。"""
+        """等待游戏窗口就绪，前台模式才激活窗口。"""
         self.ctx.controller.init_game_win()
         if self.ctx.controller.is_game_window_ready:
-            self.ctx.controller.active_window()
+            if not self.ctx.controller.is_background_input:
+                self.ctx.controller.active_window()
             if not getattr(self, '_already_open', False):  # HDR was only disabled for a real launch.
                 hdr_op = EnableAutoHDR(self.ctx)
                 hdr_op.execute()

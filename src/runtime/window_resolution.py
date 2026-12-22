@@ -183,7 +183,7 @@ def _resize_windowed(hwnd, resize_to, cancel):
                 logger.warning('游戏未响应 Alt+Enter 退出全屏')
                 continue
         if _maximized(hwnd):
-            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
         window, client = _rect_size(win32gui.GetWindowRect(hwnd)), _client_size(hwnd)
         work = _monitor(hwnd)[1]
         target = _choose_target(resize_to, (window[0] - client[0], window[1] - client[1]), work)

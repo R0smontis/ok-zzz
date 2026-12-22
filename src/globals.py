@@ -36,6 +36,8 @@ class Globals:
             install_launcher_shutdown_compat, install_started_window_guard, install_update_compat,
         )
         install_update_compat()
+        from src.runtime.game_launch import install_game_launch
+        install_game_launch()
         install_started_window_guard()
         install_launcher_shutdown_compat()
         from src.runtime.window_resolution import install_window_resolution

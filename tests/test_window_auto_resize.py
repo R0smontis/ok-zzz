@@ -57,7 +57,7 @@ class UnityWindow:
         self.windowed_rect = placement[4]
 
     def show(self, hwnd, command):
-        assert hwnd == HWND and command == win32con.SW_RESTORE
+        assert hwnd == HWND and command == win32con.SW_SHOWNOACTIVATE
         self.show_state = win32con.SW_SHOWNORMAL
 
     def post(self, hwnd, message, wparam, _lparam):
