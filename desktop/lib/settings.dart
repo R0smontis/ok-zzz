@@ -49,7 +49,7 @@ extension Preferences on _Shell {
         ),
         Card(
           borderRadius: BorderRadius.circular(6),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+          padding: const EdgeInsets.fromLTRB(16, 8, 20, 8),
           child: Row(
             children: [
               glyph(WindowsIcons.locale_language),
@@ -62,7 +62,7 @@ extension Preferences on _Shell {
                 ],
                 language,
                 busy ? null : (v) => change('language', v),
-                width: 160,
+                maxWidth: 160,
               ),
             ],
           ),

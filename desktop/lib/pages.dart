@@ -178,12 +178,14 @@ extension Pages on _Shell {
                   ],
                 ),
                 Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   spacing: 8,
                   runSpacing: 6,
                   children: [
                     if (status['isolated'] == true)
-                      Button(
-                        onPressed: locked
+                      commandButton(
+                        '关闭游戏',
+                        locked
                             ? null
                             : () async {
                                 if (await ask(
@@ -193,7 +195,6 @@ extension Pages on _Shell {
                                 ))
                                   await command('closeGame');
                               },
-                        child: const Text('关闭游戏'),
                       ),
                     actionButton(
                       WindowsIcons.camera,
@@ -271,6 +272,7 @@ extension Pages on _Shell {
             '开发工具',
             Panel([
               Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
                 spacing: 8,
                 runSpacing: 8,
                 children: [
@@ -522,45 +524,56 @@ extension Pages on _Shell {
           glyph(icon),
           gap(12),
           Expanded(
-            child: Row(
-              children: [
-                Flexible(
-                  child: Text(
-                    t['name'],
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                if (detail != null) ...[
-                  gap(12),
-                  Expanded(
-                    child: Tooltip(
-                      message: detail,
-                      child: Text(
-                        detail,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: muted(context)),
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final name = Text(
+                  t['name'],
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                );
+                if (detail == null || box.maxWidth < 240) return name;
+                return Row(
+                  children: [
+                    SizedBox(
+                      width: box.maxWidth < 400 ? 120 : 152,
+                      child: name,
+                    ),
+                    gap(12),
+                    Expanded(
+                      child: Tooltip(
+                        message: detail,
+                        child: Text(
+                          detail,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: muted(context)),
+                        ),
                       ),
                     ),
-                  ),
-                ] else
-                  const Spacer(),
-              ],
+                  ],
+                );
+              },
             ),
           ),
-          taskActions(t),
+          gap(10),
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: _controlHeight),
+            child: Center(child: taskActions(t)),
+          ),
           if (rows(t['fields']).isNotEmpty) ...[
             gap(10),
-            Tooltip(
-              message: '配置' + t['name'],
-              child: IconButton(
-                icon: AnimatedRotation(
-                  turns: expanded ? .5 : 0,
-                  duration: const Duration(milliseconds: 140),
-                  child: glyph(WindowsIcons.chevron_down, size: 12),
+            SizedBox(
+              width: 32,
+              child: Tooltip(
+                message: '配置' + t['name'],
+                child: IconButton(
+                  icon: AnimatedRotation(
+                    turns: expanded ? .5 : 0,
+                    duration: const Duration(milliseconds: 140),
+                    child: glyph(WindowsIcons.chevron_down, size: 12),
+                  ),
+                  onPressed: toggle,
                 ),
-                onPressed: toggle,
               ),
             ),
           ] else
@@ -651,10 +664,11 @@ extension Pages on _Shell {
             ],
             filter,
             (v) => filterTasks(category: v),
-            width: 116,
+            maxWidth: 120,
           ),
           SizedBox(
-            width: 220,
+            width: 204,
+            height: _controlHeight,
             child: TextBox(
               placeholder: '搜索任务',
               prefix: Padding(
@@ -704,14 +718,14 @@ extension Pages on _Shell {
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
             ),
-            Button(
-              onPressed: canEdit
+            commandButton(
+              enabled.length == order.length ? '取消全选' : '全选',
+              canEdit
                   ? () => saveDaily(
                       order,
                       enabled.length == order.length ? [] : order,
                     )
                   : null,
-              child: Text(enabled.length == order.length ? '取消全选' : '全选'),
             ),
           ],
         ),
@@ -795,9 +809,12 @@ extension Pages on _Shell {
                               onTap: canEdit ? toggle : null,
                               child: Row(
                                 children: [
-                                  Text(
-                                    (i + 1).toString() + '.  ',
-                                    style: TextStyle(color: muted(c)),
+                                  SizedBox(
+                                    width: 30,
+                                    child: Text(
+                                      (i + 1).toString() + '.',
+                                      style: TextStyle(color: muted(c)),
+                                    ),
                                   ),
                                   Expanded(
                                     child: Text(
@@ -878,18 +895,15 @@ extension Pages on _Shell {
             runSpacing: 8,
             children: [
               if (owned)
-                Button(
-                  onPressed: () => command('release'),
-                  child: const Text('释放控制'),
-                )
+                commandButton('释放控制', () => command('release'))
               else
                 for (final mode in ['gamepad', 'messages'])
-                  Button(
-                    onPressed: () async {
+                  commandButton(
+                    mode == 'gamepad' ? '手柄接管' : '窗口消息接管',
+                    () async {
                       if (await ask(context, '接管游戏', '停止自动任务并接管游戏控制？'))
                         await command(mode);
                     },
-                    child: Text(mode == 'gamepad' ? '手柄接管' : '窗口消息接管'),
                   ),
             ],
           ),
@@ -922,34 +936,27 @@ extension Pages on _Shell {
     ]);
   }
 
-  Widget notifications() => layout(
-    '通知',
-    [
-      for (final s in settings.where((s) => s['id'] == 'Notification')) ...[
-        settingGroup(s),
-        gap(12),
-      ],
-      if (rows(status['messages']).isEmpty)
-        const Panel([Center(child: Text('暂无通知'))]),
-      for (final m in rows(status['messages']))
-        Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: Panel([
-            line(
-              m['error'] ? WindowsIcons.bug : WindowsIcons.info,
-              m['title'],
-              end: Text(m['time']),
-            ),
-            gap(8),
-            Text(m['text']),
-          ]),
-        ),
+  Widget notifications() => layout('通知', [
+    for (final s in settings.where((s) => s['id'] == 'Notification')) ...[
+      settingGroup(s),
+      gap(12),
     ],
-    commands: Button(
-      onPressed: () => command('clear'),
-      child: const Text('清空'),
-    ),
-  );
+    if (rows(status['messages']).isEmpty)
+      const Panel([Center(child: Text('暂无通知'))]),
+    for (final m in rows(status['messages']))
+      Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Panel([
+          line(
+            m['error'] ? WindowsIcons.bug : WindowsIcons.info,
+            m['title'],
+            end: Text(m['time']),
+          ),
+          gap(8),
+          Text(m['text']),
+        ]),
+      ),
+  ], commands: commandButton('清空', () => command('clear')));
   Widget about() => layout('关于', [
     Panel([
       Row(
@@ -962,10 +969,7 @@ extension Pages on _Shell {
           ),
           const Spacer(),
           if (model['launcher'] == true)
-            Button(
-              onPressed: locked ? null : () => command('launcher'),
-              child: const Text('打开启动器'),
-            ),
+            commandButton('打开启动器', locked ? null : () => command('launcher')),
         ],
       ),
     ]),
@@ -979,11 +983,11 @@ extension Pages on _Shell {
             spacing: 8,
             children: [
               for (final beta in [false, true])
-                Button(
-                  onPressed: status['update']?['busy'] == true
+                commandButton(
+                  beta ? '含预发布版' : '正式版',
+                  status['update']?['busy'] == true
                       ? null
                       : () => command('updates', args: {'prerelease': beta}),
-                  child: Text(beta ? '含预发布版' : '正式版'),
                 ),
             ],
           ),
@@ -1007,10 +1011,7 @@ extension Pages on _Shell {
           line(
             WindowsIcons.link,
             pair.value,
-            end: Button(
-              onPressed: () => command('link', id: pair.key),
-              child: const Text('打开'),
-            ),
+            end: commandButton('打开', () => command('link', id: pair.key)),
           ),
         ]),
       ),

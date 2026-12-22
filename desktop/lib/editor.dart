@@ -201,24 +201,19 @@ class _Editor extends State<Editor> {
         refreshChoices(changed: true);
     }
 
-    if (value is bool)
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (instant) ...[Text(value ? '是' : '否'), gap(10)],
-          ToggleSwitch(checked: value, onChanged: update),
-        ],
-      );
+    if (value is bool && items.isEmpty)
+      return _switch(value, update, showState: instant);
     if (items.isNotEmpty)
       return choice(
         items,
         value,
         loadingChoices ? null : update,
-        width: instant ? 180 : 246,
+        showState: instant,
       );
     if (value is num)
       return SizedBox(
-        width: instant ? 180 : 142,
+        width: 136,
+        height: _controlHeight,
         child: value is int
             ? NumberBox<int>(
                 value: value,
@@ -254,6 +249,7 @@ class _Editor extends State<Editor> {
     }
 
     return SizedBox(
+      height: multiline ? null : _controlHeight,
       width: multiline
           ? double.infinity
           : instant && key != '游戏路径'
@@ -404,13 +400,16 @@ class _Editor extends State<Editor> {
             ], padding: 10),
           ),
         if (ordered)
-          choice(
-            choices.where((c) => !entries.contains(c['value'])).toList(),
-            null,
-            (v) {
-              entries.add(v);
-              apply();
-            },
+          Align(
+            alignment: Alignment.centerLeft,
+            child: choice(
+              choices.where((c) => !entries.contains(c['value'])).toList(),
+              null,
+              (v) {
+                entries.add(v);
+                apply();
+              },
+            ),
           )
         else
           Align(
@@ -485,12 +484,11 @@ class _Editor extends State<Editor> {
             padding: const EdgeInsets.only(bottom: 14),
             child: Align(
               alignment: Alignment.centerRight,
-              child: Button(
-                onPressed:
-                    saving || loadingChoices || values['route_override'] != ''
+              child: commandButton(
+                '出生点路线',
+                saving || loadingChoices || values['route_override'] != ''
                     ? null
                     : routes,
-                child: const Text('出生点路线'),
               ),
             ),
           ),
@@ -509,14 +507,12 @@ class _Editor extends State<Editor> {
     );
     if (instant) return form;
     final actions = [
-      Button(onPressed: saving ? null : reset, child: const Text('恢复默认')),
-      Button(
-        onPressed: saving ? null : () => finish(),
-        child: const Text('取消'),
-      ),
-      FilledButton(
-        onPressed: saving || loadingChoices ? null : save,
-        child: Text(saving ? '保存中' : '保存'),
+      commandButton('恢复默认', saving ? null : reset),
+      commandButton('取消', saving ? null : () => finish()),
+      commandButton(
+        saving ? '保存中' : '保存',
+        saving || loadingChoices ? null : save,
+        primary: true,
       ),
     ];
     if (widget.onDone != null) {
@@ -648,10 +644,11 @@ class _PlanEditor extends State<PlanEditor> {
                           } else {
                             setState(() {});
                           }
-                        }, width: 255)
+                        }, maxWidth: 248)
                       else
                         SizedBox(
-                          width: 130,
+                          width: 136,
+                          height: _controlHeight,
                           child: NumberBox<int>(
                             value: row[e.key] ?? 0,
                             min: dual ? 0 : 1,

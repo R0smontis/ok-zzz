@@ -128,6 +128,67 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets(
+    'Binary choices keep their stored values and other menus fit their labels',
+    (tester) async {
+      final writes = <dynamic>[];
+      final yesNo = <Data>[
+        {'value': 'No', 'label': '禁用'},
+        {'value': 'Yes', 'label': '启用'},
+      ];
+      await tester.pumpWidget(
+        FluentApp(
+          home: Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              choice(yesNo, 'No', writes.add),
+              choice(
+                [
+                  {'value': 1, 'label': '是'},
+                  {'value': 0, 'label': '否'},
+                ],
+                1,
+                writes.add,
+              ),
+              choice(
+                [
+                  ...yesNo,
+                  {'value': 'Auto', 'label': '自动'},
+                ],
+                'Yes',
+                writes.add,
+              ),
+              choice(
+                [
+                  {'value': 'a', 'label': '前台模式'},
+                  {'value': 'b', 'label': '后台模式'},
+                ],
+                'a',
+                writes.add,
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final switches = find.byType(ToggleSwitch);
+      expect(switches, findsNWidgets(2));
+      await tester.tap(switches.first);
+      await tester.tap(switches.last);
+      await tester.pumpAndSettle();
+      expect(writes, ['Yes', 0]);
+      final menus = find.byType(ComboBox<int>);
+      expect(menus, findsNWidgets(2));
+      final short = tester.getRect(menus.first);
+      final longer = tester.getRect(menus.last);
+      expect(short.height, greaterThanOrEqualTo(34));
+      expect(short.width, lessThanOrEqualTo(104));
+      expect(short.width, lessThan(longer.width));
+      expect(longer.right, short.right);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('Settings open inline, save one option and switch theme', (
     tester,
   ) async {

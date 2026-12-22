@@ -42,23 +42,38 @@ Widget tool(IconData icon, String label, VoidCallback? onTap) => Tooltip(
   message: label,
   child: IconButton(icon: glyph(icon), onPressed: onTap),
 );
-Widget actionButton(
-  IconData icon,
+const _controlHeight = 34.0;
+
+Widget commandButton(
   String label,
   VoidCallback? tap, {
   bool primary = false,
+  IconData? icon,
 }) {
-  final child = Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [glyph(icon, size: 14), gap(8), Text(label)],
-  );
+  final child = icon == null
+      ? Text(label)
+      : Row(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [glyph(icon, size: 14), gap(8), Text(label)],
+        );
   return ConstrainedBox(
-    constraints: const BoxConstraints(minHeight: 32, minWidth: 76),
+    constraints: BoxConstraints(
+      minHeight: _controlHeight,
+      minWidth: icon == null ? 68 : 80,
+    ),
     child: primary
         ? FilledButton(onPressed: tap, child: child)
         : Button(onPressed: tap, child: child),
   );
 }
+
+Widget actionButton(
+  IconData icon,
+  String label,
+  VoidCallback? tap, {
+  bool primary = false,
+}) => commandButton(label, tap, primary: primary, icon: icon);
 
 class Status extends StatelessWidget {
   final String label;
@@ -204,39 +219,106 @@ Future<bool> ask(BuildContext c, String title, String body) async =>
     ) ??
     false;
 
+// Measure the whole list so switching values never shifts the form.
+double _choiceWidth(
+  BuildContext context,
+  Iterable<String> labels,
+  double limit,
+) {
+  final style = FluentTheme.of(context).typography.body;
+  final painter = TextPainter(
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+    maxLines: 1,
+  );
+  var width = 88.0;
+  for (final label in labels) {
+    painter.text = TextSpan(text: label, style: style);
+    painter.layout();
+    // Button padding, chevron and a small gap before the icon.
+    final needed = painter.width + 48;
+    if (needed > width) width = needed;
+    if (width >= limit) break;
+  }
+  painter.dispose();
+  return ((width / 8).ceil() * 8.0).clamp(0.0, limit);
+}
+
+bool? _binaryOption(Data item) {
+  bool? parse(dynamic v) => switch (v.toString().trim().toLowerCase()) {
+    'yes' || 'true' || '是' || '启用' || '开' => true,
+    'no' || 'false' || '否' || '禁用' || '关' => false,
+    _ => null,
+  };
+  return parse(item['value']) ?? parse(item['label']);
+}
+
+Widget _switch(
+  bool checked,
+  ValueChanged<bool>? onChanged, {
+  bool showState = false,
+}) => Row(
+  mainAxisSize: MainAxisSize.min,
+  children: [
+    if (showState) ...[Text(checked ? '是' : '否'), gap(10)],
+    ToggleSwitch(checked: checked, onChanged: onChanged),
+  ],
+);
+
 Widget choice(
   List<Data> items,
   dynamic value,
   ValueChanged<dynamic>? onChanged, {
-  double width = 210,
+  double maxWidth = 232,
+  bool showState = false,
 }) {
   final selected = items.indexWhere((e) => e['value'] == value);
-  return SizedBox(
-    width: width,
-    child: ComboBox<int>(
-      isExpanded: true,
-      popupConstraints: const BoxConstraints(maxHeight: 340),
-      placeholder: Text(
-        value?.toString() ?? '请选择',
-        overflow: TextOverflow.ellipsis,
-      ),
-      value: selected == -1 ? null : selected,
-      items: [
-        for (int i = 0; i < items.length; i++)
-          ComboBoxItem(
-            value: i,
-            child: Text(
-              items[i]['label'].toString(),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+  if (items.length == 2 && selected != -1) {
+    final checked = _binaryOption(items[selected]);
+    final other = items[1 - selected];
+    if (checked != null && _binaryOption(other) == !checked) {
+      return _switch(
+        checked,
+        onChanged == null ? null : (_) => onChanged(other['value']),
+        showState: showState,
+      );
+    }
+  }
+  final placeholder = value?.toString() ?? '请选择';
+  final labels = [for (final item in items) item['label'].toString()];
+  return Builder(
+    builder: (context) => SizedBox(
+      width: _choiceWidth(context, [
+        ...labels,
+        if (selected < 0) placeholder,
+      ], maxWidth),
+      height: _controlHeight,
+      child: ComboBox<int>(
+        isExpanded: true,
+        popupConstraints: const BoxConstraints(maxHeight: 340),
+        placeholder: Text(
+          placeholder,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        value: selected == -1 ? null : selected,
+        items: [
+          for (int i = 0; i < items.length; i++)
+            ComboBoxItem(
+              value: i,
+              child: Text(
+                labels[i],
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-          ),
-      ],
-      onChanged: onChanged == null
-          ? null
-          : (i) {
-              if (i != null) onChanged(items[i]['value']);
-            },
+        ],
+        onChanged: onChanged == null
+            ? null
+            : (i) {
+                if (i != null) onChanged(items[i]['value']);
+              },
+      ),
     ),
   );
 }
