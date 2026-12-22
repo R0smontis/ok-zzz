@@ -1,4 +1,7 @@
 """Task behavior descriptions, shared by cards and the daily editor."""
+from functools import wraps
+import re
+
 DEBUG_APPS = {'mouse_sensitivity_checker', 'predefined_team_checker',
               'operation_debug', 'screenshot_helper'}
 
@@ -98,3 +101,36 @@ SUMMARY_KEYS = {
     'AutoCombatTask': '战斗配置', 'DodgeAssistantTriggerTask': '闪避配置',
     'AutoDialogueTriggerTask': '剧情模式',
 }
+
+
+_OLD_TASK_ICON = re.compile(r'^[\u25b6\u2600-\u27bf\U0001f300-\U0001faff]\ufe0f?\s+(?=\w)')
+
+
+def install_task_name_compat():
+    """旧快捷命令可按原名查找。系统计划只清理显示文字，保留原始路径和任务键。"""
+    from ok import App, OK, og
+    lookup = OK.find_task_by_name
+    if getattr(lookup, "_zzz_task_names", False):
+        return
+    translate = App.tr
+
+    @wraps(lookup)
+    def find_task(self, tasks, task):
+        result = lookup(self, tasks, task)
+        if result is None and _OLD_TASK_ICON.match(task):
+            return lookup(self, tasks, _OLD_TASK_ICON.sub('', task))
+        return result
+
+    @wraps(translate)
+    def display(self, key):
+        text = translate(self, key)
+        if isinstance(text, str) and _OLD_TASK_ICON.match(text):
+            name = _OLD_TASK_ICON.sub('', text)
+            for task in getattr(og.executor, 'onetime_tasks', ()):
+                if type(task).__module__.startswith('src.tasks.') and task.name == name:
+                    return name
+        return text
+
+    find_task._zzz_task_names = True
+    OK.find_task_by_name = find_task
+    App.tr = display

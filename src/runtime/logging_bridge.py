@@ -2,10 +2,24 @@
 import logging
 import threading
 import time
+from collections import deque
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from src.runtime.status_hub import status_hub
+
+LOG_CAPACITY = 500
+_pending_logs = deque(maxlen=LOG_CAPACITY)
+_log_lock = threading.Lock()
+
+
+def take_runtime_logs():
+    """首页按批获取本次运行的日志。页面隐藏时也只保留最近一段。"""
+    with _log_lock:
+        batch = list(_pending_logs)
+        _pending_logs.clear()
+    return batch
+
 
 _event_times = {}
 _event_lock = threading.Lock()
@@ -74,10 +88,15 @@ class RuntimeStatusHandler(logging.Handler):
     """Important framework/engine messages only; no Qt or frame work on log threads."""
 
     def emit(self, record):
-        if getattr(record, '_zzz_runtime_event', False):
+        if record.levelno < logging.INFO:
             return
         try:
             message = record.getMessage()
+            # 不保留 LogRecord、异常栈或帧引用，工作线程不访问 Qt。
+            with _log_lock:
+                _pending_logs.append((record.created, record.levelno, message[:1024]))
+            if getattr(record, '_zzz_runtime_event', False):
+                return
             if message.startswith('输入:'):
                 message = '程序输入操作'
             elif record.levelno < logging.WARNING and not (

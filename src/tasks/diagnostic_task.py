@@ -12,7 +12,7 @@ class DiagnosticRecordingTask(ZzzBaseTask, TriggerTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🛠️ 画面与日志诊断'
+        self.name = '画面与日志诊断'
         self.description = '持续录制直到手动停止；支持暂停和继续，保存画面、运行事件、用户键鼠日志及ZIP'
         self.visible = False
         self.debug_tool = True

@@ -19,7 +19,7 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = "🐉 一条龙日常"
+        self.name = "一条龙日常"
         from qfluentwidgets import FluentIcon
         self.group_name = '一条龙日常'
         self.group_icon = FluentIcon.CALENDAR

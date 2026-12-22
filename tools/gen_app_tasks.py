@@ -230,19 +230,6 @@ def collect_apps():
     return apps
 
 
-ICONS = {
-    'auto_battle': '⚔️', 'dodge_assistant': '🛡️', 'charge_plan': '⚡',
-    'coffee': '☕', 'random_play': '🎬', 'notorious_hunt': '🐲',
-    'hollow_zero': '🕳️', 'withered_domain': '🕳️', 'lost_void': '🌌',
-    'world_patrol': '🌍', 'suibian_temple': '🏪', 'intel_board': '📋',
-    'email': '📧', 'daily_signin': '📅', 'scratch_card': '🎟️',
-    'trigrams_collection': '🔮', 'hou_hou_bakery': '🍞', 'city_fund': '🏙️',
-    'ridu_weekly': '📈', 'engagement_reward': '🎁', 'redemption_code': '🎫',
-    'drive_disc_dismantle': '💎', 'life_on_line': '🎮',
-    'commission_assistant': '🤝', 'notify': '📢', 'bagel': '🥯',
-    'one_dragon': '🐉',
-}
-
 PLAN_LIST_APPS = ('charge_plan', 'notorious_hunt')
 """计划清单键：运行时由 app_option_ui 首次打开时从引擎读取（空串表示尚未读取），生成器写出该默认值。"""
 
@@ -266,13 +253,12 @@ def build_tasks_text(apps):
         app_id = app['app_id']
         cls_name = 'App_' + ''.join(
             w.capitalize() for w in app_id.replace('-', '_').split('_'))
-        icon = ICONS.get(app_id, '▶️')
         lines.append(f'class {cls_name}(AppTaskBase):')
         lines.append(f"    app_id = {app_id!r}")
         lines.append('')
         lines.append('    def __init__(self, *args, **kwargs):')
         lines.append('        super().__init__(*args, **kwargs)')
-        lines.append(f"        self.name = {f'{icon} {app["app_name"]}'!r}")
+        lines.append(f"        self.name = {app['app_name']!r}")
         lines.append(f"        self.description = {f'运行一条龙应用：{app["app_name"]}'!r}")
         if app.get('options'):
             lines.append('        self.default_config.update({')

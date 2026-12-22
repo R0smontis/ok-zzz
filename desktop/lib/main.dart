@@ -10,40 +10,69 @@ import 'channel.dart';
 
 part 'controls.dart';
 part 'pages.dart';
+part 'runtime_log.dart';
 part 'editor.dart';
+part 'settings.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(DesktopApp(request: Engine().request));
 }
 
-class DesktopApp extends StatelessWidget {
+class DesktopApp extends StatefulWidget {
   final Request request;
   const DesktopApp({super.key, required this.request});
+  @override
+  State<DesktopApp> createState() => _DesktopApp();
+}
+
+class _DesktopApp extends State<DesktopApp> {
+  String theme = 'Auto', language = 'Auto';
+
+  void setAppearance(Data prefs) {
+    if (!mounted || (prefs['theme'] == theme && prefs['language'] == language))
+      return;
+    setState(() {
+      theme = prefs['theme'] ?? 'Auto';
+      language = prefs['language'] ?? 'Auto';
+    });
+  }
+
   @override
   Widget build(BuildContext context) => FluentApp(
     debugShowCheckedModeBanner: false,
     title: 'ok-zzz',
-    locale: const Locale('zh', 'CN'),
-    supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
-
-    themeMode: ThemeMode.system,
+    locale: language == 'Auto'
+        ? null
+        : Locale(language.split('_').first, language.split('_').last),
+    themeMode: switch (theme) {
+      'Light' => ThemeMode.light,
+      'Dark' => ThemeMode.dark,
+      _ => ThemeMode.system,
+    },
     theme: FluentThemeData(
       accentColor: Colors.blue,
+      fastAnimationDuration: const Duration(milliseconds: 130),
+      mediumAnimationDuration: const Duration(milliseconds: 160),
+      slowAnimationDuration: const Duration(milliseconds: 190),
       fontFamily: 'Microsoft YaHei UI',
     ),
     darkTheme: FluentThemeData(
       brightness: Brightness.dark,
       accentColor: Colors.blue,
+      fastAnimationDuration: const Duration(milliseconds: 130),
+      mediumAnimationDuration: const Duration(milliseconds: 160),
+      slowAnimationDuration: const Duration(milliseconds: 190),
       fontFamily: 'Microsoft YaHei UI',
     ),
-    home: Shell(request: request),
+    home: Shell(request: widget.request, onAppearance: setAppearance),
   );
 }
 
 class Shell extends StatefulWidget {
   final Request request;
-  const Shell({super.key, required this.request});
+  final ValueChanged<Data> onAppearance;
+  const Shell({super.key, required this.request, required this.onAppearance});
   @override
   State<Shell> createState() => _Shell();
 }
@@ -53,6 +82,9 @@ class _Shell extends State<Shell> {
   int index = 0;
   String error = '', filter = '全部', query = '';
   bool busy = false, polling = false;
+  final expandedTasks = <String>{};
+  final log = ValueNotifier<List<Data>>([]);
+  String? lastStatus;
   Timer? timer;
   List<Data> get tasks => rows(model['tasks']);
   List<Data> get settings => rows(model['settings']);
@@ -73,11 +105,29 @@ class _Shell extends State<Shell> {
   @override
   void dispose() {
     timer?.cancel();
+    log.dispose();
     super.dispose();
   }
 
   void update(Data response) {
     if (!mounted) return;
+    if (response['appearance'] != null)
+      widget.onAppearance(response['appearance']);
+    final added = rows(response['logs']);
+    if (added.isNotEmpty) {
+      final all = [...log.value, ...added];
+      log.value = all.length > 500 ? all.sublist(all.length - 500) : all;
+    }
+    // Skip rebuilding all navigation and task widgets on idle status polls.
+    final next = response['status'] as Data? ?? response;
+    final snapshot = next.containsKey('frame')
+        ? null
+        : jsonEncode(Map.of(next)..remove('logs'));
+    if (!response.containsKey('tasks') &&
+        snapshot != null &&
+        lastStatus == snapshot)
+      return;
+    lastStatus = snapshot;
     setState(() {
       if (response.containsKey('tasks')) {
         model = response;
@@ -120,6 +170,14 @@ class _Shell extends State<Shell> {
       polling = false;
     }
   }
+
+  void expandTask(String id, bool expanded) => setState(() {
+    if (expanded) {
+      expandedTasks.add(id);
+    } else {
+      expandedTasks.remove(id);
+    }
+  });
 
   void filterTasks({String? text, String? category}) => setState(() {
     if (text != null) query = text;
@@ -226,14 +284,27 @@ class _Shell extends State<Shell> {
         child: i == index
             ? Column(
                 children: [
-                  if (busy || starting) const ProgressBar(),
                   if (error.isNotEmpty)
                     InfoBar(
                       title: Text(error),
                       severity: InfoBarSeverity.error,
                       onClose: () => setState(() => error = ''),
                     ),
-                  Expanded(child: pages[i]()),
+                  Expanded(
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        pages[i](),
+                        if (busy || starting)
+                          const Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            child: ProgressBar(),
+                          ),
+                      ],
+                    ),
+                  ),
                 ],
               )
             : const SizedBox.shrink(),
@@ -247,29 +318,8 @@ class _Shell extends State<Shell> {
           index = i;
           error = '';
         }),
-        size: const NavigationPaneSize(openWidth: 168),
+        size: const NavigationPaneSize(openWidth: 150),
         displayMode: wide ? PaneDisplayMode.expanded : PaneDisplayMode.compact,
-        header: !wide
-            ? null
-            : Padding(
-                padding: const EdgeInsets.fromLTRB(8, 2, 6, 2),
-                child: Row(
-                  children: [
-                    const SizedBox.square(
-                      dimension: 26,
-                      child: FittedBox(child: BrandMark()),
-                    ),
-                    gap(11),
-                    const Text(
-                      'ok-zzz',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
         items: [for (int i = 0; i < 5; i++) item(i)],
         footerItems: [for (int i = 5; i < 8; i++) item(i)],
       ),

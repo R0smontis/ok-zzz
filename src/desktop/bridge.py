@@ -2,6 +2,7 @@
 import base64
 from collections import deque
 from datetime import datetime
+import logging
 import os
 from pathlib import Path
 import re
@@ -11,14 +12,39 @@ from types import SimpleNamespace
 
 from ok import og
 from ok.core.events import communicate
+from src.desktop.appearance import appearance, save_appearance
 from src.desktop.forms import LABELS, RouteEditor, bagel_choices, fields, plan, save
 from src.live.runtime import GuiCalls, GameRuntime
 from src.runtime.game_focus import close_isolated_game, isolated_game
+from src.runtime.logging_bridge import take_runtime_logs
 from src.tasks.task_presentation import SUMMARY_KEYS
 
 DAILY = 'OneDragonDailyTask'
 FOLDERS = {'logs': 'logs', 'config': 'config', 'screenshots': 'screenshots',
            'reports': 'debug/reports', 'debug': 'debug', 'root': '.'}
+
+
+def display_logs():
+    """只传递本批新增记录，框架启动时的设备字典留在原始日志中。"""
+    from src.diagnostics.error_report import sanitize_text
+    result = []
+    for created, level, text in take_runtime_logs():
+        if level == logging.INFO:
+            if text.startswith(('DeviceManager:update_pc_device ', 'DeviceManager:first start ',
+                                'DeviceManager:capture method ', 'DeviceManager:preferred device did change ',
+                                'globals:ZzzContext 已创建')):
+                continue
+            if text == 'ok:do_init, end':
+                text = '初始化完成'
+            elif text.startswith('update:use ') and ' capture ' in text:
+                text = '截图方式 · ' + text.removeprefix('update:use ').partition(' capture ')[0]
+            elif text.startswith('一条龙:ZzzContext 初始化完成'):
+                text = '一条龙已就绪'
+            else:
+                text = text.removeprefix('globals:').replace('一条龙:', '一条龙 · ', 1)
+        result.append(dict(time=datetime.fromtimestamp(created).strftime('%H:%M:%S'), level=level,
+                           text=' '.join(sanitize_text(text).splitlines())))
+    return result
 
 
 class Desktop:
@@ -76,7 +102,7 @@ class Desktop:
         from src.runtime.startup import supports_online_updates
         from zzz_od.application.app_options_data import APP_OPTIONS
         from src.tasks.plan_model import app_has_settings
-        return dict(tasks=[self.task(k, t) for k, t in self.tasks.items()],
+        return dict(appearance=appearance(), tasks=[self.task(k, t) for k, t in self.tasks.items()],
                     daily={o['app_name']: o['app_id'] for o in APP_OPTIONS if o.get('default_group')
                            and o.get('app_id') and app_has_settings(o['app_id'])},
                     settings=[dict(id=k, name=LABELS.get(k, k), fields=fields(*v))
@@ -209,8 +235,11 @@ class Desktop:
     def call(self, msg):
         action, key = msg['action'], msg.get('id')
         if action == 'status':
-            return self.status(msg.get('preview'))
+            return dict(self.status(msg.get('preview')), logs=display_logs())
         if action == 'init':
+            return dict(self.init(), logs=display_logs())
+        if action == 'appearance':
+            save_appearance(key, msg['value'])
             return self.init()
         if action == 'plan':
             return plan(msg['hunt'], msg.get('row'), msg.get('changed'))

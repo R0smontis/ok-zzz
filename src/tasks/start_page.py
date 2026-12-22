@@ -1,11 +1,16 @@
 """连接页布局与列表绘制。选择、刷新、启动继续使用框架原有的控件。"""
 from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QSize, Qt, Slot
 from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QBoxLayout, QHBoxLayout, QSizePolicy, QStyle, QVBoxLayout
 from qfluentwidgets import (BodyLabel, FlowLayout, FluentIcon as Icon, ListItemDelegate, isDarkTheme,
                             themeColor)
+from qfluentwidgets.common.icon import writeSvg
+from ok.ui.qt.common.design_system import DesignToken
+from ok.ui.qt.widget.Card import Card
 
 from src.controls.interaction import BackgroundGamepad, Pynput
+from src.tasks.runtime_log import RuntimeLogView
 
 
 class _HeaderLayout(QObject):
@@ -64,11 +69,56 @@ class _EmptyDeviceLabel(BodyLabel):
         self.setVisible(self.model.rowCount() == 0)
 
 
+class _StatusIcon:
+    """颜色固定，避免旋转动画每一帧都重新读取、着色和解析 SVG。"""
+
+    def __init__(self, icon, color):
+        self.svg = QSvgRenderer(writeSvg(icon.path(), fill=color).encode())
+
+    def render(self, painter, rect, theme):
+        self.svg.render(painter, rect)
+
+
+class _StatusLayout(QObject):
+    """固定标题行高度，长状态只缩短显示，完整文本仍可悬停查看。"""
+
+    def __init__(self, status):
+        super().__init__(status)
+        self.status = status
+        status.setCursor(Qt.PointingHandCursor)
+        status.running_icon = _StatusIcon(Icon.SYNC, '#16a085')
+        status.done_icon = _StatusIcon(Icon.PAUSE, '#c88429')
+        status.deltaAngle = 6
+        status.titleLabel.setTextFormat(Qt.PlainText)
+        status.titleLabel.setStyleSheet('font-size: 13px; font-weight: 400;')
+        status.rotateTimer.stop()
+        status.rotateTimer.setInterval(16)
+        status.installEventFilter(self)
+
+    def eventFilter(self, status, event):
+        if event.type() == QEvent.Hide:
+            status.rotateTimer.stop()
+        elif event.type() in (QEvent.Show, QEvent.Resize):
+            self.refresh()
+        return False
+
+    def refresh(self):
+        status = self.status
+        label = status.titleLabel
+        label.setText(label.fontMetrics().elidedText(status.title, Qt.ElideRight, max(0, status.width() - 46)))
+        label.adjustSize()
+        if status.isVisible() and not status.isDone:
+            if not status.rotateTimer.isActive():
+                status.rotateTimer.start()
+        else:
+            status.rotateTimer.stop()
+
+
 class _ConnectionItem(ListItemDelegate):
     """只改变显示，不改变列表中的原始名称、设备数据或选择索引。"""
 
     def sizeHint(self, option, index):
-        return QSize(120, 66 if index.data(Qt.UserRole) else 56)
+        return QSize(120, 56)
 
     @staticmethod
     def _labels(index):
@@ -82,10 +132,7 @@ class _ConnectionItem(ListItemDelegate):
             return Icon.GAME, '后台模式', '虚拟手柄 · ViGEmBus', ''
         if text == Pynput.label:
             return Icon.COMMAND_PROMPT, '前台模式', '键鼠 · 切换至游戏窗口', ''
-        method, _, detail = text.partition(' - ')
-        if method == 'WGC':
-            detail = 'Windows 10 及以上'
-        return Icon.CAMERA, method, detail, ''
+        return Icon.GAME, text, '', ''
 
     def paint(self, painter, option, index):
         painter.save()
@@ -127,9 +174,11 @@ class _ConnectionItem(ListItemDelegate):
         width = max(0, right-left)
         if info:
             painter.setPen(muted)
+            if state and painter.fontMetrics().horizontalAdvance(info) > width:
+                info = str(index.data(Qt.UserRole).get('resolution') or info)
             painter.drawText(QRect(left, middle, width, 21), Qt.AlignVCenter,
                              painter.fontMetrics().elidedText(info, Qt.ElideRight, width))
-        font.setPixelSize(15)
+        font.setPixelSize(14)
         font.setWeight(QFont.DemiBold)
         painter.setFont(font)
         painter.setPen(ink)
@@ -145,36 +194,43 @@ def prepare_start_page(page):
     header.titleLabel.setText('游戏连接')
     header.titleLabel.setStyleSheet('font-size: 20px; font-weight: 600;')
     header.contentLabel.hide()
-    # 运行日志长度不定，单独占行，不能挤掉启动和暂停操作。
+    page.log_view = RuntimeLogView(page.view)
+    page.log_card = Card('运行日志', page.log_view, stretch=1)
+    page.log_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+    page.log_card.vBoxLayout.setSpacing(4)
+    page.log_card.topLayout.setContentsMargins(8, 4, 8, 6)
+    page.vBoxLayout.insertWidget(1, page.log_card, 3)
+    page.vBoxLayout.setStretchFactor(page.selector_widget, 2)
+
+    # 状态与日志共用标题行。保留原来的点击跳转，暂停、恢复时不移动日志。
     status = header.status_bar
     visible = not status.isHidden()
     header.hBoxLayout.removeWidget(status)
-    page.vBoxLayout.insertWidget(1, status)
+    page.log_card.title_layout.addStrut(34)
+    page.log_card.add_top_widget(status)
+    page.log_card.title_layout.setStretchFactor(status, 1)
+    status.compact_layout = _StatusLayout(status)
     status.setVisible(visible)
     header.responsive_layout = _HeaderLayout(header)
 
+    # 框架在刷新和切换窗口时仍通过 capture_list 同步已保存的截图方式。
     selector = page.selector_widget.layout()
-    selector.setDirection(QBoxLayout.TopToBottom)
-    selector.setSpacing(16)
-    methods = QHBoxLayout()
-    methods.setSpacing(16)
-    for section in (page.capture_container, page.interaction_container):
-        selector.removeWidget(section)
-        methods.addWidget(section, 1)
-    selector.addLayout(methods, 3)
-    selector.setStretch(0, 2)
-    for section, items, title, height in (
-            (page.device_container, page.device_list, '游戏窗口', 70),
-            (page.capture_container, page.capture_list, '截图方式', 172),
-            (page.interaction_container, page.interaction_list, '交互方式', 116)):
+    selector.removeWidget(page.capture_container)
+    page.capture_container.hide()
+    selector.setSpacing(DesignToken.SECTION_SPACING)
+    selector.setStretch(0, 1)
+    page.selector_widget.setMinimumHeight(0)
+    page.selector_widget.setMaximumHeight(242)
+    for section, items, title in (
+            (page.device_container, page.device_list, '游戏窗口'),
+            (page.interaction_container, page.interaction_list, '交互方式')):
         section.titleLabel.setText(title)
         section.topLayout.setContentsMargins(10, 8, 10, 8)
         items.setAccessibleName(title)
         items.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         items.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        items.setMinimumHeight(height)
+        items.setMinimumHeight(116)
         items.setItemDelegate(_ConnectionItem(items))
-    page.device_list.setMaximumHeight(136)
     QVBoxLayout(page.device_list.viewport()).addWidget(_EmptyDeviceLabel(page.device_list))
 
     # 重用按钮和原有信号。窄窗口下换行，所有操作仍可通过页面纵向滚动访问。

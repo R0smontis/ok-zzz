@@ -5,7 +5,7 @@ import uuid
 from PySide6.QtCore import Qt, QMimeData, Signal, QTimer
 from PySide6.QtGui import QDrag, QPainter, QPen, QPalette, QColor
 from PySide6.QtWidgets import (QDialog, QGridLayout, QGroupBox, QHBoxLayout,
-    QLabel, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView, QScrollArea,
+    QLabel, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView,
     QAbstractItemView, QLayout, QSizePolicy)
 from qfluentwidgets import (CheckBox, ComboBox, FluentIcon, PushButton, SpinBox,
     PrimaryPushButton, TableWidget, ScrollArea, isDarkTheme, qconfig)
@@ -524,8 +524,10 @@ class AppSettingsDialog(QDialog):
         self.draft = DraftConfig(task.config, task.default_config)
         self.form = Form(self.draft)
         self.form.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
-        scroll = QScrollArea(self)
-        scroll.setFrameShape(QScrollArea.NoFrame)
+        from src.tasks.desktop_ui import tune_scroll
+        scroll = ScrollArea(self)
+        tune_scroll(scroll.scrollDelagate)
+        scroll.setFrameShape(ScrollArea.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.form)
         layout.addWidget(scroll)

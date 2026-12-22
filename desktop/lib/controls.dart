@@ -52,9 +52,12 @@ Widget actionButton(
     mainAxisSize: MainAxisSize.min,
     children: [glyph(icon, size: 14), gap(8), Text(label)],
   );
-  return primary
-      ? FilledButton(onPressed: tap, child: child)
-      : Button(onPressed: tap, child: child);
+  return ConstrainedBox(
+    constraints: const BoxConstraints(minHeight: 32, minWidth: 76),
+    child: primary
+        ? FilledButton(onPressed: tap, child: child)
+        : Button(onPressed: tap, child: child),
+  );
 }
 
 class Status extends StatelessWidget {
@@ -82,9 +85,10 @@ class Status extends StatelessWidget {
 class Panel extends StatelessWidget {
   final List<Widget> children;
   final double padding;
-  const Panel(this.children, {this.padding = 14, super.key});
+  const Panel(this.children, {this.padding = 10, super.key});
   @override
   Widget build(BuildContext context) => Card(
+    borderRadius: BorderRadius.circular(8),
     padding: EdgeInsets.all(padding),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -106,8 +110,8 @@ Widget line(IconData icon, String name, {Widget? end, String? detail}) =>
     Builder(
       builder: (c) => Row(
         children: [
-          SizedBox(width: 26, child: glyph(icon, size: 19, color: ink(c))),
-          gap(13),
+          glyph(icon, size: 16),
+          gap(12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -115,8 +119,8 @@ Widget line(IconData icon, String name, {Widget? end, String? detail}) =>
                 Text(
                   name,
                   style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
                 if (detail != null && detail.isNotEmpty) ...[
@@ -136,36 +140,49 @@ Widget line(IconData icon, String name, {Widget? end, String? detail}) =>
       ),
     );
 
-Widget layout(
-  String title,
-  List<Widget> children, {
-  Widget? commands,
-}) => LayoutBuilder(
-  builder: (c, box) {
-    final narrow = box.maxWidth < 640;
-    return ListView(
-      key: PageStorageKey(title),
-      padding: EdgeInsets.fromLTRB(narrow ? 14 : 20, 18, narrow ? 14 : 20, 20),
-      children: [
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          runSpacing: 12,
-          spacing: 15,
-          children: [
-            Text(
-              title,
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-            ),
-            if (commands != null) commands,
-          ],
-        ),
-        gap(16),
-        ...children,
-      ],
-    );
-  },
-);
+Widget layout(String title, List<Widget> children, {Widget? commands}) =>
+    _PageList(title, [
+      Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        runSpacing: 12,
+        spacing: 15,
+        children: [
+          Text(
+            title,
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+          ),
+          if (commands != null) commands,
+        ],
+      ),
+      gap(12),
+      ...children,
+    ]);
+
+class _PageList extends StatefulWidget {
+  final String title;
+  final List<Widget> children;
+  const _PageList(this.title, this.children);
+  @override
+  State<_PageList> createState() => _PageListState();
+}
+
+class _PageListState extends State<_PageList> {
+  final controller = _WheelController();
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    key: PageStorageKey(widget.title),
+    controller: controller,
+    padding: const EdgeInsets.all(16),
+    children: widget.children,
+  );
+}
 
 Future<bool> ask(BuildContext c, String title, String body) async =>
     await showDialog<bool>(
@@ -198,6 +215,7 @@ Widget choice(
     width: width,
     child: ComboBox<int>(
       isExpanded: true,
+      popupConstraints: const BoxConstraints(maxHeight: 340),
       placeholder: Text(
         value?.toString() ?? '请选择',
         overflow: TextOverflow.ellipsis,

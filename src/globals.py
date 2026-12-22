@@ -25,6 +25,8 @@ class Globals:
         headless = getattr(og.app, 'headless', False) is True
         from src.runtime.logging_bridge import install_runtime_logging
         install_runtime_logging()
+        from src.tasks.task_presentation import install_task_name_compat
+        install_task_name_compat()
         if not headless:
             from src.controls.interaction import install_interaction_labels
             from src.tasks.option_widgets import install_option_widgets

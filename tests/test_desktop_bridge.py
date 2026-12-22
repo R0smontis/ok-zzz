@@ -1,5 +1,6 @@
 """The Flutter interface exercises these operations without a Windows UI."""
 import json
+import logging
 import socket
 import threading
 from types import SimpleNamespace
@@ -11,6 +12,43 @@ from src.desktop.bridge import Desktop
 from src.desktop.forms import bagel_choices, fields, plan, save
 from src.desktop.host import _serve
 from src.tasks.plan_model import parse_charge_plans
+
+
+def test_appearance_preserves_existing_qt_preferences(monkeypatch, tmp_path):
+    from src.desktop import appearance
+    path = tmp_path / 'ui_config.json'
+    monkeypatch.setattr(appearance, '_FILE', path)
+    assert appearance.appearance() == {'theme': 'Auto', 'language': 'Auto'}
+    path.write_text('{"MainWindow":{"DpiScale":1.25,"Language":"zh_CN"}}', encoding='utf8')
+    appearance.save_appearance('theme', 'Dark')
+    assert appearance.appearance() == {'theme': 'Dark', 'language': 'zh_CN'}
+    assert json.loads(path.read_text(encoding='utf8'))['MainWindow']['DpiScale'] == 1.25
+    with pytest.raises(ValueError):
+        appearance.save_appearance('language', 'invalid')
+    path.write_text('{', encoding='utf8')
+    with pytest.raises(ValueError):
+        appearance.save_appearance('theme', 'Light')
+    assert path.read_text(encoding='utf8') == '{'
+
+
+def test_status_log_is_redacted_and_sent_once(monkeypatch):
+    from collections import deque
+    from src.runtime import logging_bridge
+    bridge = object.__new__(Desktop)
+    bridge.status = Mock(return_value={'paused': True})
+    bridge.init = Mock(return_value={'tasks': []})
+    monkeypatch.setattr(logging_bridge, '_pending_logs', deque(maxlen=logging_bridge.LOG_CAPACITY))
+    handler = logging_bridge.RuntimeStatusHandler()
+    handler.handle(logging.LogRecord('ok', logging.INFO, __file__, 1, 'DeviceManager:update_pc_device pc_device: {}', (), None))
+    handler.handle(logging.LogRecord('ok', logging.INFO, __file__, 1, '应用已启动', (), None))
+    first, = bridge.call({'action': 'init'})['logs']
+    assert first['text'] == '应用已启动' and first['level'] == logging.INFO
+    assert len(first['time']) == 8
+    handler.handle(logging.LogRecord('ok', logging.WARNING, __file__, 1, 'token=PRIVATE_TOKEN UID=123456789', (), None))
+    record, = bridge.call({'action': 'status'})['logs']
+    assert record['level'] == logging.WARNING
+    assert 'PRIVATE_TOKEN' not in record['text'] and '123456789' not in record['text']
+    assert not bridge.call({'action': 'status'})['logs']
 
 
 def test_settings_never_return_credentials_and_keep_webhook_switch():

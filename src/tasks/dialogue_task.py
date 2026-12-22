@@ -19,7 +19,7 @@ class AutoDialogueTriggerTask(ZzzBaseTask, TriggerTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '💬 自动跳过对话'
+        self.name = '自动跳过对话'
         self.description = '剧情跳过与自动对话'
         self.trigger_interval = 0.1
         self.default_config.update({

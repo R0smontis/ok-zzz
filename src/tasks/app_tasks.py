@@ -11,7 +11,7 @@ class App_Bagel(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🥯 贝果计划（实验性）'
+        self.name = '贝果计划（实验性）'
         self.description = '运行一条龙应用：贝果计划（实验性）'
         self.default_config.update({
             'auto_buy_keycard': False,
@@ -52,7 +52,7 @@ class App_AutoBattle(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '⚔️ 自动战斗'
+        self.name = '自动战斗'
         self.description = '运行一条龙应用：自动战斗'
         self.default_config.update({
             'auto_battle_config': '全配队通用',
@@ -71,7 +71,7 @@ class App_DodgeAssistant(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🛡️ 闪避助手'
+        self.name = '闪避助手'
         self.description = '运行一条龙应用：闪避助手'
         self.default_config.update({
             'dodge_assistant_config': '闪避',
@@ -88,7 +88,7 @@ class App_ChargePlan(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '⚡ 体力刷本'
+        self.name = '体力刷本'
         self.description = '运行一条龙应用：体力刷本'
         self.default_config.update({
             'daily_reset_plan_times': False,
@@ -108,7 +108,7 @@ class App_CityFund(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🏙️ 丽都城募'
+        self.name = '丽都城募'
         self.description = '运行一条龙应用：丽都城募'
         self._option_keys = []
 
@@ -118,7 +118,7 @@ class App_Coffee(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '☕ 咖啡店'
+        self.name = '咖啡店'
         self.description = '运行一条龙应用：咖啡店'
         self.default_config.update({
             'run_charge_plan_afterwards': False,
@@ -135,7 +135,7 @@ class App_CommissionAssistant(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🤝 委托助手'
+        self.name = '委托助手'
         self.description = '运行一条龙应用：委托助手'
         self.default_config.update({
             'auto_battle': '全配队通用',
@@ -159,7 +159,7 @@ class App_DailySignin(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '📅 每日签到'
+        self.name = '每日签到'
         self.description = '运行一条龙应用：每日签到'
         self.default_config.update({
             'selected_sign': 'hou_hou_bakery',
@@ -172,7 +172,7 @@ class App_OperationDebug(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '▶️ 指令调试'
+        self.name = '指令调试'
         self.description = '运行一条龙应用：指令调试'
         self.default_config.update({
             'operation_template': '安比-3A特殊攻击',
@@ -186,7 +186,7 @@ class App_ScreenshotHelper(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '▶️ 闪避截图'
+        self.name = '闪避截图'
         self.description = '运行一条龙应用：闪避截图'
         self.default_config.update({
             'dodge_detect': True,
@@ -204,7 +204,7 @@ class App_DriveDiscDismantle(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '💎 驱动盘拆解'
+        self.name = '驱动盘拆解'
         self.description = '运行一条龙应用：驱动盘拆解'
         self.default_config.update({
             'dismantle_abandon': False,
@@ -221,7 +221,7 @@ class App_Email(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '📧 邮件'
+        self.name = '邮件'
         self.description = '运行一条龙应用：邮件'
         self._option_keys = []
 
@@ -231,7 +231,7 @@ class App_EngagementReward(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🎁 活跃度奖励'
+        self.name = '活跃度奖励'
         self.description = '运行一条龙应用：活跃度奖励'
         self._option_keys = []
 
@@ -241,7 +241,7 @@ class App_MouseSensitivityChecker(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '▶️ 鼠标灵敏度检测'
+        self.name = '鼠标灵敏度检测'
         self.description = '运行一条龙应用：鼠标灵敏度检测'
         self._option_keys = []
 
@@ -251,7 +251,7 @@ class App_PredefinedTeamChecker(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '▶️ 预备编队角色识别'
+        self.name = '预备编队角色识别'
         self.description = '运行一条龙应用：预备编队角色识别'
         self._option_keys = []
 
@@ -261,7 +261,7 @@ class App_LostVoid(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🌌 迷失之地'
+        self.name = '迷失之地'
         self.description = '运行一条龙应用：迷失之地'
         self.default_config.update({
             'challenge_config': '默认-成就模式',
@@ -286,7 +286,7 @@ class App_WitheredDomain(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🕳️ 枯萎之都'
+        self.name = '枯萎之都'
         self.description = '运行一条龙应用：枯萎之都'
         self.default_config.update({
             'challenge_config': '默认-专属空洞-艾莲',
@@ -308,7 +308,7 @@ class App_HouHouBakery(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🍞 吼吼饼铺'
+        self.name = '吼吼饼铺'
         self.description = '运行一条龙应用：吼吼饼铺'
         self._option_keys = []
 
@@ -318,7 +318,7 @@ class App_IntelBoard(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '📋 情报板'
+        self.name = '情报板'
         self.description = '运行一条龙应用：情报板'
         self.default_config.update({
             'auto_battle_config': '全配队通用',
@@ -333,7 +333,7 @@ class App_LifeOnLine(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🎮 真·拿命验收'
+        self.name = '真·拿命验收'
         self.description = '运行一条龙应用：真·拿命验收'
         self.default_config.update({
             'daily_plan_times': 20,
@@ -347,7 +347,7 @@ class App_Notify(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '📢 通知'
+        self.name = '通知'
         self.description = '运行一条龙应用：通知'
         self._option_keys = []
 
@@ -357,7 +357,7 @@ class App_NotoriousHunt(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🐲 恶名狩猎'
+        self.name = '恶名狩猎'
         self.description = '运行一条龙应用：恶名狩猎'
         self.default_config.update({
             'loop': True,
@@ -372,7 +372,7 @@ class App_RandomPlay(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🎬 录像店营业'
+        self.name = '录像店营业'
         self.description = '运行一条龙应用：录像店营业'
         self.default_config.update({
             'agent_name_1': '随机',
@@ -390,7 +390,7 @@ class App_RedemptionCode(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🎫 兑换码'
+        self.name = '兑换码'
         self.description = '运行一条龙应用：兑换码'
         self._option_keys = []
 
@@ -400,7 +400,7 @@ class App_RiduWeekly(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '📈 丽都周纪 (领奖励)'
+        self.name = '丽都周纪 (领奖励)'
         self.description = '运行一条龙应用：丽都周纪 (领奖励)'
         self._option_keys = []
 
@@ -410,7 +410,7 @@ class App_ScratchCard(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🎟️ 刮刮卡'
+        self.name = '刮刮卡'
         self.description = '运行一条龙应用：刮刮卡'
         self._option_keys = []
 
@@ -420,7 +420,7 @@ class App_ShiyuDefense(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '▶️ 式舆防卫战'
+        self.name = '式舆防卫战'
         self.description = '运行一条龙应用：式舆防卫战'
         self.default_config.update({
             'critical_max_node_idx': 7,
@@ -433,7 +433,7 @@ class App_SuibianTemple(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🏪 随便观'
+        self.name = '随便观'
         self.description = '运行一条龙应用：随便观'
         self.default_config.update({
             'adventure_duration': 'HOUR_20',
@@ -476,7 +476,7 @@ class App_TrigramsCollection(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🔮 卦象集录'
+        self.name = '卦象集录'
         self.description = '运行一条龙应用：卦象集录'
         self._option_keys = []
 
@@ -486,7 +486,7 @@ class App_WorldPatrol(AppTaskBase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🌍 锄大地'
+        self.name = '锄大地'
         self.description = '运行一条龙应用：锄大地'
         self.default_config.update({
             'auto_battle': '全配队通用',

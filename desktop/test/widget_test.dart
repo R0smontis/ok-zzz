@@ -71,6 +71,124 @@ Data fixture() {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('Log follows new messages but preserves the row being read', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(600, 411);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final state = fixture();
+    final entries = List<Data>.generate(
+      500,
+      (i) => {'time': '10:00:00', 'level': 20, 'text': '记录 $i'},
+    );
+    List<Data> pending = entries;
+    Future<Data> request(Data msg) async {
+      final batch = pending;
+      pending = [];
+      return {
+        ...(msg['action'] == 'init' ? state : state['status'] as Data),
+        'logs': batch,
+      };
+    }
+
+    await tester.pumpWidget(DesktopApp(request: request));
+    await tester.pumpAndSettle();
+    final logs = find
+        .ancestor(of: find.text('记录 499'), matching: find.byType(Scrollable))
+        .first;
+    final position = tester.state<ScrollableState>(logs).position;
+    expect(position.pixels, position.maxScrollExtent);
+    expect(find.text('截图方式'), findsNothing);
+    expect(find.text('前台模式').hitTestable(), findsOneWidget);
+
+    pending = [
+      {'time': '10:01:00', 'level': 30, 'text': '任务重试'},
+    ];
+    await tester.pump(const Duration(milliseconds: 800));
+    await tester.pumpAndSettle();
+    expect(find.text('任务重试').hitTestable(), findsOneWidget);
+    expect(find.text('警告'), findsOneWidget);
+    tester.view.physicalSize = const Size(1000, 700);
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(600, 411);
+    await tester.pumpAndSettle();
+    expect(find.text('任务重试').hitTestable(), findsOneWidget);
+    position.jumpTo(position.maxScrollExtent - 280);
+    await tester.pumpAndSettle();
+    final before = tester.getTopLeft(find.text('记录 489')).dy;
+    pending = [
+      {'time': '10:01:01', 'level': 40, 'text': '错误提示'},
+    ];
+    await tester.pump(const Duration(milliseconds: 800));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('记录 489')).dy, before);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Settings open inline, save one option and switch theme', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 760);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final state = fixture();
+    final field = <String, dynamic>{
+      'key': 'Launch with DX11',
+      'label': '使用 DX11 启动',
+      'value': false,
+      'default': false,
+    };
+    state['settings'] = <Data>[
+      {
+        'id': 'Basic Options',
+        'name': '基本设置',
+        'fields': <Data>[field],
+      },
+    ];
+    final saves = <Data>[];
+    Future<Data> request(Data msg) async {
+      if (msg['action'] == 'status') return state['status'];
+      if (msg['action'] == 'appearance')
+        state['appearance'] = <String, dynamic>{
+          'theme': msg['value'],
+          'language': 'Auto',
+        };
+      if (msg['action'] == 'save') {
+        saves.add(msg);
+        field['value'] = msg['values'][field['key']];
+      }
+      return state;
+    }
+
+    await tester.pumpWidget(DesktopApp(request: request));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('设置').first);
+    await tester.pumpAndSettle();
+    expect(find.text('使用 DX11 启动').hitTestable(), findsOneWidget);
+    expect(find.byType(ContentDialog), findsNothing);
+    await tester.tap(find.byType(ToggleSwitch).hitTestable().first);
+    await tester.pumpAndSettle();
+    expect(saves.single['values'], {'Launch with DX11': true});
+    expect(saves.single['scope'], 'settings');
+    await tester.tap(find.text('应用主题'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('深色').hitTestable().first);
+    await tester.pumpAndSettle();
+    expect(
+      FluentTheme.of(tester.element(find.text('软件设置'))).brightness,
+      Brightness.dark,
+    );
+    await tester.tap(find.text('基本设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('使用 DX11 启动').hitTestable(), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('Windows navigation, input selection and daily order', (
     tester,
   ) async {
@@ -127,7 +245,14 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('截图方式'), findsOneWidget);
+    expect(find.text('截图方式'), findsNothing);
+    for (final label in ['运行日志', '时间', '等级', '内容', '游戏窗口', '交互方式']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(
+      tester.getTopLeft(find.text('游戏窗口')).dy,
+      tester.getTopLeft(find.text('交互方式')).dy,
+    );
     await shot('home');
     await tester.tap(find.text('前台模式'));
     await tester.pumpAndSettle();
@@ -161,12 +286,10 @@ void main() {
         expect(find.text('体力刷本'), findsOneWidget);
       }
       if (name == '设置' && full) {
-        await tester.tap(find.text('编辑').first);
-        await tester.pumpAndSettle();
+        expect(find.text('软件设置'), findsOneWidget);
+        expect(find.text('应用主题'), findsOneWidget);
         expect(find.text('使用 DX11 启动'), findsOneWidget);
         await shot('settings');
-        await tester.tap(find.text('取消'));
-        await tester.pumpAndSettle();
       }
     }
     await tester.tap(find.text('游戏连接').first);

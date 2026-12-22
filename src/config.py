@@ -104,22 +104,22 @@ config = {
     # 一次性任务：一条龙日常为大入口，独立任务只保留大型玩法与工具
     'onetime_tasks': [
         # —— 日常 ——
-        ["src.tasks.daily_task", "OneDragonDailyTask"],       # 🐉 一条龙
+        ["src.tasks.daily_task", "OneDragonDailyTask"],       # 一条龙
         # —— 独立玩法（大型）——
-        ["src.tasks.app_tasks", "App_ChargePlan"],            # ⚡ 体力刷本
-        ["src.tasks.app_tasks", "App_NotoriousHunt"],         # 🐲 恶名狩猎
-        ["src.tasks.app_tasks", "App_ShiyuDefense"],          # 🛡️ 式舆防卫战
-        ["src.tasks.app_tasks", "App_WitheredDomain"],        # 🕳️ 枯萎之都
-        ["src.tasks.app_tasks", "App_LostVoid"],              # 🌌 迷失之地
-        ["src.tasks.app_tasks", "App_WorldPatrol"],           # 🌍 锄大地
-        ["src.tasks.app_tasks", "App_Bagel"],                 # 🥯 贝果计划（实验性）
-        ["src.tasks.app_tasks", "App_SuibianTemple"],         # 🏪 随便观
-        ["src.tasks.app_tasks", "App_IntelBoard"],            # 📋 情报板
-        ["src.tasks.app_tasks", "App_CommissionAssistant"],   # 🤝 委托助手
-        ["src.tasks.app_tasks", "App_RandomPlay"],            # 🎬 录像店营业
-        ["src.tasks.app_tasks", "App_LifeOnLine"],            # 🎮 真拿命验收
-        ["src.tasks.app_tasks", "App_DriveDiscDismantle"],    # 💎 驱动盘拆解
-        ["src.tasks.app_tasks", "App_RedemptionCode"],        # 🎫 兑换码
+        ["src.tasks.app_tasks", "App_ChargePlan"],            # 体力刷本
+        ["src.tasks.app_tasks", "App_NotoriousHunt"],         # 恶名狩猎
+        ["src.tasks.app_tasks", "App_ShiyuDefense"],          # 式舆防卫战
+        ["src.tasks.app_tasks", "App_WitheredDomain"],        # 枯萎之都
+        ["src.tasks.app_tasks", "App_LostVoid"],              # 迷失之地
+        ["src.tasks.app_tasks", "App_WorldPatrol"],           # 锄大地
+        ["src.tasks.app_tasks", "App_Bagel"],                 # 贝果计划（实验性）
+        ["src.tasks.app_tasks", "App_SuibianTemple"],         # 随便观
+        ["src.tasks.app_tasks", "App_IntelBoard"],            # 情报板
+        ["src.tasks.app_tasks", "App_CommissionAssistant"],   # 委托助手
+        ["src.tasks.app_tasks", "App_RandomPlay"],            # 录像店营业
+        ["src.tasks.app_tasks", "App_LifeOnLine"],            # 真拿命验收
+        ["src.tasks.app_tasks", "App_DriveDiscDismantle"],    # 驱动盘拆解
+        ["src.tasks.app_tasks", "App_RedemptionCode"],        # 兑换码
         # —— 校准/开发工具 ——
         ["src.tasks.app_tasks", "App_MouseSensitivityChecker"],      # 鼠标灵敏度
         ["src.tasks.app_tasks", "App_PredefinedTeamChecker"],        # 预备编队识别

@@ -705,7 +705,7 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
 class AutoCombatTask(BattleTriggerTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '⚔️ 自动战斗'
+        self.name = '自动战斗'
         self.description = '等待时每 150 毫秒扫描敌情，战斗到期前确认并续战；与闪避助手互斥'
         self.default_config.update({
             '_enabled': False, '战斗配置': '全配队通用', '自动终结技': True,
@@ -740,7 +740,7 @@ class DodgeAssistantTriggerTask(BattleTriggerTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '🛡️ 闪避助手'
+        self.name = '闪避助手'
         self.description = '实时响应红光、黄光或声音提示，无事件时不操作；与自动战斗互斥'
         self.default_config.update({
             '_enabled': False, '闪避配置': '闪避', '截图间隔秒': 0.02,

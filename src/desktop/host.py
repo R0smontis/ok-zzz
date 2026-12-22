@@ -58,8 +58,11 @@ def create_engine(config):
     from ok import OK
     from PySide6.QtCore import QCoreApplication
     app = QCoreApplication.instance() or QCoreApplication(['ok-zzz'])
+    from src.desktop.appearance import appearance
+    from PySide6.QtCore import QLocale
     config.pop('gui', None)
-    config.update(locale='zh_CN', use_gui=False)
+    language = appearance()['language']
+    config.update(locale=QLocale.system().name() if language == 'Auto' else language, use_gui=False)
     return app, OK(config)
 
 

@@ -2,24 +2,57 @@
 import json
 from importlib import import_module
 
-from PySide6.QtWidgets import QStyleFactory, QVBoxLayout
-from qfluentwidgets import ComboBox
+from PySide6.QtWidgets import QListWidget, QStyleFactory, QVBoxLayout
+from qfluentwidgets import ComboBox, isDarkTheme, themeColor
+from qfluentwidgets.components.widgets.combo_box import ComboBoxMenu
 from ok.ui.qt.tasks.ConfigLabelAndWidget import ConfigLabelAndWidget
+
+
+class _ChoiceMenu(ComboBoxMenu):
+    """任务、设置及动态表单共用 Fluent 的选单和选择信号。"""
+
+    def __init__(self, box):
+        self._has_icons = any(not item.icon.isNull() for item in box.items)
+        super().__init__(box)
+        from src.tasks.desktop_ui import tune_scroll
+        tune_scroll(self.view.scrollDelegate)
+        # 样式随组合框销毁，避免 PySide 在菜单 DeferredDelete 期间同时释放样式。
+        if not hasattr(box, '_menu_style'):
+            box._menu_style = QStyleFactory.create('fusion')
+            box._menu_style.setParent(box)
+        self.setStyle(box._menu_style)
+        self.setItemHeight(34)
+        color = themeColor()
+        alpha = 38 if isDarkTheme() else 22
+        self.view.setStyleSheet(
+            f'#comboListWidget::item:selected {{ background: rgba('
+            f'{color.red()}, {color.green()}, {color.blue()}, {alpha}); border-radius: 6px; }}')
+
+    def _hasItemIcon(self):
+        return self._has_icons
+
+    def addAction(self, action):
+        # 选项在打开时一次填完。沿用框架构建的动作和禁用状态，最后统一量尺寸。
+        QListWidget.addItem(self.view, self._createActionItem(action))
+
+    def setMaxVisibleItems(self, count):
+        self.view.setMinimumWidth(self.parent().width())
+        super().setMaxVisibleItems(min(count, 10) if count > 0 else 10)
+
+    def exec(self, *args, **kwargs):
+        result = super().exec(*args, **kwargs)
+        self.aniManager.ani.setDuration(130)
+        return result
+
+
+def _choice_menu(box):
+    return _ChoiceMenu(box)
 
 
 class _RefreshingComboBox(ComboBox):
     def __init__(self, refresh):
         super().__init__()
         self.refresh = refresh
-        # QFluentWidgets 为每个弹窗临时创建 Fusion 样式。让样式活到组合框销毁，
-        # 避免 PySide 在菜单的 DeferredDelete 过程中同时释放样式。
-        self._menu_style = QStyleFactory.create('fusion')
-        self._menu_style.setParent(self)
-
-    def _createComboMenu(self):
-        menu = super()._createComboMenu()
-        menu.setStyle(self._menu_style)
-        return menu
 
     def _showComboMenu(self):
         self.refresh()
@@ -296,11 +329,14 @@ def _install_start_card_status():
         hotkey = self.basic_options.get('Start/Stop')
         if hotkey:
             self.start_button.setText(self.start_button.text().removesuffix(f'({hotkey})'))
-        if self.status_bar.titleLabel.text() == self.tr('Waiting for task to be enabled'):
-            self.status_bar.hide()
-        self.status_bar.setToolTip(self.status_bar.titleLabel.text())
-        if not self.status_bar.isHidden():
-            self.status_bar.setMinimumWidth(0)
+        status = self.status_bar
+        if status.title == self.tr('Waiting for task to be enabled'):
+            status.hide()
+        status.setToolTip(status.title)
+        if not status.isHidden():
+            status.setMinimumWidth(0)
+            if hasattr(status, 'compact_layout'):
+                status.compact_layout.refresh()
 
     start_card.update_status = update_status
     start_card._zzz_status = True
@@ -311,6 +347,7 @@ def install_option_widgets():
     from src.tasks.diagnostic_controls import install_diagnostic_controls
     install_diagnostic_controls()
     _install_start_card_status()
+    ComboBox._createComboMenu = _choice_menu
     task_card = import_module('ok.ui.qt.tasks.TaskCard').TaskCard
     if not getattr(task_card, '_zzz_default_expanded', False):
         original_init = task_card.__init__

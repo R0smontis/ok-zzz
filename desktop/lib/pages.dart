@@ -1,23 +1,25 @@
 part of 'main.dart';
 
 extension Pages on _Shell {
-  Widget section(String title, List<Widget> content, {Widget? end}) => Panel([
-    Row(
-      children: [
-        Expanded(
-          child: Text(
-            title,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-          ),
+  Widget section(String title, Widget child, {Widget? end}) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      SizedBox(
+        height: 24,
+        child: Row(
+          children: [
+            Text(
+              title,
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            ),
+            if (end != null) ...[gap(12), Expanded(child: end)],
+          ],
         ),
-        if (end != null) end,
-      ],
-    ),
-    gap(10),
-    const Divider(),
-    gap(6),
-    ...content,
-  ], padding: 12);
+      ),
+      gap(6),
+      child,
+    ],
+  );
 
   Widget connection() {
     final path = status['path'] ?? '';
@@ -25,247 +27,287 @@ extension Pages on _Shell {
     final current = tasks
         .where((t) => t['id'] == status['current'])
         .firstOrNull;
-    final captures = section('截图方式', [
-      modeTile('WGC', 'WGC', 'Windows 10 及以上', WindowsIcons.view, 'capture'),
-      modeTile(
-        'BitBlt_RenderFull',
-        'BitBlt 完整渲染',
-        null,
-        WindowsIcons.tiles,
-        'capture',
-      ),
-      modeTile('BitBlt', 'BitBlt', null, WindowsIcons.camera, 'capture'),
-    ]);
-    final inputs = section('交互方式', [
-      modeTile(
-        'BackgroundGamepad',
-        '后台模式',
-        '虚拟手柄 · ViGEmBus',
-        WindowsIcons.game,
-        'interaction',
-      ),
-      modeTile(
-        'Pynput',
-        '前台模式',
-        '键鼠 · 切换至游戏窗口',
-        WindowsIcons.system,
-        'interaction',
-      ),
-    ]);
-    return ListView(
-      key: const PageStorageKey('游戏连接'),
-      padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
-      children: [
-        Panel([
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            runSpacing: 10,
-            spacing: 12,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
+    final name = current?['name'] ?? '常驻助手';
+    final caption = starting
+        ? '正在连接游戏'
+        : active
+        ? '运行中 · $name'
+        : current != null
+        ? '已暂停 · $name'
+        : '';
+    return LayoutBuilder(
+      builder: (context, box) {
+        final narrow = box.maxWidth < 870;
+        final selectorHeight = ((box.maxHeight - 360) * .44).clamp(
+          136.0,
+          212.0,
+        );
+        final logHeight =
+            (box.maxHeight - selectorHeight - (narrow ? 330 : 288)).clamp(
+              92.0,
+              double.infinity,
+            );
+        final windows = section(
+          '游戏窗口',
+          SizedBox(
+            height: selectorHeight,
+            child: Card(
+              borderRadius: BorderRadius.circular(8),
+              padding: const EdgeInsets.all(8),
+              child: Column(
                 children: [
-                  glyph(WindowsIcons.game, size: 22, color: ink(context)),
-                  gap(12),
-                  const Text(
-                    '游戏连接',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+                  Expanded(
+                    child: devices.isEmpty
+                        ? Center(
+                            child: Text(
+                              '未发现游戏窗口',
+                              style: TextStyle(color: muted(context)),
+                            ),
+                          )
+                        : ListView(
+                            padding: EdgeInsets.zero,
+                            primary: false,
+                            children: [
+                              for (final device in devices)
+                                modeTile(
+                                  device['id'],
+                                  device['name'] == 'ZenlessZoneZero.exe'
+                                      ? '绝区零'
+                                      : device['name'] ?? '绝区零',
+                                  device['detail'],
+                                  WindowsIcons.system,
+                                  'device',
+                                  connected: device['connected'] == true,
+                                ),
+                            ],
+                          ),
                   ),
-                ],
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  if (status['isolated'] == true)
-                    Button(
-                      onPressed: locked
-                          ? null
-                          : () async {
-                              if (await ask(
-                                context,
-                                '关闭后台游戏',
-                                '确认退出当前后台运行的绝区零？',
-                              ))
-                                await command('closeGame');
-                            },
-                      child: const Text('关闭游戏'),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Row(
+                      children: [
+                        Text(
+                          '游戏路径',
+                          style: TextStyle(color: muted(context), fontSize: 12),
+                        ),
+                        gap(12),
+                        Expanded(
+                          child: Tooltip(
+                            message: path,
+                            child: Text(
+                              path.isEmpty ? '未选择游戏程序' : path,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: muted(context),
+                              ),
+                            ),
+                          ),
+                        ),
+                        tool(
+                          WindowsIcons.folder,
+                          '更改游戏路径',
+                          locked
+                              ? null
+                              : () => edit(
+                                  settings.firstWhere(
+                                    (s) => s['id'] == '游戏安装设置',
+                                  ),
+                                  scope: 'settings',
+                                ),
+                        ),
+                      ],
                     ),
-                  actionButton(
-                    WindowsIcons.camera,
-                    '截图',
-                    connected ? () => command('screenshot') : null,
-                  ),
-                  actionButton(
-                    WindowsIcons.refresh,
-                    '刷新',
-                    busy || starting ? null : () => command('refresh'),
-                  ),
-                  actionButton(
-                    active ? WindowsIcons.pause : WindowsIcons.play,
-                    starting
-                        ? '正在启动'
-                        : active
-                        ? '暂停运行'
-                        : connected
-                        ? '开始运行'
-                        : '启动游戏',
-                    busy || starting
-                        ? null
-                        : () => command(active ? 'toggle' : 'connect'),
-                    primary: true,
                   ),
                 ],
               ),
-            ],
+            ),
           ),
-        ], padding: 16),
-        if (active || starting || current != null) ...[
-          gap(10),
+        );
+        final inputs = section(
+          '交互方式',
+          SizedBox(
+            height: selectorHeight,
+            child: Card(
+              borderRadius: BorderRadius.circular(8),
+              padding: const EdgeInsets.all(8),
+              child: ListView(
+                primary: false,
+                padding: EdgeInsets.zero,
+                children: [
+                  modeTile(
+                    'BackgroundGamepad',
+                    '后台模式',
+                    '虚拟手柄 · ViGEmBus',
+                    WindowsIcons.game,
+                    'interaction',
+                  ),
+                  modeTile(
+                    'Pynput',
+                    '前台模式',
+                    '键鼠 · 切换至游戏窗口',
+                    WindowsIcons.system,
+                    'interaction',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        return _PageList('游戏连接', [
           Panel([
-            line(
-              WindowsIcons.play,
-              current?['name'] ?? (starting ? '正在连接游戏' : '常驻助手'),
-              end: Status(
-                starting
-                    ? '正在启动'
-                    : active
-                    ? '运行中'
-                    : '已暂停',
-                active,
-              ),
-            ),
-            if (current != null) taskInfo(current),
-          ]),
-        ],
-        gap(16),
-        section('游戏窗口', [
-          if (devices.isEmpty)
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Center(
-                child: Text('未发现游戏窗口', style: TextStyle(color: muted(context))),
-              ),
-            ),
-          for (final d in devices)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-              child: line(
-                WindowsIcons.system,
-                d['name'] ?? '绝区零',
-                detail: d['detail'],
-                end: Row(
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              runSpacing: 10,
+              spacing: 12,
+              children: [
+                Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Status(
-                      d['connected'] == true ? '已连接' : '未连接',
-                      d['connected'] == true,
-                    ),
-                    if (devices.length > 1) ...[
-                      gap(10),
-                      Button(
-                        onPressed: locked || d['id'] == status['selected']
-                            ? null
-                            : () => command('device', id: d['id']),
-                        child: Text(
-                          d['id'] == status['selected'] ? '已选择' : '选择',
-                        ),
+                    glyph(WindowsIcons.system, size: 22),
+                    gap(12),
+                    const Text(
+                      '游戏连接',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w600,
                       ),
-                    ],
+                    ),
                   ],
                 ),
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Row(
-              children: [
-                Text(
-                  '游戏路径',
-                  style: TextStyle(color: muted(context), fontSize: 12),
-                ),
-                gap(12),
-                Expanded(
-                  child: Tooltip(
-                    message: path,
-                    child: Text(
-                      path.isEmpty ? '未选择游戏程序' : path,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: muted(context)),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (status['isolated'] == true)
+                      Button(
+                        onPressed: locked
+                            ? null
+                            : () async {
+                                if (await ask(
+                                  context,
+                                  '关闭后台游戏',
+                                  '确认退出当前后台运行的绝区零？',
+                                ))
+                                  await command('closeGame');
+                              },
+                        child: const Text('关闭游戏'),
+                      ),
+                    actionButton(
+                      WindowsIcons.camera,
+                      '截图',
+                      connected ? () => command('screenshot') : null,
                     ),
-                  ),
-                ),
-                tool(
-                  WindowsIcons.folder,
-                  '更改游戏路径',
-                  locked
-                      ? null
-                      : () => edit(
-                          settings.firstWhere((s) => s['id'] == '游戏安装设置'),
-                          scope: 'settings',
-                        ),
+                    actionButton(
+                      WindowsIcons.refresh,
+                      '刷新',
+                      busy || starting ? null : () => command('refresh'),
+                    ),
+                    actionButton(
+                      active ? WindowsIcons.pause : WindowsIcons.play,
+                      starting
+                          ? '正在启动'
+                          : active
+                          ? '暂停'
+                          : connected
+                          ? '开始'
+                          : '启动游戏',
+                      busy || starting
+                          ? null
+                          : () => command(active ? 'toggle' : 'connect'),
+                      primary: true,
+                    ),
+                  ],
                 ),
               ],
             ),
+          ], padding: 16),
+
+          gap(12),
+          section(
+            '运行日志',
+            SizedBox(
+              height: logHeight,
+              child: ValueListenableBuilder<List<Data>>(
+                valueListenable: log,
+                builder: (context, entries, _) => _LogTable(entries, logHeight),
+              ),
+            ),
+            end: caption.isEmpty
+                ? null
+                : Tooltip(
+                    message: caption,
+                    child: Text(
+                      caption,
+                      textAlign: TextAlign.right,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, color: ink(context)),
+                    ),
+                  ),
           ),
-        ]),
-        gap(16),
-        LayoutBuilder(
-          builder: (c, b) {
-            if (b.maxWidth < 470) return spacing([captures, inputs]);
-            return IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+          if (current != null &&
+              (state(current)['info'] as Map? ?? {}).isNotEmpty)
+            taskInfo(current),
+          gap(12),
+          if (box.maxWidth >= 500)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: windows),
+                gap(12),
+                Expanded(child: inputs),
+              ],
+            )
+          else ...[
+            windows,
+            gap(12),
+            inputs,
+          ],
+          gap(12),
+          section(
+            '开发工具',
+            Panel([
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
-                  Expanded(child: captures),
-                  gap(16),
-                  Expanded(child: inputs),
+                  actionButton(
+                    WindowsIcons.report_document,
+                    '导出日志',
+                    busy ? null : () => command('exportLogs'),
+                  ),
+                  for (final entry in const {
+                    'root': '安装目录',
+                    'screenshots': '截图目录',
+                    'logs': '日志目录',
+                  }.entries)
+                    actionButton(
+                      WindowsIcons.folder,
+                      entry.value,
+                      () => command('folder', id: entry.key),
+                    ),
+                  actionButton(WindowsIcons.list, '查看日志', viewLog),
+                  actionButton(
+                    WindowsIcons.search,
+                    'OCR',
+                    active && connected ? () => command('ocr') : null,
+                  ),
+                  ToggleSwitch(
+                    checked: status['boxes'] == true,
+                    onChanged: busy
+                        ? null
+                        : (v) => command('boxes', args: {'enabled': v}),
+                    content: const Text('识别框'),
+                  ),
                 ],
               ),
-            );
-          },
-        ),
-        gap(16),
-        section('调试', [
-          gap(4),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              actionButton(
-                WindowsIcons.report_document,
-                '导出日志',
-                busy ? null : () => command('exportLogs'),
-              ),
-              for (final entry in const {
-                'root': '安装目录',
-                'screenshots': '截图目录',
-                'logs': '日志目录',
-              }.entries)
-                actionButton(
-                  WindowsIcons.folder,
-                  entry.value,
-                  () => command('folder', id: entry.key),
-                ),
-              actionButton(WindowsIcons.list, '查看日志', viewLog),
-              actionButton(
-                WindowsIcons.search,
-                'OCR',
-                active && connected ? () => command('ocr') : null,
-              ),
-              ToggleSwitch(
-                checked: status['boxes'] == true,
-                onChanged: busy
-                    ? null
-                    : (v) => command('boxes', args: {'enabled': v}),
-                content: const Text('识别框'),
-              ),
-            ],
+            ], padding: 12),
           ),
-        ]),
-      ],
+        ]);
+      },
     );
   }
 
@@ -300,15 +342,18 @@ extension Pages on _Shell {
     String label,
     String? detail,
     IconData icon,
-    String field,
-  ) {
-    final selected = status[field] == id;
+    String field, {
+    bool? connected,
+  }) {
+    final selected = status[field == 'device' ? 'selected' : field] == id;
     final change = locked || selected ? null : () => command(field, id: id);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: HoverButton(
         onPressed: change,
-        builder: (c, states) => Container(
+        builder: (c, states) => AnimatedContainer(
+          duration: const Duration(milliseconds: 105),
+          curve: Curves.easeOut,
           constraints: const BoxConstraints(minHeight: 52),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
@@ -319,13 +364,48 @@ extension Pages on _Shell {
                 : null,
             borderRadius: BorderRadius.circular(6),
           ),
-          child: line(
-            icon,
-            label,
-            detail: detail,
-            end: selected
-                ? glyph(WindowsIcons.check_mark, color: ink(c))
-                : null,
+          child: Row(
+            children: [
+              Container(
+                width: 3,
+                height: 26,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(2),
+                  color: selected ? ink(c) : Colors.transparent,
+                ),
+              ),
+              gap(10),
+              glyph(icon),
+              gap(10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Tooltip(
+                      message: label,
+                      child: Text(
+                        label,
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    if (detail != null && detail.isNotEmpty)
+                      Text(
+                        detail,
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                        style: TextStyle(fontSize: 12, color: muted(c)),
+                      ),
+                  ],
+                ),
+              ),
+              gap(6),
+              if (connected != null)
+                Status(connected ? '已连接' : '未连接', connected)
+              else if (selected)
+                glyph(WindowsIcons.check_mark, size: 14),
+            ],
           ),
         ),
       ),
@@ -348,7 +428,7 @@ extension Pages on _Shell {
         WindowsIcons.play,
         recording ? '录制' : '开始',
         busy || starting ? null : () => taskAction(task, 'start'),
-        primary: task['id'] == daily['id'],
+        primary: !recording,
       );
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -432,24 +512,80 @@ extension Pages on _Shell {
         : s['enabled'] == true
         ? (t['trigger'] ? '已启用' : '排队中')
         : summary;
+    final id = t['id'] as String;
+    final expanded = expandedTasks.contains(id);
+    void toggle() => expandTask(id, !expanded);
     return Panel([
-      line(
-        icon,
-        t['name'],
-        detail: detail,
-        end: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            taskActions(t),
-            if (rows(t['fields']).isNotEmpty) ...[
-              gap(10),
-              tool(WindowsIcons.chevron_down, '配置' + t['name'], () => edit(t)),
-            ],
-          ],
-        ),
+      Row(
+        children: [
+          gap(6),
+          glyph(icon),
+          gap(12),
+          Expanded(
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    t['name'],
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (detail != null) ...[
+                  gap(12),
+                  Expanded(
+                    child: Tooltip(
+                      message: detail,
+                      child: Text(
+                        detail,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: muted(context)),
+                      ),
+                    ),
+                  ),
+                ] else
+                  const Spacer(),
+              ],
+            ),
+          ),
+          taskActions(t),
+          if (rows(t['fields']).isNotEmpty) ...[
+            gap(10),
+            Tooltip(
+              message: '配置' + t['name'],
+              child: IconButton(
+                icon: AnimatedRotation(
+                  turns: expanded ? .5 : 0,
+                  duration: const Duration(milliseconds: 140),
+                  child: glyph(WindowsIcons.chevron_down, size: 12),
+                ),
+                onPressed: toggle,
+              ),
+            ),
+          ] else
+            gap(42),
+        ],
       ),
       taskInfo(t),
-    ], padding: 11);
+      AnimatedSize(
+        duration: const Duration(milliseconds: 150),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.topCenter,
+        child: expanded
+            ? Editor(
+                key: ValueKey(id),
+                task: t,
+                scope: 'task',
+                request: widget.request,
+                onDone: (result) {
+                  if (result != null) update(result);
+                  if (mounted) expandTask(id, false);
+                },
+              )
+            : const SizedBox(width: double.infinity),
+      ),
+    ], padding: 8);
   }
 
   Widget assistants() => layout(
@@ -577,8 +713,6 @@ extension Pages on _Shell {
                   : null,
               child: Text(enabled.length == order.length ? '取消全选' : '全选'),
             ),
-            gap(8),
-            tool(WindowsIcons.settings, '完成后操作', () => edit(daily)),
           ],
         ),
         gap(10),
@@ -695,6 +829,21 @@ extension Pages on _Shell {
             ],
           ),
         ),
+        gap(8),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: AbsorbPointer(
+            absorbing: !canEdit,
+            child: Editor(
+              task: daily,
+              scope: 'task',
+              request: widget.request,
+              onDone: (result) {
+                if (result != null) update(result);
+              },
+            ),
+          ),
+        ),
       ]),
     ], commands: taskActions(daily));
   }
@@ -777,16 +926,7 @@ extension Pages on _Shell {
     '通知',
     [
       for (final s in settings.where((s) => s['id'] == 'Notification')) ...[
-        Panel([
-          line(
-            WindowsIcons.ringer,
-            '通知渠道',
-            end: Button(
-              onPressed: () => edit(s, scope: 'settings'),
-              child: const Text('编辑'),
-            ),
-          ),
-        ]),
+        settingGroup(s),
         gap(12),
       ],
       if (rows(status['messages']).isEmpty)
@@ -810,31 +950,6 @@ extension Pages on _Shell {
       child: const Text('清空'),
     ),
   );
-  Widget preferences() => layout('设置', [
-    spacing(
-      settings
-          .where((s) => s['id'] != 'Notification')
-          .map(
-            (s) => Panel([
-              line(
-                const {
-                      'Game Hotkey Config': WindowsIcons.game,
-                      'Notification': WindowsIcons.ringer,
-                      '游戏安装设置': WindowsIcons.folder,
-                      '识别计算设置': WindowsIcons.system,
-                      '阶段超时检测': WindowsIcons.shield,
-                    }[s['id']] ??
-                    WindowsIcons.settings,
-                s['name'],
-                end: Button(
-                  onPressed: () => edit(s, scope: 'settings'),
-                  child: const Text('编辑'),
-                ),
-              ),
-            ]),
-          ),
-    ),
-  ]);
   Widget about() => layout('关于', [
     Panel([
       Row(

@@ -4,7 +4,9 @@ class Editor extends StatefulWidget {
   final Data task;
   final String scope;
   final Request request;
+  final ValueChanged<Data?>? onDone;
   const Editor({
+    this.onDone,
     super.key,
     required this.task,
     required this.scope,
@@ -17,7 +19,50 @@ class Editor extends StatefulWidget {
 class _Editor extends State<Editor> {
   final values = <String, dynamic>{};
   final controllers = <String, TextEditingController>{};
+  bool get instant =>
+      widget.onDone != null &&
+      (widget.scope == 'settings' || widget.task['id'] == 'OneDragonDailyTask');
   Data bagelChoices = {};
+
+  void finish([Data? result]) {
+    if (widget.onDone != null) {
+      widget.onDone!(result);
+    } else {
+      Navigator.pop(context, result);
+    }
+  }
+
+  Future<void> applySetting(Data f, dynamic value) async {
+    final key = f['key'];
+    if (value == null || value == values[key]) return;
+    setState(() {
+      values[key] = value;
+      error = '';
+    });
+    try {
+      final result = await widget.request({
+        'action': 'save',
+        'scope': widget.scope,
+        'id': widget.task['id'],
+        'values': {key: value},
+      });
+      if (mounted) {
+        if (f['secret'] == true) {
+          values[key] = '';
+          controllers[key]?.clear();
+        }
+        finish(result);
+      }
+    } catch (e) {
+      if (mounted && values[key] == value)
+        setState(() {
+          values[key] = f['value'];
+          controllers[key]?.text = stringify(values[key]);
+          error = e is FormatException ? e.message : e.toString();
+        });
+    }
+  }
+
   bool loadingChoices = false;
   String error = '';
   bool saving = false;
@@ -109,7 +154,7 @@ class _Editor extends State<Editor> {
         if (v != f['value']) changes[k] = v;
       }
       if (changes.isEmpty) {
-        Navigator.pop(context);
+        finish();
         return;
       }
       final result = await widget.request({
@@ -118,7 +163,7 @@ class _Editor extends State<Editor> {
         'id': widget.task['id'],
         'values': changes,
       });
-      if (mounted) Navigator.pop(context, result);
+      if (mounted) finish(result);
     } catch (e) {
       if (mounted)
         setState(() {
@@ -147,31 +192,88 @@ class _Editor extends State<Editor> {
     final key = f['key'] as String;
     final value = values[key], items = rows(bagelChoices[key] ?? f['choices']);
     void update(dynamic v) {
+      if (instant) {
+        applySetting(f, v);
+        return;
+      }
       setState(() => values[key] = v);
       if (widget.task['app'] == 'bagel' && (key == 'map' || key == 'mode'))
         refreshChoices(changed: true);
     }
 
-    if (value is bool) return ToggleSwitch(checked: value, onChanged: update);
+    if (value is bool)
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (instant) ...[Text(value ? '是' : '否'), gap(10)],
+          ToggleSwitch(checked: value, onChanged: update),
+        ],
+      );
     if (items.isNotEmpty)
-      return choice(items, value, loadingChoices ? null : update, width: 246);
+      return choice(
+        items,
+        value,
+        loadingChoices ? null : update,
+        width: instant ? 180 : 246,
+      );
+    if (value is num)
+      return SizedBox(
+        width: instant ? 180 : 142,
+        child: value is int
+            ? NumberBox<int>(
+                value: value,
+                mode: SpinButtonPlacementMode.inline,
+                clearButton: false,
+                onChanged: (v) {
+                  if (v != null) update(v);
+                },
+              )
+            : NumberBox<double>(
+                value: value.toDouble(),
+                smallChange: 0.1,
+                mode: SpinButtonPlacementMode.inline,
+                clearButton: false,
+                onChanged: (v) {
+                  if (v != null) update(v);
+                },
+              ),
+      );
     final multiline =
         f['type'] == 'bagel_record_keys' || value is List || value is Map;
     final c = controllers.putIfAbsent(
       key,
       () => TextEditingController(text: stringify(value)),
     );
+    void commitText() {
+      if (!instant || !mounted) return;
+      try {
+        update(value is List || value is Map ? jsonDecode(c.text) : c.text);
+      } on FormatException {
+        setState(() => error = '请检查' + f['label']);
+      }
+    }
+
     return SizedBox(
-      width: multiline ? double.infinity : (value is num ? 116 : 246),
+      width: multiline
+          ? double.infinity
+          : instant && key != '游戏路径'
+          ? 180
+          : 246,
       child: Row(
         children: [
           Expanded(
-            child: TextBox(
-              controller: c,
-              obscureText: f['secret'] == true,
-              placeholder: f['configured'] == true ? '已配置，留空保留' : null,
-              minLines: multiline ? 3 : 1,
-              maxLines: multiline ? 7 : 1,
+            child: Focus(
+              onFocusChange: (focused) {
+                if (!focused) commitText();
+              },
+              child: TextBox(
+                onSubmitted: (_) => commitText(),
+                controller: c,
+                obscureText: f['secret'] == true,
+                placeholder: f['configured'] == true ? '已配置，留空保留' : null,
+                minLines: multiline ? 3 : 1,
+                maxLines: multiline ? 7 : 1,
+              ),
             ),
           ),
           if (key == '游戏路径')
@@ -184,7 +286,10 @@ class _Editor extends State<Editor> {
                   ),
                 ],
               );
-              if (file != null && mounted) c.text = file.path;
+              if (file != null && mounted) {
+                c.text = file.path;
+                commitText();
+              }
             }),
         ],
       ),
@@ -369,10 +474,9 @@ class _Editor extends State<Editor> {
   }
 
   @override
-  Widget build(BuildContext context) => ContentDialog(
-    constraints: const BoxConstraints(maxWidth: 650, maxHeight: 770),
-    title: Text(widget.task['name']),
-    content: Column(
+  Widget build(BuildContext context) {
+    final form = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         if (widget.task['app'] == 'bagel' &&
@@ -390,35 +494,58 @@ class _Editor extends State<Editor> {
               ),
             ),
           ),
-        Flexible(
-          child: SingleChildScrollView(
-            child: spacing(
-              fields
-                  .where(visible)
-                  .map(
-                    (f) =>
-                        KeyedSubtree(key: ValueKey(f['key']), child: option(f)),
-                  ),
-              space: 14,
-            ),
+
+        for (final f in fields.where(visible))
+          Container(
+            key: ValueKey(f['key']),
+            constraints: BoxConstraints(minHeight: instant ? 56 : 48),
+            alignment: Alignment.centerLeft,
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: option(f),
           ),
-        ),
         if (error.isNotEmpty)
           InfoBar(title: Text(error), severity: InfoBarSeverity.error),
       ],
-    ),
-    actions: [
+    );
+    if (instant) return form;
+    final actions = [
       Button(onPressed: saving ? null : reset, child: const Text('恢复默认')),
       Button(
-        onPressed: saving ? null : () => Navigator.pop(context),
+        onPressed: saving ? null : () => finish(),
         child: const Text('取消'),
       ),
       FilledButton(
         onPressed: saving || loadingChoices ? null : save,
         child: Text(saving ? '保存中' : '保存'),
       ),
-    ],
-  );
+    ];
+    if (widget.onDone != null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Divider(),
+            gap(8),
+            form,
+            gap(12),
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 8,
+              children: actions,
+            ),
+          ],
+        ),
+      );
+    }
+    return ContentDialog(
+      constraints: const BoxConstraints(maxWidth: 650, maxHeight: 770),
+      title: Text(widget.task['name']),
+      content: SingleChildScrollView(child: form),
+      actions: actions,
+    );
+  }
 }
 
 class PlanEditor extends StatefulWidget {

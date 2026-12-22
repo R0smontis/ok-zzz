@@ -1,11 +1,12 @@
 """ok-zzz 的桌面布局。保留 ok-script 的任务实例、信号和配置控件。"""
 from functools import wraps
-import re
+from types import MethodType
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QBoxLayout, QHBoxLayout, QSizePolicy, QWidget
+from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QSignalBlocker, Qt
+from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QWidget
 from qfluentwidgets import (BodyLabel, ComboBox, FluentIcon as Icon, SearchLineEdit,
-                            SubtitleLabel, setCustomStyleSheet)
+                            SubtitleLabel)
+from qfluentwidgets.components.widgets.scroll_bar import SmoothScrollDelegate
 from ok.ui.qt.Communicate import communicate
 from ok.ui.qt.widget.Card import Card
 from ok.ui.qt.widget.Tab import Tab
@@ -37,17 +38,13 @@ def _show_current_setting(card, key):
     if combo is None and spin is None:
         return
     label = card.card.contentLabel
-    card.header_text_layout.setDirection(QBoxLayout.TopToBottom)
-    card.header_text_layout.setStretch(1, 0)
-    card.header_text_layout.setAlignment(Qt.AlignVCenter)
-    card.header_text_layout.setSpacing(1)
+    card.header_text_layout.setSpacing(12)
     label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
     card.card.hBoxLayout.setStretchFactor(card.card.vBoxLayout, 100)
-    label.setStyleSheet('font-size: 13px;')
 
     def refresh():
         value = combo.currentText() if combo is not None else spin.text()
-        label.setText(f'{field.title.text()}  ·  {value}')
+        label.setText(f'{field.title.text()}  {value}')
         label.setToolTip(label.text())
         label.setVisible(bool(value))
 
@@ -69,21 +66,57 @@ def compact_description(row, title):
         label.hide()
 
 
+def _set_expand(card, isExpand):
+    """复用 Fluent 的高度动画，反向操作从当前可见高度继续。"""
+    if card.isExpand == isExpand or (isExpand and not getattr(card, '_expand_enabled', True)):
+        return
+    animation = card.expandAni
+    animation.stop()
+    height = card.viewLayout.sizeHint().height()
+    visible = card.height() - card.card.height()
+    card.spaceWidget.setFixedHeight(height)
+    card.isExpand = isExpand
+    card.setProperty('isExpand', isExpand)
+    # 页头在 paintEvent 中读取展开状态，不必对整个表单重新应用样式。
+    card.card.update()
+    duration = 150 if card.isVisible() else 0
+    # 设置关键帧也会触发 valueChanged，此时滚动条仍是上次的位置。
+    with QSignalBlocker(animation):
+        animation.setDuration(duration)
+        animation.setStartValue(max(0, height - visible))
+        animation.setEndValue(0 if isExpand else height)
+        animation.start()
+    if not duration:
+        card.setFixedHeight(card.card.height() + (height if isExpand else 0))
+    arrow = card.card.expandButton
+    arrow.setExpand(isExpand)
+    arrow.rotateAni.setDuration(duration)
+
+
+def _compact_card(card, height=50):
+    card.expandAni.stop()
+    card.card.setFixedHeight(height)
+    card.setViewportMargins(0, height, 0, 0)
+    card.setFixedHeight(height)
+    card.expandAni.setEasingCurve(QEasingCurve.OutCubic)
+    card.setExpand = MethodType(_set_expand, card)
+    if card.isExpand:
+        card._adjustViewSize()
+        card.verticalScrollBar().setValue(0)
+
+
 def prepare_task_card(card):
     task, header = card.task, card.card
     if not type(task).__module__.startswith('src.tasks.'):
         return
     key = getattr(task, 'app_id', None) or type(task).__name__
     header.iconLabel.setIcon(_ICONS.get(key, Icon.DEVELOPER_TOOLS))
-    header.iconLabel.setFixedSize(19, 19)
+    header.iconLabel.setFixedSize(16, 16)
     header.iconLabel.show()
-    header.hBoxLayout.insertSpacing(1, 14)
-    # 名称还用于调度和历史记录，仅在标题里用可随主题切换的矢量图标替代 emoji。
-    name = re.sub(r'^[^\w\s]+\s+', '', header.titleLabel.text())
-    header.titleLabel.setText(name)
-    header.titleLabel.setStyleSheet('font-size: 15px; font-weight: 600;')
+    header.hBoxLayout.insertSpacing(1, 12)
+    name = header.titleLabel.text()
     header.expandButton.setAccessibleName(f'{name}设置')
-    height = 60
+    height = 50
     if getattr(task, 'recording_controls', False):
         # 这里的第二个标签是实时计时，录制按钮独占一行。
         header.hBoxLayout.removeWidget(card.button_container)
@@ -98,9 +131,7 @@ def prepare_task_card(card):
         else:
             card.enable_button.setAccessibleName(name)
         _show_current_setting(card, key)
-    header.setFixedHeight(height)
-    card.setViewportMargins(0, height, 0, 0)
-    card.setFixedHeight(height)
+    _compact_card(card, height)
 
 
 class TaskFilter(QWidget):
@@ -172,25 +203,49 @@ class TaskFilter(QWidget):
         self.page.task_cards_view.updateGeometry()
 
 
+def tune_scroll(delegate):
+    # 固定步长引擎按整帧出队，150 ms 在默认 60 Hz 下正好为 9 帧。
+    for scroll in (delegate.verticalSmoothScroll, delegate.horizonSmoothScroll):
+        for engine in (scroll.fixedStepScrollEngine, scroll.adaptiveScrollEngine):
+            engine.duration = 150
+            engine.acceleration = 0
+    for bar in (delegate.vScrollBar, delegate.hScrollBar):
+        bar.setScrollAnimation(130)
+
+
 def _style_page(page):
-    page.vBoxLayout.setContentsMargins(20, 18, 20, 20)
-    page.vBoxLayout.setSpacing(16)
+    # 沿用框架原有的页边距、卡片和主题。任务列表和设置组使用同一间距。
     if hasattr(page, 'taskCardLayout'):
         page.taskCardLayout.setSpacing(8)
     for section in page.findChildren(Card):
-        section.topLayout.setContentsMargins(14, 12, 14, 12)
         if section.title_layout:
-            section.titleLabel.setStyleSheet('font-size: 16px; font-weight: 600;')
             section.titleLabel.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
             section.titleLabel.setWordWrap(True)
-        setCustomStyleSheet(section,
-            'QFrame#card { background: #ffffff; border: 1px solid #dce2e8; border-radius: 8px; }',
-            'QFrame#card { background: #272d35; border: 1px solid #3b424b; border-radius: 8px; }')
+    for delegate in page.findChildren(SmoothScrollDelegate):
+        tune_scroll(delegate)
+
+
+def _tune_navigation(panel):
+    tune_scroll(panel.scrollArea.scrollDelagate)
+    slide = panel.indicator.scaleSlideAni
+
+    def shorten_slide(state):
+        if state != QAbstractAnimation.Running:
+            return
+        # Fluent 在每次导航时重新指定两段动画的时长，默认共 600 ms。
+        for animation in (slide.slidePosAni1, slide.slideLengthAni1):
+            animation.setDuration(55)
+        for animation in (slide.slidePosAni2, slide.slideLengthAni2):
+            animation.setDuration(110)
+
+    slide.slideAniGroup.stateChanged.connect(shorten_slide)
 
 
 def prepare_window(window):
     from src.tasks.start_page import prepare_start_page
     window.setWindowTitle(window.windowTitle().replace(f' {window.version}', '', 1).strip())
+    _tune_navigation(window.navigationInterface.panel)
+    prepare_start_page(window.start_tab)
     for page in window.stackedWidget.findChildren(Tab):
         _style_page(page)
     for page, label in ((window.start_tab, '游戏连接'), (window.trigger_tab, '常驻助手'),
@@ -199,20 +254,23 @@ def prepare_window(window):
             entry = window.navigationInterface.widget(page.objectName())
             entry.setText(label)
             entry.setToolTip(label)
-    prepare_start_page(window.start_tab)
     if window.onetime_tab is not None:
         window.onetime_tab.task_filter = TaskFilter(window.onetime_tab)
     if window.trigger_tab is not None:
         window.trigger_tab.vBoxLayout.insertWidget(0, SubtitleLabel('常驻助手', window.trigger_tab.view))
     settings = window.setting_tab
+    settings.basic_group.cardLayout.setSpacing(8)
+    settings.basic_group.titleLabel.setStyleSheet('font-size: 20px; font-weight: 600;')
     for page in window.global_config_tabs:
         if page.descriptionLabel is not None:
             page.titleLabel.setToolTip(page.descriptionLabel.text())
             page.descriptionLabel.hide()
     window.about_tab.version_card.contentLabel.hide()
-    for item in [settings.themeCard.card, settings.languageCard, *(c.card for c in settings.config_groups)]:
-        compact_description(item, item.titleLabel)
-        item.titleLabel.setStyleSheet('font-size: 15px; font-weight: 600;')
+    compact_description(settings.languageCard, settings.languageCard.titleLabel)
+    settings.languageCard.setFixedHeight(50)
+    for card in (settings.themeCard, *settings.config_groups):
+        compact_description(card.card, card.card.titleLabel)
+        _compact_card(card)
 
 
 def install_desktop_ui():

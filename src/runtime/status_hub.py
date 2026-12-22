@@ -196,19 +196,19 @@ def _augment_start_card(start_card):
         # Keep all framework window/capture/task/pause decisions (including hide/show and
         # state icons). Only append to the title the framework just chose.
         bar = card.status_bar
-        title_label = bar.titleLabel
-        if title_label.text() == getattr(card, '_zzz_status_title', None):
+        # 窄窗口会省略标题的末尾，拼接和比较始终使用完整文本。
+        if bar.title == getattr(card, '_zzz_status_title', None):
             bar.setTitle(card._zzz_status_base)
         result = original(card, *args, **kwargs)
         if getattr(card, '_zzz_status_timer', None) is None:
             card._zzz_status_timer = _start_timer(card)
         latest = status_hub.current()
         card._zzz_status_sequence = latest.sequence if latest is not None else None
-        card._zzz_status_base = title_label.text()
+        card._zzz_status_base = bar.title
         card._zzz_status_active = _active_status(card, _executor())
         card._zzz_status_title = None
         if latest is not None and card._zzz_status_active:
-            card._zzz_status_title = f'{title_label.text()} · {latest.message}'
+            card._zzz_status_title = f'{bar.title} · {latest.message}'
             bar.setTitle(card._zzz_status_title)
         return result
 
