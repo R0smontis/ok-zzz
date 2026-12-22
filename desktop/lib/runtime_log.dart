@@ -95,7 +95,17 @@ extension Workspace on _Shell {
                   ),
                   if (showProgress) ...[
                     gap(18),
-                    Expanded(child: _TaskProgress(activeTask, progress)),
+                    Expanded(
+                      child: _TaskProgress(
+                        activity.caption(
+                          activeTask['name'],
+                          paused:
+                              status['paused'] == true ||
+                              state(activeTask)['paused'] == true,
+                        ),
+                        progress,
+                      ),
+                    ),
                   ],
                 ],
               ),
@@ -218,8 +228,9 @@ class _WorkspaceSplitState extends State<_WorkspaceSplit> {
 }
 
 class _TaskProgress extends StatelessWidget {
-  final Data task, progress;
-  const _TaskProgress(this.task, this.progress);
+  final String caption;
+  final Data progress;
+  const _TaskProgress(this.caption, this.progress);
   @override
   Widget build(BuildContext context) {
     final int total = progress['total'] ?? 0;
@@ -228,11 +239,15 @@ class _TaskProgress extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.end,
       children: [
         Flexible(
-          child: Text(
-            _msg(context, task['name']),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: muted(context), fontSize: 13),
+          flex: 2,
+          child: Tooltip(
+            message: _msg(context, caption),
+            child: Text(
+              _msg(context, caption),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: muted(context), fontSize: 13),
+            ),
           ),
         ),
         gap(12),
@@ -350,12 +365,16 @@ class _LogTableState extends State<_LogTable> {
   PointerDownEvent? lastClick;
   int clicks = 0;
 
+  String _logText(Data e, bool english) => english && e['translation'] != null
+      ? e['translation']
+      : runtimeMessage(e['text'], english: english);
+
   _LogLine line(Data e) => lines.putIfAbsent(
     e,
     () => _LogLine([
       e['time'],
-      _msg(context, levelLabel(e['level'])),
-      _msg(context, e['text']),
+      _msg(context, e['tag'] ?? levelLabel(e['level'])),
+      _logText(e, _english(context)),
     ]),
   );
 
@@ -706,10 +725,7 @@ class _LogTableState extends State<_LogTable> {
     Widget message(Data entry) {
       final text = cell(entry, 2, const TextStyle(fontSize: 13));
       if (pointer != null || selected.isNotEmpty) return text;
-      final translation = runtimeMessage(
-        entry['text'],
-        english: !_english(context),
-      );
+      final translation = _logText(entry, !_english(context));
       return translation == line(entry).fields.last
           ? text
           : Tooltip(message: translation, child: text);
@@ -848,6 +864,17 @@ class _LogTableState extends State<_LogTable> {
                                 dark
                                     ? const Color(0xffffca78)
                                     : const Color(0xff995500),
+                              _ when entry['tag'] == '完成' =>
+                                dark
+                                    ? const Color(0xff72d9aa)
+                                    : const Color(0xff08774d),
+                              _
+                                  when entry['tag'] == '跳过' ||
+                                      entry['tag'] == '重试' =>
+                                dark
+                                    ? const Color(0xffffca78)
+                                    : const Color(0xff925700),
+                              _ when entry['tag'] == null => muted(c),
                               _ => ink(c),
                             };
                             return Semantics(

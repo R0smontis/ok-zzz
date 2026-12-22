@@ -446,13 +446,20 @@ extension Pages on _Shell {
     final summary = value == null || value == ''
         ? null
         : info!['label'].toString() + '  ·  ' + value.toString();
-    final detail = s['paused'] == true
-        ? '已暂停'
-        : s['running'] == true
-        ? '运行中'
-        : s['enabled'] == true
-        ? (t['trigger'] ? '已启用' : '排队中')
-        : summary;
+    final current = status['current'] == t['id'];
+    String? detail = summary;
+    if (s['paused'] == true || (current && status['paused'] == true)) {
+      detail = _msg(context, '已暂停');
+    } else if (t['trigger'] == true && s['enabled'] == true) {
+      detail = _msg(context, activity.assistants[t['name']] ?? '已启用');
+    } else if (s['running'] == true) {
+      detail = _msg(
+        context,
+        current && activity.step.isNotEmpty ? activity.step : '运行中',
+      );
+    } else if (s['enabled'] == true) {
+      detail = _msg(context, '排队中');
+    }
     final id = t['id'] as String;
     final expanded = expandedTasks.contains(id);
     void toggle() => expandTask(id, !expanded);

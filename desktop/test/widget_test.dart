@@ -484,6 +484,62 @@ void main() {
   });
 
   testWidgets(
+    'Paused routine and copied rows use the same human-readable status',
+    (tester) async {
+      tester.view.physicalSize = const Size(600, 450);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final model = fixture();
+      final status = model['status'] as Data;
+      status['current'] = daily;
+      status['paused'] = true;
+      status['progress'] = <String, dynamic>{'done': 3, 'total': 7};
+      final records = <Data>[
+        for (final value in [
+          '一条龙 · 一条龙开始执行 体力刷本（账号 01）',
+          '输入:手柄 A',
+          '一条龙 · 指令[ 体力刷本 ] 节点 前往大世界 -> 打开快捷手册 返回状态 成功',
+        ])
+          {'time': '10:03:04', 'level': 20, 'text': value},
+      ];
+      String? result;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') result = call.arguments['text'];
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await tester.pumpWidget(
+        DesktopApp(
+          request: (msg) async => msg['action'] == 'init'
+              ? {...model, 'logs': records}
+              : {...status},
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已暂停 · 一条龙日常 · 体力刷本 · 打开快捷手册'), findsOneWidget);
+      expect(find.text('3 / 7'), findsOneWidget);
+      expect(find.text('输入:手柄 A'), findsNothing);
+      await tester.tap(find.text('体力刷本 · 打开快捷手册'));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(
+        result,
+        '10:03:04\t开始\t体力刷本 · 账号 01\r\n10:03:04\t信息\t体力刷本 · 打开快捷手册',
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'Log progress switches between queue, single task and assistants',
     (tester) async {
       final state = fixture();

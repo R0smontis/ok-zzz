@@ -22,6 +22,7 @@ part 'controls.dart';
 part 'window_caption.dart';
 part 'pages.dart';
 part 'runtime_log.dart';
+part 'activity_log.dart';
 part 'messages.dart';
 part 'editor.dart';
 part 'settings.dart';
@@ -140,6 +141,7 @@ class _Shell extends State<Shell> {
   bool busy = false, polling = false;
   final expandedTasks = <String>{};
   final menuRatio = ValueNotifier<int>(500);
+  final activity = ActivityLog();
   final log = ValueNotifier<List<Data>>([]);
   String? lastStatus;
   Timer? timer;
@@ -174,19 +176,26 @@ class _Shell extends State<Shell> {
     }
     if (response['appearance'] != null)
       widget.onAppearance(response['appearance']);
-    final added = rows(response['logs']);
+    final next = response['status'] as Data? ?? response;
+    final prior = (activity.task, activity.step);
+    final current = next['current'] as String? ?? '';
+    if (current.isNotEmpty) activity.changeTask(current);
+    final added = activity.format(rows(response['logs']));
+    // The final batch can carry the previous task's last result.
+    if (current.isEmpty) activity.changeTask('');
     if (added.isNotEmpty) {
       final all = [...log.value, ...added];
       log.value = all.length > 500 ? all.sublist(all.length - 500) : all;
     }
     // Skip rebuilding all navigation and task widgets on idle status polls.
-    final next = response['status'] as Data? ?? response;
     final snapshot = next.containsKey('frame')
         ? null
         : jsonEncode(Map.of(next)..remove('logs'));
     if (!response.containsKey('tasks') &&
         snapshot != null &&
-        lastStatus == snapshot)
+        lastStatus == snapshot &&
+        prior == (activity.task, activity.step) &&
+        !added.any((e) => e['assistant'] == true))
       return;
     lastStatus = snapshot;
     setState(() {
