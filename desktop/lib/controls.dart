@@ -270,6 +270,7 @@ Widget choice(
   dynamic value,
   ValueChanged<dynamic>? onChanged, {
   double maxWidth = 232,
+  double? width,
   bool showState = false,
 }) {
   final selected = items.indexWhere((e) => e['value'] == value);
@@ -288,10 +289,12 @@ Widget choice(
   final labels = [for (final item in items) item['label'].toString()];
   return Builder(
     builder: (context) => SizedBox(
-      width: _choiceWidth(context, [
-        ...labels,
-        if (selected < 0) placeholder,
-      ], maxWidth),
+      width:
+          width ??
+          _choiceWidth(context, [
+            ...labels,
+            if (selected < 0) placeholder,
+          ], maxWidth),
       height: _controlHeight,
       child: ComboBox<int>(
         isExpanded: true,

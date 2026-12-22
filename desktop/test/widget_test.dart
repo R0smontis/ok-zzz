@@ -230,18 +230,40 @@ void main() {
     await tester.tap(find.text('设置').first);
     await tester.pumpAndSettle();
     expect(find.text('使用 DX11 启动').hitTestable(), findsOneWidget);
+    expect(find.text('编辑').hitTestable(), findsNothing);
     expect(find.byType(ContentDialog), findsNothing);
     await tester.tap(find.byType(ToggleSwitch).hitTestable().first);
     await tester.pumpAndSettle();
     expect(saves.single['values'], {'Launch with DX11': true});
     expect(saves.single['scope'], 'settings');
-    await tester.tap(find.text('应用主题'));
+    Finder menu(String id) => find.descendant(
+      of: find.byKey(ValueKey(id)),
+      matching: find.byType(ComboBox<int>),
+    );
+    final themeMenu = menu('theme');
+    final languageMenu = menu('language');
+    expect(tester.getSize(themeMenu), tester.getSize(languageMenu));
+    expect(
+      tester.getTopRight(themeMenu).dx,
+      tester.getTopRight(languageMenu).dx,
+    );
+    final groupTop = tester.getTopLeft(find.text('基本设置')).dy;
+    await tester.tap(themeMenu);
     await tester.pumpAndSettle();
     await tester.tap(find.text('深色').hitTestable().first);
     await tester.pumpAndSettle();
     expect(
       FluentTheme.of(tester.element(find.text('软件设置'))).brightness,
       Brightness.dark,
+    );
+    expect(tester.getTopLeft(find.text('基本设置')).dy, groupTop);
+    expect(
+      find.descendant(of: themeMenu, matching: find.text('深色')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: languageMenu, matching: find.text('使用系统设置')),
+      findsOneWidget,
     );
     await tester.tap(find.text('基本设置'));
     await tester.pumpAndSettle();

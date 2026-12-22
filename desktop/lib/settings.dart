@@ -14,58 +14,52 @@ const _languages = {
 
 extension Preferences on _Shell {
   Widget preferences() {
-    final theme = model['appearance']?['theme'] ?? 'Auto';
-    final language = model['appearance']?['language'] ?? 'Auto';
-    void change(String id, String value) =>
-        command('appearance', id: id, args: {'value': value});
+    final menuWidth = _choiceWidth(context, [
+      ..._themes.values,
+      ..._languages.values,
+    ], 160);
+    Widget preference(
+      String id,
+      String label,
+      Widget icon,
+      Map<String, String> items,
+    ) => Card(
+      key: ValueKey(id),
+      borderRadius: BorderRadius.circular(6),
+      padding: const EdgeInsets.fromLTRB(16, 8, 20, 8),
+      child: Row(
+        children: [
+          icon,
+          gap(10),
+          Expanded(child: Text(label)),
+          choice(
+            [
+              for (final entry in items.entries)
+                {'value': entry.key, 'label': entry.value},
+            ],
+            model['appearance']?[id] ?? 'Auto',
+            busy
+                ? null
+                : (v) => command('appearance', id: id, args: {'value': v}),
+            width: menuWidth,
+          ),
+        ],
+      ),
+    );
+
     return layout('软件设置', [
       spacing([
-        Expander(
-          key: const PageStorageKey('theme'),
-          leading: const Icon(FluentIcons.brush, size: 16),
-          header: const SizedBox(
-            height: 50,
-            child: Align(alignment: Alignment.centerLeft, child: Text('应用主题')),
-          ),
-          trailing: Text(_themes[theme]!),
-          animationDuration: const Duration(milliseconds: 200),
-          content: RadioGroup<String>(
-            groupValue: theme,
-            onChanged: (v) {
-              if (v != null && !busy) change('theme', v);
-            },
-            child: Wrap(
-              spacing: 28,
-              runSpacing: 10,
-              children: [
-                for (final entry in _themes.entries)
-                  RadioButton<String>(
-                    value: entry.key,
-                    content: Text(entry.value),
-                  ),
-              ],
-            ),
-          ),
+        preference(
+          'theme',
+          '应用主题',
+          const Icon(FluentIcons.brush, size: 16),
+          _themes,
         ),
-        Card(
-          borderRadius: BorderRadius.circular(6),
-          padding: const EdgeInsets.fromLTRB(16, 8, 20, 8),
-          child: Row(
-            children: [
-              glyph(WindowsIcons.locale_language),
-              gap(10),
-              const Expanded(child: Text('语言')),
-              choice(
-                [
-                  for (final entry in _languages.entries)
-                    {'value': entry.key, 'label': entry.value},
-                ],
-                language,
-                busy ? null : (v) => change('language', v),
-                maxWidth: 160,
-              ),
-            ],
-          ),
+        preference(
+          'language',
+          '语言',
+          glyph(WindowsIcons.locale_language),
+          _languages,
         ),
         for (final group in settings.where((s) => s['id'] != 'Notification'))
           settingGroup(group),
