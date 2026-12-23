@@ -329,6 +329,9 @@ class BagelOperation(ZOperation):
 
     def _has_settlement_notice(self) -> bool:
         from src.navigation.bagel import settlement_notice
+        if self._has('标题', '贝果-竞拍卡转化提示'):
+            self.saw_auction_notice = True
+            return True
         return (self._has('标题', '贝果-拟态单质提示')
                 or (pad_driven(self.ctx) and settlement_notice(self, self.last_screenshot) is not None))
 

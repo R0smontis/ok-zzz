@@ -91,6 +91,7 @@ class BagelSafeLedger:
 
     def __init__(self) -> None:
         self.slot_items: dict[int, tuple[str, str, int | None]] = {}
+        self.auction_card_seen = False
         """安全箱格号 -> （类型, 品质, 数量）。"""
         self.slot_values: dict[int, int | None] = {}
         """本局装入安全箱各格的物资价值；键存在且值为 None 表示价值未核实。"""
@@ -113,6 +114,7 @@ class BagelSafeLedger:
             action: 本次动作（fill / stack / swap）；用于确认叠放时累加价值。
             name: 本次拖入物品的 OCR 名称；未读到为 None。
         """
+        self.auction_card_seen = False
         self._pending.append((slot, item))
         self._pending_actions.append(action)
         self._pending_names.append(name)
@@ -175,6 +177,10 @@ class BagelSafeLedger:
         画面显示该格仍有物但类型/品质对不上时不能沿用旧值，也不能直接丢弃
         当 0，标成未知交给退出前守卫。
         """
+        from .vision.item_vision import ITEM_TYPE_EVENT
+        self.auction_card_seen = not self._pending and any(
+            name == ITEM_TYPE_EVENT and quality == 'S' for name, quality, _ in items.values()
+        )
         previous = self.slot_items
         previous_names = self.slot_names
         self.slot_items = dict(items)
@@ -222,6 +228,7 @@ class BagelSafeLedger:
 
     def clear_slot(self, slot: int) -> None:
         """安全箱格已确认空出或物品移回背包：从本局携带账本移除该格。"""
+        self.auction_card_seen = False
         self.slot_items.pop(slot, None)
         self.slot_values.pop(slot, None)
         self.slot_names.pop(slot, None)

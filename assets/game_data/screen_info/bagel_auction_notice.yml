@@ -1,0 +1,24 @@
+screen_id: bagel_auction_notice
+screen_name: 贝果-竞拍卡转化提示
+app_id: bagel
+pc_alt: false
+area_list:
+- area_name: 标题
+  area_type: text
+  id_mark: true
+  pc_rect:
+  - 480
+  - 376
+  - 1000
+  - 428
+  text: 竞拍卡已转化为竞拍硬币
+  lcs_percent: 0.7
+- area_name: 确认
+  area_type: text
+  pc_rect:
+  - 925
+  - 798
+  - 1250
+  - 862
+  text: 确认
+  lcs_percent: 0.7

@@ -7,6 +7,12 @@
  "ended_at": "2026-10-25T23:16:03+08:00",
  "points": [
   {
+   "x": 602,
+   "y": 30,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
    "x": 606,
    "y": 52,
    "layer": "雅努斯幻境/Custom",

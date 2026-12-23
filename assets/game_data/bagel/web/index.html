@@ -1,0 +1,2673 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="">
+<head>
+<meta charset="utf-8">
+<title>贝果路线编辑器</title>
+<script>
+  // 本机服务在返回首页时填入主题，单独打开网页时才使用浏览器偏好。
+  if (!document.documentElement.dataset.theme) {
+    document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+</script>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #eef1f6; --surface: #fff; --panel: #f7f9fc; --bar: #e9eef6; --group: #f0f4f9;
+    --text: #202a36; --secondary: #394f67; --muted: #53667c;
+    --border: #c6d1df; --divider: #dce4ee; --hover-border: #85a9cf;
+    --hover: #eef4fd; --active: #e5f0ff; --selected: #d6e7ff;
+    --accent: #2b6cb0; --accent-hover: #245d99; --on-accent: #fff;
+    --disabled: #758397; --disabled-bg: #f2f5f9; --switch: #9eacbd;
+    --danger: #ae3030; --danger-bg: #fdeceb; --danger-border: #e3b8b8;
+    --info: #365f91; --info-bg: #e8f0fb; --info-border: #b6cce5;
+    --custom: #316c50; --custom-bg: #eef8f3; --custom-border: #b8d9c7;
+    --room: #426e0f; --room-bg: #f2f9e6; --room-border: #9cc463;
+    --warning: #795615; --warning-bg: #fff9eb; --warning-border: #eadcb6;
+    --backdrop: #182a435c; --shadow: #1b345330;
+    --canvas: #e6eaf2; --path: #24579fce; --marker: #cc222d;
+    --spawn: #d6b356; --spawn-border: #85641a; --radius: #88601094;
+    --room-marker: #9bd83f; --number: #112233;
+    --beacon: #2233b4; --electronic: #b65a00; --mechanical: #8436bc; --box: #147840;
+    --door: #146e83; --elevator: #b62556; --keycard: #507e0a; --unknown: #626e7d;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #161a20; --surface: #262d36; --panel: #1e242c; --bar: #222b36; --group: #28323e;
+    --text: #edf2fa; --secondary: #cdd9e7; --muted: #afc0d3;
+    --border: #48596c; --divider: #364252; --hover-border: #779cca;
+    --hover: #324255; --active: #293e55; --selected: #2c4868;
+    --accent: #86bdff; --accent-hover: #abd3ff; --on-accent: #0e223a;
+    --disabled: #8796a9; --disabled-bg: #232b34; --switch: #647388;
+    --danger: #ff9e9e; --danger-bg: #502b31; --danger-border: #99515a;
+    --info: #aad2ff; --info-bg: #243e5a; --info-border: #5078a1;
+    --custom: #90e0b7; --custom-bg: #1e3a32; --custom-border: #427660;
+    --room: #c1e98a; --room-bg: #304023; --room-border: #688b40;
+    --warning: #ffda86; --warning-bg: #413620; --warning-border: #8b6b30;
+    --backdrop: #050a13a8; --shadow: #0007;
+    --canvas: #11151b; --path: #8bc4ffeb; --marker: #ff6868;
+    --spawn: #e5b750; --spawn-border: #ffd378; --radius: #ffd37899;
+    --room-marker: #87c334; --number: #f5f9ff;
+    --beacon: #92a7ff; --electronic: #ffae52; --mechanical: #d597ff; --box: #65df95;
+    --door: #5dddf1; --elevator: #ff81ad; --keycard: #bbeb59; --unknown: #c3ceda;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; }
+  body { display: flex; flex-direction: column; background: var(--page); color: var(--text); font-size: 14px; }
+  #topBar {
+    flex: 0 0 auto; min-height: 52px; display: flex; align-items: center; gap: 8px;
+    padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border);
+  }
+  .top-status {
+    flex: 1 1 0; min-width: 0; margin-left: 8px; color: var(--secondary); font-size: 13px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .top-status.error { color: var(--danger); }
+  .key-hints { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .key-hint-item { display: inline-flex; align-items: center; gap: 4px; }
+  .key-cap {
+    display: inline-flex; align-items: center; justify-content: center; height: 24px;
+    padding: 0 7px; color: var(--text); background: var(--surface);
+    border: 1px solid var(--border); border-bottom: 2px solid var(--hover-border); border-radius: 4px;
+    font-size: 12px; line-height: 1;
+  }
+  .kind-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .key-name { color: var(--secondary); font-size: 12px; white-space: nowrap; }
+  @media (max-width: 1200px) { .key-hints { display: none; } }
+  #workspace { flex: 1 1 auto; display: flex; min-height: 0; }
+  button, input, select { font: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button {
+    border: 1px solid var(--border); background: var(--surface); color: var(--secondary); border-radius: 6px;
+    padding: 5px 11px; cursor: pointer; white-space: nowrap;
+  }
+  button:hover { background: var(--hover); border-color: var(--hover-border); }
+  button:disabled { color: var(--disabled); border-color: var(--divider); background: var(--disabled-bg); cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button.primary:hover { background: var(--accent-hover); }
+  button.primary:disabled { background: var(--disabled-bg); border-color: var(--border); color: var(--disabled); }
+  button.danger { color: var(--danger); border-color: var(--danger-border); }
+  button.danger:hover { background: var(--danger-bg); }
+  button.small { padding: 2px 8px; font-size: 12px; }
+  input, select { border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); padding: 4px 6px; }
+
+  #left { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
+  #mapTabs { display: flex; gap: 8px; align-items: center; padding: 10px 14px; background: var(--bar); border-bottom: 1px solid var(--border); }
+  .mapTab { padding: 5px 16px; border-radius: 16px; font-size: 14px; }
+  .mapTab.active { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  .map-tools { margin-left: auto; display: flex; gap: 5px; }
+  #canvasWrap { flex: 1 1 auto; position: relative; overflow: hidden; background: var(--canvas); cursor: grab; }
+  #canvasWrap.dragging { cursor: grabbing; }
+  canvas { display: block; image-rendering: pixelated; }
+  #hud {
+    flex: 0 0 auto; padding: 6px 14px; border-top: 1px solid var(--border);
+    background: var(--bar); color: var(--secondary); font-size: 13px; line-height: 1.8;
+    pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  #right { flex: 0 0 460px; display: flex; flex-direction: column; border-left: 1px solid var(--border); background: var(--panel); min-height: 0; }
+  .section { display: flex; flex-direction: column; min-height: 0; }
+  #routeSection { flex: 0 0 42%; border-bottom: 1px solid var(--border); }
+  #detailSection { flex: 1 1 auto; }
+  .sectionHead {
+    padding: 10px 14px; font-size: 15px; font-weight: 600; background: var(--bar);
+    border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  }
+  .hint { font-weight: 400; font-size: 13px; color: var(--muted); }
+  #routeList, #detailList { overflow-y: auto; flex: 1 1 auto; min-height: 0; }
+  .empty { padding: 18px 14px; color: var(--muted); font-size: 14px; line-height: 1.7; }
+
+  .group-head { display: flex; gap: 8px; align-items: center; padding: 9px 14px; background: var(--group); border-bottom: 1px solid var(--divider); cursor: pointer; }
+  .group-head:hover { background: var(--hover); }
+  .group-head.active { background: var(--selected); }
+  .group-head .count { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .group-head .problem { color: var(--danger); font-size: 12px; }
+  .group-head .rally-tag { font-size: 11px; color: var(--info); background: var(--info-bg); padding: 1px 5px; border-radius: 3px; }
+  .spawnNumber { width: 20px; height: 20px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 4px; font-size: 11px; color: var(--muted); background: var(--surface); flex: none; }
+  .coord-hint { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .group-route { display: flex; align-items: center; gap: 7px; padding: 8px 14px 8px 42px; border-bottom: 1px solid var(--divider); cursor: pointer; background: var(--surface); }
+  .group-route:hover { background: var(--hover); }
+  .group-route.active { background: var(--active); box-shadow: inset 3px 0 var(--accent); }
+  .group-route .routeName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .group-empty { padding: 8px 14px 8px 42px; color: var(--muted); font-size: 13px; background: var(--surface); border-bottom: 1px solid var(--divider); }
+  .badge { font-size: 11px; border-radius: 4px; line-height: 18px; padding: 0 5px; border: 1px solid var(--info-border); background: var(--info-bg); color: var(--info); flex: none; }
+  .badge.custom { background: var(--custom-bg); color: var(--custom); border-color: var(--custom-border); }
+  .badge.keycard { background: var(--room-bg); color: var(--room); border-color: var(--room-border); max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .spawnNumber.room { border-color: var(--room-border); color: var(--room); background: var(--room-bg); }
+  .switch { display: flex; align-items: center; cursor: pointer; flex: none; }
+  .switch input { width: 30px; height: 16px; appearance: none; padding: 0; position: relative; border-radius: 20px; background: var(--switch); cursor: pointer; border: 0; margin: 0; }
+  .switch input:before { content: ''; position: absolute; width: 12px; height: 12px; left: 2px; top: 2px; border-radius: 50%; background: var(--on-accent); transition: left .15s; }
+  .switch input:checked { background: var(--accent); }
+  .switch input:checked:before { left: 16px; }
+  .switch input:disabled { opacity: .5; cursor: default; }
+
+  .route-summary { display: flex; align-items: center; gap: 9px; padding: 9px 14px; border-bottom: 1px solid var(--divider); background: var(--surface); }
+  .route-summary strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .route-summary .sub { font-size: 12px; color: var(--muted); }
+  .row { display: flex; align-items: center; gap: 10px; padding: 7px 14px; border-bottom: 1px solid var(--divider); cursor: pointer; }
+  .row:hover { background: var(--hover); }
+  .row.selected { background: var(--selected); box-shadow: inset 3px 0 var(--accent); }
+  .row .dot { width: 12px; height: 12px; border-radius: 50%; flex: 0 0 auto; }
+  .row .order { flex: 0 0 26px; color: var(--muted); font-size: 13px; text-align: right; }
+  .row .kind-label { flex: 1 1 auto; font-size: 14px; }
+  .row select { flex: 1 1 auto; min-width: 0; font-size: 14px; padding: 2px 4px; }
+  .row .coord { flex: 0 0 auto; color: var(--secondary); font-size: 14px; font-variant-numeric: tabular-nums; }
+  .row .layer-tag { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
+  .row.dim, .row.dim .coord, .row.dim select { color: var(--muted); }
+  .row.dim select, .row.dim button { background: var(--group); }
+  .row.dim .dot { opacity: 0.55; }
+  .map-tools .located { align-self: center; font-size: 12px; color: var(--secondary); user-select: text; font-variant-numeric: tabular-nums; }
+  .map-tools button.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .floor-tabs { display: flex; gap: 5px; padding-left: 10px; border-left: 1px solid var(--border); }
+  .floor-tabs button.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  #nodeForm select.layerSelect { font-size: 13px; }
+  .first-mark { font-size: 11px; color: var(--warning); margin-left: 4px; }
+  .node-form { margin: 0; min-width: 0; padding: 10px 14px; border: 0; border-top: 1px solid var(--border); background: var(--group); display: flex; flex-direction: column; gap: 8px; }
+  .node-form:empty { display: none; }
+  .node-form .line { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--secondary); }
+  .node-form input[type=number] { width: 80px; }
+  .node-form .elevOption { flex: 1 1 auto; min-width: 0; }
+  .save-bar { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding: 8px 14px; border-top: 1px solid var(--divider); background: var(--panel); }
+  .save-bar span { font-size: 13px; color: var(--muted); margin-right: auto; }
+  .save-bar span.dirty { color: var(--warning); }
+
+  #pointMenu {
+    position: fixed; z-index: 20; display: none; min-width: 168px; padding: 6px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    box-shadow: 0 8px 22px var(--shadow);
+  }
+  #pointMenu .item { padding: 8px 14px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+  #pointMenu .item:hover { background: var(--hover); }
+  #pointMenu .item.danger { color: var(--danger); }
+  #pointMenu .item.danger:hover { background: var(--danger-bg); }
+  #pointMenu .item.disabled { color: var(--disabled); cursor: default; }
+  #pointMenu .item.disabled:hover { background: transparent; }
+  #pointMenu .sep { height: 1px; margin: 5px 3px; background: var(--divider); }
+
+  .modal-backdrop { position: fixed; inset: 0; z-index: 40; background: var(--backdrop); display: flex; align-items: center; justify-content: center; }
+  .modal-backdrop[hidden] { display: none; }
+  .modal { width: 480px; max-height: 86vh; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 18px 70px var(--shadow); padding: 22px 24px; }
+  .modal.wide { width: 900px; }
+  .modal h2 { font-size: 18px; font-weight: 600; margin: 0 0 8px; }
+  .modal p { font-size: 13px; color: var(--muted); line-height: 1.8; margin: 0; }
+  .modal label.field { display: block; font-size: 13px; color: var(--secondary); margin-top: 16px; }
+  .modal label.field input, .modal label.field select { display: block; width: 100%; margin-top: 6px; padding: 8px; }
+  .modal label.check { display: flex; gap: 8px; align-items: center; margin-top: 14px; font-size: 13px; color: var(--secondary); }
+  .modal .note { padding: 10px 12px; font-size: 13px; background: var(--warning-bg); border: 1px solid var(--warning-border); color: var(--warning); border-radius: 5px; margin-top: 14px; line-height: 1.7; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+  .form-error { color: var(--danger); min-height: 18px; font-size: 13px; margin-top: 8px; }
+  .manager-head { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 14px; }
+  .manager-tools { display: flex; gap: 8px; margin-bottom: 12px; align-items: center; font-size: 13px; color: var(--muted); }
+  .manager-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .manager-table th { padding: 8px; text-align: left; background: var(--group); color: var(--muted); font-weight: 500; white-space: nowrap; }
+  .manager-table td { padding: 8px; border-bottom: 1px solid var(--divider); vertical-align: middle; }
+  .manager-table td.name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .manager-table .actions { display: flex; gap: 5px; }
+  .toast { position: fixed; left: 50%; bottom: 60px; transform: translateX(-50%); background: var(--surface); border: 1px solid var(--info-border); color: var(--info); border-radius: 7px; padding: 9px 16px; z-index: 60; box-shadow: 0 6px 22px var(--shadow); max-width: 680px; font-size: 13px; }
+  .toast.error { color: var(--danger); border-color: var(--danger-border); }
+  .toast[hidden] { display: none; }
+</style>
+</head>
+<body>
+<header id="topBar">
+  <button id="btnCreate" class="primary">新增路线</button>
+  <button id="btnBackup">导出路线</button>
+  <button id="btnManage">路线管理</button>
+  <span id="topStatus" class="top-status" title="载入中…">载入中…</span>
+</header>
+<div id="workspace">
+<div id="left">
+  <div id="mapTabs"></div>
+  <div id="canvasWrap"><canvas id="map"></canvas></div>
+  <div id="hud">载入中…</div>
+</div>
+<div id="right">
+  <div class="section" id="routeSection">
+    <div class="sectionHead"><span>出生点与路线</span><span class="hint" id="routeCount"></span></div>
+    <div id="routeList"></div>
+  </div>
+  <div class="section" id="detailSection">
+    <div class="sectionHead"><span>路线内容</span><span class="hint" id="detailHint"></span></div>
+    <div id="routeSummary"></div>
+    <div id="detailList"></div>
+    <fieldset id="nodeForm" class="node-form"></fieldset>
+    <div class="save-bar"><span id="saveStatus"></span><button id="undoButton" class="small" title="撤销" disabled>撤销</button><button id="redoButton" class="small" title="重做" disabled>重做</button><button id="saveButton" class="primary" disabled>保存</button></div>
+  </div>
+</div>
+</div>
+<div id="pointMenu"></div>
+<div id="modalBackdrop" class="modal-backdrop" hidden><div class="modal" id="modal" role="dialog" aria-modal="true"></div></div>
+<div id="toast" class="toast" role="status" hidden></div>
+<script>
+// 节点、列表和键位提示共用 CSS 色表。具体容器沿用所属类型的颜色。
+const KIND_COLORS = {
+  extract: 'door', lost_item: 'box',
+  beacon: 'beacon',
+  electronic_safe: 'electronic',
+  electronic_safe_optional: 'electronic',
+  mechanical_safe: 'mechanical',
+  mechanical_safe_optional: 'mechanical',
+  data_chassis: 'mechanical',
+  box: 'box',
+  cardboard_box: 'box',
+  crate: 'box',
+  trash_can: 'box',
+  medical_station: 'box',
+  suitcase: 'box',
+  handbag: 'box',
+  cabinet: 'box',
+  briefcase: 'box',
+  weapon_box: 'box',
+  toolbox: 'box',
+  file_cabinet: 'box',
+  locker: 'box',
+  door: 'door',
+  elevator: 'elevator',
+  keycard_door: 'keycard'
+};
+
+function kindColor(kind) {
+  return KIND_COLORS[kind] || 'unknown';
+}
+
+// Canvas 不能直接解析 var()，只在首屏和切换主题时读取颜色。
+function readCanvasColors() {
+  const css = getComputedStyle(document.documentElement);
+  const names = [
+    'page', 'surface', 'canvas', 'path', 'marker', 'number', 'spawn', 'spawn-border', 'radius',
+    'room-bg', 'room-marker', 'warning', 'warning-bg', 'warning-border', 'secondary', 'border',
+    'unknown', ...new Set(Object.values(KIND_COLORS))
+  ];
+  return Object.fromEntries(names.map(name => [name, css.getPropertyValue('--' + name).trim()]));
+}
+
+let colors = readCanvasColors();
+
+function applyTheme(theme) {
+  const root = document.documentElement;
+  if ((theme !== 'light' && theme !== 'dark') || root.dataset.theme === theme) return;
+  root.dataset.theme = theme;
+  colors = readCanvasColors();
+  // 保留视野、表单焦点和编辑状态，仅替换底图缓存并重绘。
+  if (mapsReady) buildMapComposites();
+  draw();
+}
+
+const KIND_LABELS = {
+  extract: '撤离点', lost_item: '小拾遗',
+  beacon: '途径点',
+  electronic_safe: '电子保险箱',
+  electronic_safe_optional: '电子保险箱（概率出现）',
+  mechanical_safe: '机械保险箱',
+  mechanical_safe_optional: '机械保险箱（概率出现）',
+  data_chassis: '数据机箱',
+  box: '普通箱子',
+  cardboard_box: '纸箱',
+  crate: '板条箱',
+  trash_can: '垃圾桶',
+  medical_station: '医疗站',
+  suitcase: '行李箱',
+  handbag: '提包',
+  cabinet: '单斗柜',
+  briefcase: '公文包',
+  weapon_box: '武备箱',
+  toolbox: '工具箱',
+  file_cabinet: '文件柜',
+  locker: '储物柜',
+  door: '门',
+  elevator: '电梯',
+  keycard_door: '房卡门'
+};
+// 路线内容的类型下拉按组排列；具体容器类别归在所属容器分组下面。
+const KIND_GROUPS = [
+  { label: '', kinds: ['beacon', 'lost_item', 'extract'] },
+  { label: '电子保险箱', kinds: ['electronic_safe', 'electronic_safe_optional'] },
+  { label: '机械保险箱', kinds: ['mechanical_safe', 'mechanical_safe_optional', 'data_chassis'] },
+  { label: '普通箱子', kinds: ['box', 'cardboard_box', 'crate', 'trash_can', 'medical_station', 'suitcase', 'handbag', 'cabinet',
+    'briefcase', 'weapon_box', 'toolbox', 'file_cabinet', 'locker'] },
+  { label: '', kinds: ['door', 'elevator', 'keycard_door'] }
+];
+// 漏进分组的类型追加在末尾：新增类型时忘了改这里，下拉框也不会丢掉当前类型。
+const GROUPED_KINDS = new Set(KIND_GROUPS.flatMap(group => group.kinds));
+const UNGROUPED_KINDS = Object.keys(KIND_LABELS).filter(kind => !GROUPED_KINDS.has(kind));
+
+// 网页只负责显示和收集操作；路线文件与开启选择都由 Python 校验后写入。
+const state = {
+  layers: [],
+  byName: {},
+  images: {},
+  maps: {},
+  activeMap: null,
+  spawns: [],
+  rooms: [],
+  // 房间入口当作特殊锚点，与出生点共用分组、地图标记和点选；标识带 keycard_room: 前缀。
+  roomAnchors: [],
+  routes: [],
+  activeSpawnId: null,
+  selectedKey: null,
+  // 自定义路线的节点草稿：修改先进草稿，保存成功后才算已保存。
+  draft: null,
+  saving: false,
+  scale: 1,
+  offsetX: 0,
+  offsetY: 0,
+  autoFit: true,
+  dragging: false,
+  dragStart: null,
+  recording: false,
+  livePoints: [],
+  livePosition: null,
+  trial: false,
+  dragPoint: -1,
+  dragMoved: false,
+  insertAfter: -1,
+  mouseMap: null,
+  selectedPoint: -1,
+  manageFilter: 'all',
+  // 撤销与重做：只记当前草稿的点位快照，换路线或放弃修改时清空。
+  history: null,
+  // 拖点：按下时的鼠标位置与点原坐标；移动超过阈值才算拖动。
+  dragOrigin: null,
+  // 按下时命中的全部点（按距离排序），以及按下前它们里是否已有选中点。
+  pressHits: [],
+  pressWasSelected: false,
+  // 连续微调同一个点时合并成一步撤销。
+  lastNudge: null,
+  // 光标所在的全局坐标，显示在状态行。
+  hoverMap: null,
+  // 工具栏「定位」得到的角色位置：{ layer, x, y }，工具栏显示坐标，地图上画一个标记。
+  located: null,
+  // 工具栏「定位」开关：打开后持续定位，直到再点一下或出错。
+  tracking: false,
+  // 本次打开开关后是否已经把视野移到角色位置。
+  trackCentered: false,
+  // 只看当前层开关。当前层是选中点所在的层；取消选中后沿用上一次的层。
+  followLayer: false,
+  currentLayer: null,
+  // 只看一层时，把保留透明区域的分层画布盖在当前楼层的底图上。
+  layerCanvases: {},
+  // 当前楼层。分层没写楼层的地图只有一个楼层，名字为空串。
+  activeFloor: '',
+  // 上一次按选中节点切楼层时的「路线#节点#分层」，选中节点变了才再切。
+  floorSyncKey: ''
+};
+
+const POINT_HIT_RADIUS = 12;
+// 点选点位的命中半径（屏幕像素）。
+
+const LINE_HIT_RADIUS = 7;
+// 点选连线的命中半径（屏幕像素）。
+
+const SPAWN_HIT_RADIUS = 14;
+// 点选出生点标记的命中半径（屏幕像素）。
+
+const MAX_SCALE = 32;
+// 最大缩放：每个地图像素 32 屏幕像素。室内房间只有几十个地图像素宽，
+// 相距 1px 的点要放到这个倍数才分得开。
+
+const DRAG_THRESHOLD = 4;
+// 按下节点后鼠标移动超过这么多屏幕像素才算拖动，避免点一下就把点带偏。
+
+const HISTORY_LIMIT = 100;
+// 撤销最多记这么多步。
+
+const NUDGE_MERGE_MS = 1000;
+// 连续微调同一个点、两次间隔不超过这个毫秒数时，合并成一步撤销。
+
+const canvas = document.getElementById('map');
+const ctx = canvas.getContext('2d');
+const wrap = document.getElementById('canvasWrap');
+const hud = document.getElementById('hud');
+
+// ---------- 与本机 HTTP / SSE 服务通信 ----------
+
+const AUTH_TOKEN = new URLSearchParams(window.location.search).get('token') || '';
+const CMD_ENDPOINTS = {
+  create: '/api/routes',
+  save: '/api/routes/save',
+  copy: '/api/routes/copy',
+  rename: '/api/routes/rename',
+  delete: '/api/routes/delete',
+  activate: '/api/routes/activate',
+  activate_keycard: '/api/routes/activate-keycard',
+  validate: '/api/routes/validate'
+};
+let eventSource = null;
+let serverClosed = false;
+let initialSynced = false;
+let stoppingRecord = false;
+
+function setTopStatus(text, isError) {
+  const el = document.getElementById('topStatus');
+  if (!el) return;
+  const content = text || '就绪';
+  el.textContent = content;
+  el.title = content;
+  el.classList.toggle('error', !!isError);
+}
+
+function syncTopBar() {
+  const busy = serverClosed || state.recording || state.trial;
+  document.getElementById('btnCreate').disabled = busy;
+  document.getElementById('btnManage').disabled = busy;
+}
+
+// 发一条命令给本机 HTTP 接口，同步应用返回快照后再把结果交给调用方。
+async function call(cmd, payload) {
+  if (!AUTH_TOKEN) {
+    notify('缺少访问令牌，请从设置页重新打开路线编辑器。', true);
+    return { ok: false, message: '缺少访问令牌', data: null };
+  }
+  if (serverClosed) {
+    notify('主程序已关闭路线编辑器服务，请从设置页重新打开。', true);
+    return { ok: false, message: '服务已关闭', data: null };
+  }
+  const endpoint = CMD_ENDPOINTS[cmd];
+  if (!endpoint) {
+    notify('不支持的命令：' + cmd, true);
+    return { ok: false, message: '不支持的命令', data: null };
+  }
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Bagel-Token': AUTH_TOKEN
+      },
+      body: JSON.stringify(payload || {})
+    });
+    const result = await resp.json().catch(() => ({
+      ok: false,
+      message: '服务返回异常（HTTP ' + resp.status + '）',
+      data: null
+    }));
+    if (result && result.snapshot) {
+      window.bagelEditor.setData(result.snapshot);
+    }
+    const ok = !!(resp.ok && result && result.ok);
+    const message = (result && result.message) || '';
+    if (message) {
+      setTopStatus(message, !ok);
+      // 单次定位成功后还要校验草稿和地图，由 locatePoint 合并提示。
+      if (!ok || cmd !== 'locate') notify(message, !ok);
+    }
+    return { ok, message, data: result && result.data !== undefined ? result.data : null };
+  } catch (error) {
+    const message = '无法连接本机路线编辑器服务，请确认ok-zzz 仍在运行';
+    setTopStatus(message, true);
+    notify(message, true);
+    return { ok: false, message, data: null };
+  }
+}
+
+let toastTimer = null;
+function notify(text, error) {
+  const el = document.getElementById('toast');
+  el.textContent = text;
+  el.classList.toggle('error', !!error);
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 3500);
+}
+
+const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => (
+  { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+));
+const clone = (value) => JSON.parse(JSON.stringify(value));
+
+// ---------- 数据查询 ----------
+
+function routeKey(route) { return route.source + ':' + route.route_id; }
+function routeByKey(key) { return state.routes.find(r => routeKey(r) === key) || null; }
+const ROOM_PREFIX = 'keycard_room:';
+// 房间入口锚点的标识前缀，与 Python 侧 room_anchor_id 一致。
+
+function isRoomAnchor(id) { return typeof id === 'string' && id.startsWith(ROOM_PREFIX); }
+function getRoom(id) { return state.rooms.find(r => r.room_id === id) || null; }
+function getSpawn(id) {
+  return state.spawns.find(s => s.spawn_id === id) || state.roomAnchors.find(s => s.spawn_id === id) || null;
+}
+// 地图上的全部锚点：出生点在前，房间入口在后。
+function spawnsOnMap(mid) { return state.spawns.concat(state.roomAnchors).filter(s => s.map_id === mid); }
+// 只取真实出生点，供「绑定出生点」下拉框使用。
+function realSpawnsOnMap(mid) { return state.spawns.filter(s => s.map_id === mid); }
+function isRoomSegment(r) { return !!r.keycard && r.keycard.segment === 'room'; }
+// 路线在列表里归哪一组：房间段归房间入口，其余归绑定的出生点（入口段也在出生点下）。
+function groupIdOf(r) { return isRoomSegment(r) ? ROOM_PREFIX + r.keycard.room : r.spawn_id; }
+function routesForSpawn(id) { return state.routes.filter(r => groupIdOf(r) === id); }
+function activeRouteOf(id) { return routesForSpawn(id).find(r => r.active) || null; }
+// 与 route 争同一个开启位置的路线：跑刀看出生点；房间段看房间；入口段看房间加出生点。
+function slotPeers(route) {
+  if (!route.keycard) return state.routes.filter(r => !r.keycard && r.spawn_id === route.spawn_id);
+  return state.routes.filter(r => r.keycard && r.keycard.room === route.keycard.room
+    && r.keycard.segment === route.keycard.segment && (isRoomSegment(route) || r.spawn_id === route.spawn_id));
+}
+// 开启位置的中文描述，用于提示文案。
+function slotName(route) {
+  if (!route.keycard) { const s = getSpawn(route.spawn_id); return s ? s.name : route.spawn_id; }
+  const room = getRoom(route.keycard.room);
+  const roomName = room ? room.name : route.keycard.room;
+  if (isRoomSegment(route)) return roomName + '的房间段';
+  const s = getSpawn(route.spawn_id);
+  return (s ? s.name : route.spawn_id) + '去' + roomName + '的入口段';
+}
+function segmentBadge(r) {
+  if (!r.keycard) return '';
+  const room = getRoom(r.keycard.room);
+  return isRoomSegment(r) ? '房间段' : '入口段 · ' + (room ? room.name : r.keycard.room);
+}
+function activateCall(route, enabled) {
+  const ref = enabled ? { source: route.source, route_id: route.route_id } : null;
+  if (!route.keycard) return call('activate', { spawn_id: route.spawn_id, ref });
+  return call('activate_keycard', {
+    room_id: route.keycard.room, spawn_id: isRoomSegment(route) ? null : route.spawn_id, ref,
+  });
+}
+function savedRoute() { return state.selectedKey ? routeByKey(state.selectedKey) : null; }
+
+// 当前显示的路线：自定义路线显示草稿，默认路线显示已保存数据。
+function shownRoute() {
+  const saved = savedRoute();
+  if (!saved) return null;
+  if (state.draft && state.draft.key === routeKey(saved)) {
+    return Object.assign({}, saved, { points: state.draft.points });
+  }
+  return saved;
+}
+
+function isCustom(route) { return !!route && route.source === 'custom'; }
+
+function busyReason() {
+  if (state.recording) return '正在录制，请先停止录制';
+  if (state.trial) return '正在校验，请等校验结束';
+  return '';
+}
+
+function canEdit() {
+  return isCustom(savedRoute()) && !busyReason();
+}
+
+function hasUnsavedEdits() {
+  const saved = savedRoute();
+  if (!isCustom(saved) || !state.draft || state.draft.key !== routeKey(saved)) return false;
+  return JSON.stringify(state.draft.points) !== JSON.stringify(saved.points);
+}
+
+// keepHistory：保存成功后重建草稿时保留撤销记录，撤销会让草稿重新变成未保存。
+function resetDraft(keepHistory) {
+  const saved = savedRoute();
+  state.draft = isCustom(saved) ? { key: routeKey(saved), points: clone(saved.points), revision: 0 } : null;
+  if (!keepHistory || !state.draft || !state.history || state.history.key !== state.draft.key) state.history = null;
+  state.lastNudge = null;
+}
+
+// ---------- 撤销与重做 ----------
+
+function historyOfDraft() {
+  const key = state.draft ? state.draft.key : null;
+  if (!state.history || state.history.key !== key) state.history = { key, undo: [], redo: [] };
+  return state.history;
+}
+
+// 改草稿之前调用：记下改之前的点位。新的修改会清空重做记录。
+function recordHistory() {
+  if (!state.draft) return;
+  const h = historyOfDraft();
+  h.undo.push(clone(state.draft.points));
+  if (h.undo.length > HISTORY_LIMIT) h.undo.shift();
+  h.redo = [];
+  state.lastNudge = null;
+}
+
+function canUndo() { return canEdit() && !!state.draft && historyOfDraft().undo.length > 0; }
+function canRedo() { return canEdit() && !!state.draft && historyOfDraft().redo.length > 0; }
+
+function undoEdit() {
+  if (!canUndo()) return;
+  const h = historyOfDraft();
+  h.redo.push(clone(state.draft.points));
+  state.draft.points = h.undo.pop();
+  state.lastNudge = null;
+  if (state.selectedPoint >= state.draft.points.length) state.selectedPoint = -1;
+  afterEdit();
+}
+
+function redoEdit() {
+  if (!canRedo()) return;
+  const h = historyOfDraft();
+  h.undo.push(clone(state.draft.points));
+  state.draft.points = h.redo.pop();
+  state.lastNudge = null;
+  if (state.selectedPoint >= state.draft.points.length) state.selectedPoint = -1;
+  afterEdit();
+}
+
+function nextName(base) {
+  const names = new Set(state.routes.map(r => r.name));
+  if (!names.has(base)) return base;
+  let index = 2;
+  while (names.has(base + index)) index += 1;
+  return base + index;
+}
+
+// ---------- 未保存修改的保护 ----------
+
+// 有未保存的节点修改时，先让用户选择保存、放弃或取消，再执行 next。
+function guardUnsaved(next) {
+  if (state.saving) { notify('正在保存，请等保存完成后再操作'); return; }
+  if (!hasUnsavedEdits()) { next(); return; }
+  const route = savedRoute();
+  showModal(
+    '<h2>有未保存的修改</h2><p>「' + escapeHtml(route.name) + '」的节点修改还没有保存。</p>'
+    + '<div class="modal-actions"><button id="draftCancel">取消</button>'
+    + '<button id="draftDiscard">不保存</button>'
+    + '<button class="primary" id="draftSave">保存并继续</button></div>'
+  );
+  document.getElementById('draftCancel').onclick = closeModal;
+  document.getElementById('draftDiscard').onclick = () => {
+    closeModal();
+    resetDraft();
+    state.selectedPoint = -1;
+    renderAll();
+    next();
+  };
+  document.getElementById('draftSave').onclick = async () => {
+    closeModal();
+    if (await saveDraft()) next();
+  };
+}
+
+async function saveDraft() {
+  if (state.saving) return false;
+  if (!hasUnsavedEdits()) return true;
+  if (!canEdit()) return false;
+  const draft = state.draft;
+  const revision = draft.revision;
+  state.saving = true;
+  const form = document.getElementById('nodeForm');
+  form.disabled = true;
+  try {
+    const result = await call('save', { route_id: savedRoute().route_id, points: draft.points });
+    if (!result.ok || state.draft !== draft) return false;
+    if (draft.revision !== revision) {
+      notify('已保存提交时的节点，当前草稿仍可继续编辑');
+      return false;
+    }
+    resetDraft(true);
+    renderAll();
+    return true;
+  } finally {
+    state.saving = false;
+    form.disabled = false;
+  }
+}
+
+function selectSpawn(id, focus) {
+  const spawn = getSpawn(id);
+  if (!spawn) return;
+  const route = activeRouteOf(id) || routesForSpawn(id)[0] || null;
+  const mapChanged = state.activeMap !== spawn.map_id;
+  state.activeMap = spawn.map_id;
+  state.activeSpawnId = id;
+  state.selectedKey = route ? routeKey(route) : null;
+  state.selectedPoint = -1;
+  state.insertAfter = -1;
+  resetDraft();
+  state.activeFloor = defaultFloor();
+  renderAll();
+  if (mapChanged || focus) focusRoute();
+}
+
+function selectRoute(key) {
+  const route = routeByKey(key);
+  if (!route) return;
+  const spawn = getSpawn(groupIdOf(route));
+  const mapChanged = spawn && state.activeMap !== spawn.map_id;
+  if (spawn) state.activeMap = spawn.map_id;
+  state.activeSpawnId = groupIdOf(route);
+  state.selectedKey = key;
+  state.selectedPoint = -1;
+  state.currentLayer = null;
+  state.insertAfter = -1;
+  resetDraft();
+  state.activeFloor = defaultFloor();
+  renderAll();
+  focusRoute();
+  if (mapChanged) renderMapTabs();
+}
+
+function selectMap(mid) {
+  if (!state.maps[mid] || state.activeMap === mid) return;
+  if (state.recording) { notify('录制中不能切换地图'); return; }
+  guardUnsaved(() => {
+    state.activeMap = mid;
+    state.currentLayer = null;
+    const first = spawnsOnMap(mid)[0];
+    state.activeSpawnId = first ? first.spawn_id : null;
+    const route = first ? (activeRouteOf(first.spawn_id) || routesForSpawn(first.spawn_id)[0]) : null;
+    state.selectedKey = route ? routeKey(route) : null;
+    state.selectedPoint = -1;
+    state.insertAfter = -1;
+    resetDraft();
+    state.activeFloor = defaultFloor();
+    state.autoFit = true;
+    fitMap();
+    renderAll();
+  });
+}
+
+// ---------- 地图 ----------
+
+function layerKey(layer) { return layer.map_id + '/' + layer.name; }
+
+function resizeCanvas() {
+  const rect = wrap.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+  canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+  canvas.style.width = rect.width + 'px';
+  canvas.style.height = rect.height + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (state.autoFit && state.activeMap) fitMap();
+  draw();
+}
+
+function loadImage(layer) {
+  const key = layerKey(layer);
+  if (state.images[key]) return Promise.resolve(state.images[key]);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => { state.images[key] = img; resolve(img); };
+    img.onerror = () => { state.images[key] = null; resolve(null); };
+    img.src = 'assets/game_data/map_locator/' + layer.image;
+  });
+}
+
+// 分层所属楼层；没写楼层的分层归到名字为空串的唯一楼层。
+function floorOf(layerName) {
+  const layer = state.byName[layerName];
+  return layer && layer.floor ? layer.floor : '';
+}
+
+// 把同一张地图、同一楼层的分块按 origin 贴到一块离屏画布上，每个楼层一张，
+// 不同楼层平面上重叠，不能叠在一起画。所有楼层的画布同尺寸、同原点，坐标换算不分楼层。
+// 每次都从 state.images 的原图生成两套缓存，避免反复处理已反相的像素。
+function buildMapComposites() {
+  const groups = {};
+  state.layers.forEach(l => {
+    if (!groups[l.map_id]) groups[l.map_id] = [];
+    groups[l.map_id].push(l);
+  });
+  state.maps = {};
+  state.layerCanvases = {};
+  Object.keys(groups).forEach(mid => {
+    const items = groups[mid];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    items.forEach(l => {
+      const img = state.images[layerKey(l)];
+      if (!img) return;
+      x0 = Math.min(x0, l.origin[0]);
+      y0 = Math.min(y0, l.origin[1]);
+      x1 = Math.max(x1, l.origin[0] + img.width);
+      y1 = Math.max(y1, l.origin[1] + img.height);
+    });
+    if (!isFinite(x0)) return;
+    const floors = {};
+    const floorBounds = {};
+    items.forEach(l => {
+      const img = state.images[layerKey(l)];
+      if (!img) return;
+      const floor = l.floor || '';
+      if (!floors[floor]) {
+        const c = document.createElement('canvas');
+        c.width = x1 - x0;
+        c.height = y1 - y0;
+        c.getContext('2d').imageSmoothingEnabled = false;
+        floors[floor] = c;
+        floorBounds[floor] = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+      }
+      floors[floor].getContext('2d').drawImage(img, l.origin[0] - x0, l.origin[1] - y0);
+      const b = floorBounds[floor];
+      b.x0 = Math.min(b.x0, l.origin[0]);
+      b.y0 = Math.min(b.y0, l.origin[1]);
+      b.x1 = Math.max(b.x1, l.origin[0] + img.width);
+      b.y1 = Math.max(b.y1, l.origin[1] + img.height);
+    });
+    Object.values(floors).forEach(c => styleMap(c, false));
+    // floorNames 按清单里首次出现的顺序排。
+    state.maps[mid] = { mapId: mid, x0, y0, x1, y1, floors, floorBounds, floorNames: Object.keys(floors), layers: items };
+    items.forEach(l => {
+      const img = state.images[layerKey(l)];
+      if (!img) return;
+      const lc = document.createElement('canvas');
+      lc.width = img.width;
+      lc.height = img.height;
+      const lcc = lc.getContext('2d');
+      lcc.imageSmoothingEnabled = false;
+      lcc.drawImage(img, 0, 0);
+      // 透明区保持透明：盖在压淡的楼层底图上时，这一层没有底图的地方仍能看到同楼层别的分层。
+      styleMap(lc, true);
+      state.layerCanvases[layerKey(l)] = lc;
+    });
+  });
+}
+
+// ---------- 工具栏定位 ----------
+
+// 定位结果的文字，显示和复制用同一段。
+function locatedText() {
+  const l = state.located;
+  return l ? '(' + l.x + ', ' + l.y + ') ' + l.layer : '';
+}
+
+function floorsOfMap(mid) {
+  const m = state.maps[mid];
+  return m ? m.floorNames : [];
+}
+
+// 分层在当前地图的当前楼层上。地图只显示当前楼层的底图、节点、连线和出生点。
+function onShownFloor(layerName) {
+  const layer = state.byName[layerName];
+  return !!layer && layer.map_id === state.activeMap && floorOf(layerName) === state.activeFloor;
+}
+
+// 分层在当前地图、但不在当前楼层上。节点列表里这些行变淡。
+function onOtherFloor(layerName) {
+  const layer = state.byName[layerName];
+  return !!layer && layer.map_id === state.activeMap && floorOf(layerName) !== state.activeFloor;
+}
+
+// 切到分层所在的楼层；分层不在当前地图上时不动。
+function showFloorOf(layerName) {
+  const layer = state.byName[layerName];
+  if (layer && layer.map_id === state.activeMap) state.activeFloor = floorOf(layerName);
+}
+
+// 跟到分层所在的楼层（录制、校验、持续定位跟着角色走）；楼层变了重画工具栏。
+function followFloor(layerName) {
+  const before = state.activeFloor;
+  showFloorOf(layerName);
+  if (state.activeFloor !== before && mapsReady) renderMapTabs();
+}
+
+// 进地图或换路线时的楼层：路线在本图的第一个点所在楼层，没有就取出生点所在楼层，再没有取第一个楼层。
+function defaultFloor() {
+  const route = shownRoute();
+  const first = route ? route.points.find(p => onActiveMap(p.layer)) : null;
+  if (first) return floorOf(first.layer);
+  const spawn = getSpawn(state.activeSpawnId);
+  if (spawn && onActiveMap(spawn.layer)) return floorOf(spawn.layer);
+  return floorsOfMap(state.activeMap)[0] || '';
+}
+
+// 分层在当前地图上，不管楼层。
+function onActiveMap(layerName) {
+  const layer = state.byName[layerName];
+  return !!layer && layer.map_id === state.activeMap;
+}
+
+// 校正当前楼层：选中节点（或它的分层）变了就跟到它的楼层；当前楼层不在本图上时取默认楼层。
+// 楼层变了会重画工具栏。
+function syncFloor() {
+  const floors = floorsOfMap(state.activeMap);
+  const before = state.activeFloor;
+  const route = shownRoute();
+  const p = route && state.selectedPoint >= 0 ? route.points[state.selectedPoint] : null;
+  const key = p ? state.selectedKey + '#' + state.selectedPoint + '#' + p.layer : '';
+  if (key !== state.floorSyncKey) {
+    state.floorSyncKey = key;
+    if (p) showFloorOf(p.layer);
+  }
+  if (!floors.includes(state.activeFloor)) state.activeFloor = defaultFloor();
+  if (state.activeFloor !== before && mapsReady) renderMapTabs();
+}
+
+// 点楼层页签：选中节点不在这个楼层时取消选中，免得马上又跟回去。
+function selectFloor(floor) {
+  if (floor === state.activeFloor) return;
+  state.activeFloor = floor;
+  const route = shownRoute();
+  const p = route && state.selectedPoint >= 0 ? route.points[state.selectedPoint] : null;
+  if (p && !onShownFloor(p.layer)) {
+    state.selectedPoint = -1;
+    hidePointMenu();
+  }
+  state.floorSyncKey = '';
+  if (state.currentLayer && !onShownFloor(state.currentLayer)) state.currentLayer = null;
+  state.autoFit = true;
+  fitMap();
+  renderAll();
+}
+
+// ---------- 只看当前层 ----------
+
+// 开关打开时生效的当前层：选中点所在的层；没有选中点时沿用上一次的层。
+// 不在当前地图当前楼层上的层不生效。
+function focusedLayer() {
+  if (!state.followLayer) return null;
+  const route = shownRoute();
+  const p = route && state.selectedPoint >= 0 ? route.points[state.selectedPoint] : null;
+  if (p && onShownFloor(p.layer)) state.currentLayer = p.layer;
+  return state.currentLayer && onShownFloor(state.currentLayer) ? state.currentLayer : null;
+}
+
+// 完整分层名去掉地图前缀，用于界面显示。
+function shortLayer(name) {
+  const layer = state.byName[name];
+  return layer ? layer.name : name;
+}
+
+function toggleFollowLayer() {
+  state.followLayer = !state.followLayer;
+  renderAll();
+}
+
+// 只看当前层时，别的层的节点和连线变淡。
+function onFocusedLayer(layerName) {
+  const focus = focusedLayer();
+  return !focus || layerName === focus;
+}
+
+// 当前地图的分层，按清单顺序。
+function layersOfMap(mid) {
+  return state.layers.filter(l => l.map_id === mid && state.images[layerKey(l)]);
+}
+
+// 原图是深底浅线，只有亮色需要反相。楼层合图补底色，分块保留透明区。
+function styleMap(canvas, keepTransparent) {
+  const { width, height } = canvas;
+  if (!width || !height) return;
+  const cc = canvas.getContext('2d');
+  if (document.documentElement.dataset.theme === 'light') {
+    const data = cc.getImageData(0, 0, width, height);
+    const px = data.data;
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i + 3]) px[i] = px[i + 1] = px[i + 2] = 255 - px[i];
+    }
+    cc.putImageData(data, 0, 0);
+  }
+  if (!keepTransparent) {
+    cc.globalCompositeOperation = 'destination-over';
+    cc.fillStyle = colors.page;
+    cc.fillRect(0, 0, width, height);
+  }
+}
+
+let mapsReady = false;
+
+async function boot() {
+  const resp = await fetch('assets/game_data/map_locator/layers.json');
+  const data = await resp.json();
+  state.layers = data.layers;
+  state.byName = {};
+  data.layers.forEach(l => { state.byName[layerKey(l)] = l; });
+  await Promise.all(state.layers.map(l => loadImage(l)));
+  buildMapComposites();
+  mapsReady = true;
+  if (!state.activeMap || !state.maps[state.activeMap]) {
+    state.activeMap = state.maps['雅努斯幻境'] ? '雅努斯幻境' : Object.keys(state.maps)[0] || null;
+  }
+  state.activeFloor = defaultFloor();
+  state.autoFit = true;
+  fitMap();
+  renderAll();
+  focusRoute();
+}
+
+function renderMapTabs() {
+  const box = document.getElementById('mapTabs');
+  box.innerHTML = '';
+  Object.keys(state.maps).forEach(mid => {
+    const el = document.createElement('button');
+    el.className = 'mapTab' + (mid === state.activeMap ? ' active' : '');
+    el.textContent = mid;
+    el.onclick = () => selectMap(mid);
+    box.appendChild(el);
+  });
+  // 有多个楼层的地图一次只显示一个楼层：不同楼层在平面上重叠，叠在一起分不清。
+  const floors = floorsOfMap(state.activeMap);
+  if (floors.length > 1) {
+    const group = document.createElement('div');
+    group.className = 'floor-tabs';
+    floors.forEach(floor => {
+      const b = document.createElement('button');
+      b.className = 'small' + (floor === state.activeFloor ? ' on' : '');
+      b.textContent = floor;
+      b.title = '只显示' + floor + '的底图、节点和出生点';
+      b.onclick = () => selectFloor(floor);
+      group.appendChild(b);
+    });
+    box.appendChild(group);
+  }
+  const tools = document.createElement('div');
+  tools.className = 'map-tools';
+  const layers = layersOfMap(state.activeMap).filter(l => (l.floor || '') === state.activeFloor);
+  if (layers.length > 1) {
+    const b = document.createElement('button');
+    b.className = 'small' + (state.followLayer ? ' on' : '');
+    b.textContent = '只看当前层';
+    b.title = '只看选中节点所在的层：同楼层别的层的底图、节点和连线变淡；选到别的层的节点时跟着切过去';
+    b.onclick = toggleFollowLayer;
+    tools.appendChild(b);
+  }
+  [['−', '缩小', () => zoomMap(1 / 1.25)], ['＋', '放大', () => zoomMap(1.25)],
+    ['适应', '显示当前楼层的整张地图', () => { state.autoFit = true; fitMap(); draw(); }],
+    ['看路线', '缩放到当前路线', () => focusRoute()]].forEach(([text, title, fn]) => {
+    const b = document.createElement('button');
+    b.className = 'small';
+    b.textContent = text;
+    b.title = title;
+    b.onclick = fn;
+    tools.appendChild(b);
+  });
+  box.appendChild(tools);
+}
+
+// 把当前楼层的底图范围缩放到视野中间。
+function fitMap() {
+  const m = state.maps[state.activeMap];
+  const rect = wrap.getBoundingClientRect();
+  if (!m || !rect.width || !rect.height) return;
+  const b = m.floorBounds[state.activeFloor] || m;
+  const pad = 24;
+  const w = b.x1 - b.x0;
+  const h = b.y1 - b.y0;
+  state.scale = Math.min((rect.width - pad * 2) / w, (rect.height - pad * 2) / h, 4);
+  state.offsetX = (rect.width - w * state.scale) / 2 - (b.x0 - m.x0) * state.scale;
+  state.offsetY = (rect.height - h * state.scale) / 2 - (b.y0 - m.y0) * state.scale;
+}
+
+// 把全局坐标范围缩放到视野中间。
+function frameBounds(x0, y0, x1, y1, pad) {
+  const m = state.maps[state.activeMap];
+  const rect = wrap.getBoundingClientRect();
+  if (!m || !rect.width || !rect.height) return;
+  const width = Math.max(x1 - x0, 150);
+  const height = Math.max(y1 - y0, 150);
+  state.scale = Math.min((rect.width - pad * 2) / width, (rect.height - pad * 2) / height, 3.5);
+  state.offsetX = rect.width / 2 - ((x0 + x1) / 2 - m.x0) * state.scale;
+  state.offsetY = rect.height / 2 - ((y0 + y1) / 2 - m.y0) * state.scale;
+  state.autoFit = false;
+  draw();
+}
+
+function focusRoute() {
+  const route = shownRoute();
+  const pts = route ? route.points.filter(p => onShownFloor(p.layer)) : [];
+  if (pts.length) {
+    frameBounds(
+      Math.min(...pts.map(p => p.x)) - 25, Math.min(...pts.map(p => p.y)) - 25,
+      Math.max(...pts.map(p => p.x)) + 25, Math.max(...pts.map(p => p.y)) + 25, 70
+    );
+    return;
+  }
+  const spawn = getSpawn(state.activeSpawnId);
+  if (spawn && spawn.map_id === state.activeMap) {
+    frameBounds(spawn.x - 120, spawn.y - 90, spawn.x + 120, spawn.y + 90, 48);
+    return;
+  }
+  state.autoFit = true;
+  fitMap();
+  draw();
+}
+
+// 只把视野外的节点移到画布中心，保留当前缩放。
+function panIntoView(x, y) {
+  const screen = globalToScreen(x, y);
+  const { width, height } = wrap.getBoundingClientRect();
+  if (!screen || !width || !height) return;
+  const [sx, sy] = screen;
+  if (sx >= 0 && sx < width && sy >= 0 && sy < height) return;
+  state.autoFit = false;
+  state.offsetX += width / 2 - sx;
+  state.offsetY += height / 2 - sy;
+}
+
+function zoomMap(factor) {
+  const rect = wrap.getBoundingClientRect();
+  const x = rect.width / 2, y = rect.height / 2;
+  const bx = (x - state.offsetX) / state.scale;
+  const by = (y - state.offsetY) / state.scale;
+  state.scale = Math.min(Math.max(state.scale * factor, 0.05), MAX_SCALE);
+  state.offsetX = x - bx * state.scale;
+  state.offsetY = y - by * state.scale;
+  state.autoFit = false;
+  draw();
+}
+
+// ---------- 右上：出生点与路线 ----------
+
+function renderRouteList() {
+  const list = document.getElementById('routeList');
+  const spawns = spawnsOnMap(state.activeMap);
+  const routes = state.routes.filter(r => spawns.some(s => s.spawn_id === groupIdOf(r)));
+  const roomCount = spawns.filter(s => s.isRoom).length;
+  document.getElementById('routeCount').textContent = (spawns.length - roomCount) + ' 个出生点 · '
+    + (roomCount ? roomCount + ' 个房间 · ' : '')
+    + routes.length + ' 条路线 · ' + routes.filter(r => r.active).length + ' 条已开启';
+  if (!spawns.length) {
+    list.innerHTML = '<div class="empty">这张地图暂无已登记出生点，也没有路线。</div>';
+    return;
+  }
+  list.innerHTML = '';
+  spawns.forEach((s, i) => {
+    const head = document.createElement('div');
+    const expanded = s.spawn_id === state.activeSpawnId;
+    head.className = 'group-head' + (expanded ? ' active' : '');
+    const owned = routesForSpawn(s.spawn_id);
+    head.innerHTML = '<span class="spawnNumber' + (s.isRoom ? ' room' : '') + '">' + (s.isRoom ? '卡' : i + 1) + '</span>'
+      + '<strong>' + escapeHtml(s.name) + '</strong>'
+      + (s.rally_only ? '<span class="rally-tag" title="仅拉力调查模式出现">拉力</span>' : '')
+      + '<span class="coord-hint">(' + s.x + ', ' + s.y + ')</span>'
+      + (s.problem ? '<span class="problem" title="' + escapeHtml(s.problem) + '">选择无效</span>' : '')
+      + '<span class="count">' + owned.length + (s.isRoom ? ' 条房间段 ' : ' 条路线 ') + (expanded ? '▾' : '▸') + '</span>';
+    const add = document.createElement('button');
+    add.className = 'small';
+    add.textContent = '＋';
+    add.title = s.isRoom ? '给这个房间新增房间段' : '在这个出生点新增路线';
+    add.onclick = (ev) => { ev.stopPropagation(); openCreateRoute(s.spawn_id); };
+    head.appendChild(add);
+    head.onclick = () => {
+      if (expanded) return;
+      guardUnsaved(() => selectSpawn(s.spawn_id, true));
+    };
+    list.appendChild(head);
+    if (!expanded) return;
+    if (!owned.length) {
+      const empty = document.createElement('div');
+      empty.className = 'group-empty';
+      empty.textContent = s.isRoom ? '暂无房间段，开房卡模式去不了这个房间。' : '暂无路线，抽到这个出生点时退出重开。';
+      list.appendChild(empty);
+      return;
+    }
+    owned.forEach(r => list.appendChild(routeRow(r)));
+  });
+}
+
+function routeRow(r) {
+  const key = routeKey(r);
+  const el = document.createElement('div');
+  el.className = 'group-route' + (key === state.selectedKey ? ' active' : '');
+  el.innerHTML = '<span class="routeName" title="' + escapeHtml(r.name) + '">' + escapeHtml(r.name) + '</span>'
+    + (r.keycard ? '<span class="badge keycard">' + escapeHtml(segmentBadge(r)) + '</span>' : '')
+    + '<span class="badge' + (isCustom(r) ? ' custom' : '') + '">' + (isCustom(r) ? '自定义' : '默认') + '</span>';
+  el.onclick = () => {
+    if (key === state.selectedKey) return;
+    guardUnsaved(() => selectRoute(key));
+  };
+  const toggle = document.createElement('label');
+  toggle.className = 'switch';
+  toggle.title = r.keycard
+    ? (r.active ? '开房卡模式使用这一段；点击关闭' : '点击开启，开房卡模式使用这一段')
+    : (r.active ? '正式运行使用这条路线；点击关闭' : '点击开启，正式运行使用这条路线');
+  toggle.innerHTML = '<input type="checkbox"' + (r.active ? ' checked' : '') + '>';
+  toggle.onclick = (ev) => ev.stopPropagation();
+  const box = toggle.querySelector('input');
+  box.onchange = () => {
+    box.checked = r.active;
+    requestToggle(key, !r.active);
+  };
+  el.appendChild(toggle);
+  const copy = document.createElement('button');
+  copy.className = 'small';
+  copy.textContent = '复制';
+  copy.onclick = (ev) => { ev.stopPropagation(); openCopyRoute(key); };
+  el.appendChild(copy);
+  const test = document.createElement('button');
+  test.className = 'small';
+  test.textContent = '校验';
+  test.onclick = (ev) => { ev.stopPropagation(); validateRoute(key); };
+  el.appendChild(test);
+  return el;
+}
+
+// ---------- 开启、复制、新增、录制、管理 ----------
+
+function requestToggle(key, enabled) {
+  const route = routeByKey(key);
+  if (!route) return;
+  const reason = busyReason();
+  if (reason) { notify(reason); return; }
+  guardUnsaved(() => {
+    if (!enabled) {
+      activateCall(route, false);
+      return;
+    }
+    const current = slotPeers(route).find(r => r.active && routeKey(r) !== key);
+    if (!current) {
+      activateCall(route, true);
+      return;
+    }
+    showModal(
+      '<h2>切换开启的路线？</h2><p>' + escapeHtml(slotName(route)) + '当前开启「'
+      + escapeHtml(current.name) + '」。切换后改为「' + escapeHtml(route.name) + '」，原路线关闭。</p>'
+      + '<div class="modal-actions"><button id="switchCancel">取消</button>'
+      + '<button class="primary" id="switchConfirm">切换</button></div>'
+    );
+    document.getElementById('switchCancel').onclick = closeModal;
+    document.getElementById('switchConfirm').onclick = () => {
+      closeModal();
+      activateCall(route, true);
+    };
+  });
+}
+
+function spawnOptions(selectedId) {
+  return realSpawnsOnMap(state.activeMap).map(s => '<option value="' + s.spawn_id + '"'
+    + (s.spawn_id === selectedId ? ' selected' : '') + '>' + escapeHtml(s.name) + ' (' + s.x + ', ' + s.y + ') · 已有 '
+    + routesForSpawn(s.spawn_id).length + ' 条路线</option>').join('');
+}
+
+// 路线用途：'' 跑刀路线；'entry:<房间>' 开房卡入口段；'room:<房间>' 开房卡房间段。
+// 表单里先选大类（跑刀／开房卡），开房卡再选段和房间，提交时拼回这个字符串。
+function selectOptions(options, selected) {
+  return options.map(([value, label]) => '<option value="' + escapeHtml(value) + '"' + (value === selected ? ' selected' : '')
+    + '>' + escapeHtml(label) + '</option>').join('');
+}
+
+function purposeFields(purpose) {
+  const keycard = keycardOfPurpose(purpose);
+  const rooms = state.rooms.filter(r => r.map_id === state.activeMap);
+  return '<label class="field">用途<select id="formKind">'
+    + selectOptions([['run', '跑刀'], ['keycard', '开房卡']], keycard ? 'keycard' : 'run') + '</select></label>'
+    + '<div id="formKeycardFields">'
+    + '<label class="field">段<select id="formSegment">'
+    + selectOptions([['entry', '入口段'], ['room', '房间段']], keycard ? keycard.segment : 'entry') + '</select></label>'
+    + '<label class="field">房间<select id="formRoom">'
+    + selectOptions(rooms.map(r => [r.room_id, r.name]), keycard ? keycard.room : '') + '</select></label>'
+    + '</div>';
+}
+
+function keycardOfPurpose(value) {
+  if (!value) return null;
+  const [segment, room] = value.split(':');
+  return { room, segment };
+}
+
+// 当前选中的是房间入口时，默认用途为该房间的房间段。
+function defaultPurpose(anchorId) {
+  return isRoomAnchor(anchorId) ? 'room:' + anchorId.slice(ROOM_PREFIX.length) : '';
+}
+
+function routeForm(title, intro, spawnId, nameValue, actionText, onSubmit, extraNote, purpose) {
+  const hasRooms = state.rooms.some(r => r.map_id === state.activeMap);
+  showModal(
+    '<h2>' + title + '</h2><p>' + intro + '</p>'
+    + '<label class="field">路线名称<input id="formName" maxlength="40" value="' + escapeHtml(nameValue) + '"></label>'
+    + (hasRooms ? purposeFields(purpose || '') : '')
+    + '<label class="field" id="formSpawnField">绑定出生点<select id="formSpawn">' + spawnOptions(spawnId) + '</select></label>'
+    + '<label class="check"><input id="formActivate" type="checkbox">完成后开启；同一位置原来开启的路线会关闭</label>'
+    + (extraNote ? '<div class="note">' + extraNote + '</div>' : '')
+    + '<div class="note" id="formKeycardNote" hidden></div>'
+    + '<div id="formError" class="form-error"></div>'
+    + '<div class="modal-actions"><button id="formCancel">取消</button>'
+    + '<button class="primary" id="formSubmit">' + actionText + '</button></div>'
+  );
+  document.getElementById('formCancel').onclick = closeModal;
+  const kindBox = document.getElementById('formKind');
+  const segmentBox = document.getElementById('formSegment');
+  const roomBox = document.getElementById('formRoom');
+  const currentPurpose = () => (
+    kindBox && kindBox.value === 'keycard' && roomBox.value ? segmentBox.value + ':' + roomBox.value : ''
+  );
+  const syncPurpose = () => {
+    if (kindBox) document.getElementById('formKeycardFields').hidden = kindBox.value !== 'keycard';
+    const keycard = keycardOfPurpose(currentPurpose());
+    const room = keycard ? getRoom(keycard.room) : null;
+    document.getElementById('formSpawnField').hidden = !!keycard && keycard.segment === 'room';
+    const note = document.getElementById('formKeycardNote');
+    note.hidden = !room;
+    if (room) {
+      note.textContent = keycard.segment === 'room'
+        ? '房间段从房间入口 (' + room.x + ', ' + room.y + ') 开始，首点须在入口 ' + room.radius + ' 像素内，段内要有房卡门点。'
+        : '入口段从出生点走到房间入口 (' + room.x + ', ' + room.y + ')，末点须在入口 ' + room.radius + ' 像素内，段内不能有房卡门点。';
+    }
+  };
+  [kindBox, segmentBox, roomBox].forEach(box => { if (box) box.onchange = syncPurpose; });
+  syncPurpose();
+  const submit = async () => {
+    const name = document.getElementById('formName').value.trim();
+    const spawnId = document.getElementById('formSpawn').value;
+    const keycard = keycardOfPurpose(currentPurpose());
+    const error = document.getElementById('formError');
+    if (!name) { error.textContent = '请输入路线名称'; return; }
+    if (state.routes.some(r => r.name === name)) { error.textContent = '已经有同名路线'; return; }
+    if (!(keycard && keycard.segment === 'room') && !getSpawn(spawnId)) { error.textContent = '请选择出生点'; return; }
+    const result = await onSubmit(name, spawnId, document.getElementById('formActivate').checked, keycard);
+    if (result.ok) closeModal(); else error.textContent = result.message || '操作失败';
+  };
+  document.getElementById('formSubmit').onclick = submit;
+  document.getElementById('formName').onkeydown = (ev) => { if (ev.key === 'Enter') submit(); };
+  document.getElementById('formName').focus();
+}
+
+function openCreateRoute(spawnId) {
+  const reason = busyReason();
+  if (reason) { notify(reason); return; }
+  guardUnsaved(() => {
+    const anchorId = spawnId || state.activeSpawnId;
+    const anchor = getSpawn(anchorId);
+    const spawn = (anchor && !anchor.isRoom ? anchor : null) || realSpawnsOnMap(state.activeMap)[0];
+    if (!spawn && !(anchor && anchor.isRoom)) { notify('当前地图暂无出生点，不能新增路线'); return; }
+    const base = anchor && anchor.isRoom ? anchor.name + '-房间段' : spawn.name + '-自定义';
+    routeForm('新增路线', '创建一条自定义路线，首点放在出生点坐标（房间段放在房间入口），之后在地图上添加和编辑节点。',
+      spawn ? spawn.spawn_id : '', nextName(base), '创建路线', async (name, id, activate, keycard) => {
+        const result = await call('create', { name, spawn_id: id, activate, keycard });
+        if (result.ok && result.data) selectRoute(routeKey(result.data));
+        return result;
+      }, '', defaultPurpose(anchorId));
+  });
+}
+
+function openCopyRoute(key) {
+  const reason = busyReason();
+  if (reason) { notify(reason); return; }
+  const source = routeByKey(key);
+  if (!source) return;
+  guardUnsaved(() => {
+    const base = source.name.replace(/-默认$/, '') + '-副本';
+    showModal(
+      '<h2>复制路线</h2><p>复制「' + escapeHtml(source.name) + '」的全部节点，生成一条自定义路线。'
+      + '副本初始关闭。</p>'
+      + '<label class="field">新路线名称<input id="copyName" maxlength="40" value="' + escapeHtml(nextName(base)) + '"></label>'
+      + '<div id="copyError" class="form-error"></div>'
+      + '<div class="modal-actions"><button id="copyCancel">取消</button><button class="primary" id="copySubmit">复制</button></div>'
+    );
+    document.getElementById('copyCancel').onclick = closeModal;
+    document.getElementById('copySubmit').onclick = async () => {
+      const name = document.getElementById('copyName').value.trim();
+      const error = document.getElementById('copyError');
+      if (!name) { error.textContent = '请输入路线名称'; return; }
+      if (state.routes.some(r => r.name === name)) { error.textContent = '已经有同名路线'; return; }
+      const result = await call('copy', { ref: { source: source.source, route_id: source.route_id }, name });
+      if (!result.ok) { error.textContent = result.message || '复制失败'; return; }
+      closeModal();
+      if (result.data) selectRoute(routeKey(result.data));
+    };
+  });
+}
+
+function openRename(key) {
+  const route = routeByKey(key);
+  if (!isCustom(route)) return;
+  const reason = busyReason();
+  if (reason) { notify(reason); return; }
+  guardUnsaved(() => {
+    showModal(
+      '<h2>修改路线名称</h2><p>只改显示名称，路线仍绑定原出生点，开启状态不变。</p>'
+      + '<label class="field">路线名称<input id="renameName" maxlength="40" value="' + escapeHtml(route.name) + '"></label>'
+      + '<div id="renameError" class="form-error"></div>'
+      + '<div class="modal-actions"><button id="renameCancel">取消</button><button class="primary" id="renameSubmit">保存名称</button></div>'
+    );
+    document.getElementById('renameCancel').onclick = () => { closeModal(); openManage(); };
+    document.getElementById('renameSubmit').onclick = async () => {
+      const name = document.getElementById('renameName').value.trim();
+      const error = document.getElementById('renameError');
+      if (!name) { error.textContent = '请输入路线名称'; return; }
+      if (state.routes.some(r => r.name === name && routeKey(r) !== key)) { error.textContent = '已经有同名路线'; return; }
+      const result = await call('rename', { route_id: route.route_id, name });
+      if (!result.ok) { error.textContent = result.message || '改名失败'; return; }
+      openManage();
+    };
+  });
+}
+
+function openDelete(key) {
+  const route = routeByKey(key);
+  if (!isCustom(route)) return;
+  const reason = busyReason();
+  if (reason) { notify(reason); return; }
+  guardUnsaved(() => {
+    showModal(
+      '<h2>删除自定义路线？</h2><p>删除「' + escapeHtml(route.name) + '」后文件会被移除。'
+      + (route.active ? '它当前处于开启状态，删除后该出生点不开启任何路线，不会自动开启其他路线。' : '其他路线保持原状。')
+      + '</p><div class="modal-actions"><button id="deleteCancel">取消</button>'
+      + '<button class="danger" id="deleteConfirm">删除路线</button></div>'
+    );
+    document.getElementById('deleteCancel').onclick = () => { closeModal(); openManage(); };
+    document.getElementById('deleteConfirm').onclick = async () => {
+      const result = await call('delete', { route_id: route.route_id });
+      if (result.ok) openManage(); else closeModal();
+    };
+  });
+}
+
+function validateRoute(key) {
+  const route = routeByKey(key);
+  if (!route) return;
+  guardUnsaved(() => call('validate', { ref: { source: route.source, route_id: route.route_id } }));
+}
+
+function openManage() {
+  const reason = busyReason();
+  if (reason) { notify(reason); return; }
+  guardUnsaved(() => {
+    const rows = state.routes.filter(r => state.manageFilter === 'all' || groupIdOf(r) === state.manageFilter);
+    showModal(
+      '<div class="manager-head"><div><h2>路线管理</h2><p>' + state.routes.length
+      + ' 条路线</p></div><div class="actions"><button id="manageCreate" class="primary">＋ 新增路线</button> '
+      + '</div></div>'
+      + '<div class="manager-tools"><span>出生点</span><select id="manageFilter"><option value="all">全部出生点</option>'
+      + state.spawns.concat(state.roomAnchors).map(s => '<option value="' + s.spawn_id + '"' + (state.manageFilter === s.spawn_id ? ' selected' : '')
+        + '>' + escapeHtml(s.name) + '</option>').join('') + '</select></div>'
+      + '<table class="manager-table"><thead><tr><th>路线名称</th><th>来源</th><th>出生点</th><th>节点</th><th>开启</th><th>操作</th></tr></thead><tbody>'
+      + (rows.length ? rows.map((r, i) => {
+        const spawn = getSpawn(groupIdOf(r));
+        return '<tr><td class="name" title="' + escapeHtml(r.name) + '">' + escapeHtml(r.name) + '</td>'
+          + '<td><span class="badge' + (isCustom(r) ? ' custom' : '') + '">' + (isCustom(r) ? '自定义' : '默认') + '</span></td>'
+          + '<td>' + escapeHtml(spawn ? spawn.name : r.spawn_id) + (r.keycard ? ' · ' + escapeHtml(segmentBadge(r)) : '')
+          + '</td><td>' + r.points.length + '</td>'
+          + '<td><label class="switch"><input type="checkbox" data-toggle="' + i + '"' + (r.active ? ' checked' : '') + '></label></td>'
+          + '<td><div class="actions"><button class="small" data-act="view" data-i="' + i + '">' + (isCustom(r) ? '编辑' : '查看') + '</button>'
+          + '<button class="small" data-act="trial" data-i="' + i + '">校验</button>'
+          + '<button class="small" data-act="copy" data-i="' + i + '">复制</button>'
+          + (isCustom(r) ? '<button class="small" data-act="rename" data-i="' + i + '">改名</button>'
+            + '<button class="small danger" data-act="delete" data-i="' + i + '">删除</button>' : '')
+          + '</div></td></tr>';
+      }).join('') : '<tr><td colspan="6" class="hint">没有路线</td></tr>')
+      + '</tbody></table><div class="modal-actions"><button id="manageClose">关闭</button></div>',
+      true
+    );
+    document.getElementById('manageClose').onclick = closeModal;
+    document.getElementById('manageCreate').onclick = () => { closeModal(); openCreateRoute(); };
+    document.getElementById('manageFilter').onchange = (ev) => { state.manageFilter = ev.target.value; openManage(); };
+    document.querySelectorAll('#modal [data-toggle]').forEach(box => {
+      box.onchange = () => {
+        const r = rows[Number(box.dataset.toggle)];
+        box.checked = r.active;
+        closeModal();
+        requestToggle(routeKey(r), !r.active);
+      };
+    });
+    document.querySelectorAll('#modal [data-act]').forEach(btn => {
+      btn.onclick = () => {
+        const r = rows[Number(btn.dataset.i)];
+        const key = routeKey(r);
+        const act = btn.dataset.act;
+        if (act === 'view') { closeModal(); selectRoute(key); }
+        else if (act === 'trial') { closeModal(); validateRoute(key); }
+        else if (act === 'copy') { closeModal(); openCopyRoute(key); }
+        else if (act === 'rename') openRename(key);
+        else if (act === 'delete') openDelete(key);
+      };
+    });
+  });
+}
+
+function showModal(html, wide) {
+  const modal = document.getElementById('modal');
+  modal.classList.toggle('wide', !!wide);
+  modal.innerHTML = html;
+  document.getElementById('modalBackdrop').hidden = false;
+}
+
+function closeModal() {
+  document.getElementById('modalBackdrop').hidden = true;
+  document.getElementById('modal').innerHTML = '';
+}
+
+function modalOpen() { return !document.getElementById('modalBackdrop').hidden; }
+
+// ---------- 右下：路线内容 ----------
+
+function renderDetail() {
+  syncFloor();
+  const route = shownRoute();
+  const summary = document.getElementById('routeSummary');
+  const box = document.getElementById('detailList');
+  const hint = document.getElementById('detailHint');
+  const form = document.getElementById('nodeForm');
+  form.innerHTML = '';
+  if (state.recording) {
+    summary.innerHTML = '';
+    hint.textContent = state.livePoints.length + ' 点';
+    box.innerHTML = '<div class="empty">正在录制路线，停止后保存。</div>';
+    renderSaveBar();
+    return;
+  }
+  if (!route) {
+    summary.innerHTML = '';
+    hint.textContent = '';
+    const spawn = getSpawn(state.activeSpawnId);
+    box.innerHTML = '<div class="empty">' + (spawn && spawn.map_id === state.activeMap
+      ? escapeHtml(spawn.name) + '暂无路线。'
+      : spawnsOnMap(state.activeMap).length ? '选择一个出生点查看路线。' : '这张地图暂无已登记出生点。') + '</div>';
+    renderSaveBar();
+    return;
+  }
+  const editable = canEdit();
+  const spawn = getSpawn(groupIdOf(route));
+  hint.textContent = route.points.length + ' 个节点';
+  summary.innerHTML = '<div class="route-summary"><strong title="' + escapeHtml(route.name) + '">' + escapeHtml(route.name)
+    + '</strong><span class="sub">' + escapeHtml(spawn ? spawn.name : route.spawn_id)
+    + (route.keycard ? ' · ' + escapeHtml(segmentBadge(route)) : '') + '</span>'
+    + '<span class="badge' + (isCustom(route) ? ' custom' : '') + '">' + (isCustom(route) ? '自定义' : '默认 · 只读') + '</span>'
+    + (editable ? '<button class="small" id="addNode">＋ 添加节点</button>' : '') + '</div>';
+  if (editable) document.getElementById('addNode').onclick = () => {
+    startInsert(state.selectedPoint >= 0 ? state.selectedPoint : route.points.length - 1);
+  };
+  box.innerHTML = '';
+  let selectedRow = null;
+  const multiLayer = new Set(route.points.map(pt => pt.layer)).size > 1;
+  route.points.forEach((d, index) => {
+    const row = document.createElement('div');
+    row.className = 'row' + (index === state.selectedPoint ? ' selected' : '') + (onFocusedLayer(d.layer) && !onOtherFloor(d.layer) ? '' : ' dim');
+    row.onclick = () => {
+      state.selectedPoint = index;
+      renderDetail();
+      draw();
+    };
+    const order = document.createElement('span');
+    order.className = 'order';
+    order.textContent = index + 1;
+    row.appendChild(order);
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.background = 'var(--' + kindColor(d.kind) + ')';
+    row.appendChild(dot);
+    // 首点必须是出生点附近的途径点，类型不可改。
+    if (editable && index > 0) {
+      const sel = document.createElement('select');
+      const addKind = (parent, kind) => {
+        const opt = document.createElement('option');
+        opt.value = kind;
+        opt.textContent = KIND_LABELS[kind] || kind;
+        if (kind === d.kind) opt.selected = true;
+        parent.appendChild(opt);
+      };
+      KIND_GROUPS.forEach(group => {
+        if (!group.label) {
+          group.kinds.forEach(kind => addKind(sel, kind));
+          return;
+        }
+        const holder = document.createElement('optgroup');
+        holder.label = group.label;
+        group.kinds.forEach(kind => addKind(holder, kind));
+        sel.appendChild(holder);
+      });
+      UNGROUPED_KINDS.forEach(kind => addKind(sel, kind));
+      sel.onclick = (ev) => ev.stopPropagation();
+      sel.onchange = () => {
+        recordHistory();
+        const p = state.draft.points[index];
+        p.kind = sel.value;
+        if (p.kind === 'elevator') {
+          if (p.elevator_option === undefined) p.elevator_option = '';
+          if (!p.elevator_exit) p.elevator_exit = 'forward';
+        } else {
+          delete p.elevator_option;
+          delete p.elevator_exit;
+        }
+        state.selectedPoint = index;
+        afterEdit();
+      };
+      row.appendChild(sel);
+    } else {
+      const label = document.createElement('span');
+      label.className = 'kind-label';
+      label.innerHTML = escapeHtml(KIND_LABELS[d.kind] || d.kind) + (index === 0 ? '<span class="first-mark">起点</span>' : '');
+      row.appendChild(label);
+    }
+    if (multiLayer) {
+      const tag = document.createElement('span');
+      tag.className = 'layer-tag';
+      tag.textContent = shortLayer(d.layer);
+      tag.title = d.layer;
+      row.appendChild(tag);
+    }
+    const coord = document.createElement('span');
+    coord.className = 'coord';
+    coord.textContent = '(' + d.x.toFixed(0) + ', ' + d.y.toFixed(0) + ')';
+    row.appendChild(coord);
+    box.appendChild(row);
+    if (index === state.selectedPoint) selectedRow = row;
+  });
+  if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest' });
+  if (editable && state.selectedPoint >= 0 && route.points[state.selectedPoint]) renderNodeForm(route);
+  renderSaveBar();
+}
+
+function renderNodeForm(route) {
+  const index = state.selectedPoint;
+  const p = route.points[index];
+  const form = document.getElementById('nodeForm');
+  form.innerHTML = '<div class="line"><span>节点 ' + (index + 1) + '</span>'
+    + '<label>X <input id="pointX" type="number" value="' + p.x + '"></label>'
+    + '<label>Y <input id="pointY" type="number" value="' + p.y + '"></label>'
+    + '<button class="small" id="pointApply">应用坐标</button>'
+    + (index > 0 ? '<button class="small danger" id="pointDelete">删除节点</button>' : '') + '</div>'
+    + (index > 0 ? '<div class="line"><label>分层 <select class="layerSelect" id="pointLayer">'
+      + layerOptions(p.layer) + '</select></label></div>' : '')
+    + (p.kind === 'elevator' ? '<div class="line"><input class="elevOption" id="elevOption" placeholder="楼层文字，留空表示不选" value="'
+      + escapeHtml(p.elevator_option || '') + '"><select id="elevExit"><option value="forward"'
+      + (p.elevator_exit !== 'backward' ? ' selected' : '') + '>出梯向前</option><option value="backward"'
+      + (p.elevator_exit === 'backward' ? ' selected' : '') + '>出梯向后</option></select></div>' : '');
+  document.getElementById('pointApply').onclick = () => {
+    const x = Number(document.getElementById('pointX').value);
+    const y = Number(document.getElementById('pointY').value);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) { notify('请填写有效的节点坐标', true); return; }
+    recordHistory();
+    state.draft.points[index].x = Math.round(x);
+    state.draft.points[index].y = Math.round(y);
+    afterEdit();
+  };
+  const del = document.getElementById('pointDelete');
+  if (del) del.onclick = () => deletePoint(index);
+  const layerSel = document.getElementById('pointLayer');
+  if (layerSel) layerSel.onchange = () => {
+    recordHistory();
+    state.draft.points[index].layer = layerSel.value;
+    afterEdit();
+  };
+  if (p.kind === 'elevator') {
+    document.getElementById('elevOption').onchange = (ev) => {
+      recordHistory();
+      state.draft.points[index].elevator_option = ev.target.value.trim();
+      afterEdit();
+    };
+    document.getElementById('elevExit').onchange = (ev) => {
+      recordHistory();
+      state.draft.points[index].elevator_exit = ev.target.value;
+      afterEdit();
+    };
+  }
+}
+
+// 节点所在地图的全部分层，做成下拉选项。
+function layerOptions(current) {
+  const layer = state.byName[current];
+  const mid = layer ? layer.map_id : state.activeMap;
+  return layersOfMap(mid).map(l => {
+    const key = layerKey(l);
+    return '<option value="' + escapeHtml(key) + '"' + (key === current ? ' selected' : '') + '>' + escapeHtml(l.name) + '</option>';
+  }).join('');
+}
+
+function renderSaveBar() {
+  const status = document.getElementById('saveStatus');
+  const button = document.getElementById('saveButton');
+  const route = savedRoute();
+  const dirty = hasUnsavedEdits();
+  button.disabled = !canEdit() || !dirty;
+  document.getElementById('undoButton').disabled = !canUndo();
+  document.getElementById('redoButton').disabled = !canRedo();
+  status.classList.toggle('dirty', dirty);
+  if (!route) status.textContent = '';
+  else if (!isCustom(route)) status.textContent = '默认路线只读，复制后再修改';
+  else status.textContent = dirty ? '未保存' : '已保存';
+}
+
+// 草稿变更后的统一刷新；不写盘。
+function afterEdit() {
+  state.draft.revision++;
+  renderRouteList();
+  renderDetail();
+  draw();
+}
+
+function renderAll() {
+  syncFloor();
+  syncTopBar();
+  if (mapsReady) renderMapTabs();
+  renderRouteList();
+  renderDetail();
+  draw();
+}
+
+// ---------- 地图坐标与编辑 ----------
+
+function toScreen(x, y) {
+  return [state.offsetX + x * state.scale, state.offsetY + y * state.scale];
+}
+
+// 全局坐标 → 当前大地图画布坐标
+function toMapCanvas(x, y) {
+  const m = state.maps[state.activeMap];
+  if (!m) return null;
+  return [x - m.x0, y - m.y0];
+}
+
+// 屏幕坐标 → 全局坐标，取整并夹到底图范围内。
+// 必须取整：定位返回的是整数像素，点坐标若带小数，
+// 距离会出现 0.5px 这种值，到达判定就永远对不上。
+function toGlobal(sx, sy) {
+  const m = state.maps[state.activeMap];
+  if (!m) return null;
+  const x = (sx - state.offsetX) / state.scale + m.x0;
+  const y = (sy - state.offsetY) / state.scale + m.y0;
+  return [
+    Math.round(Math.min(Math.max(x, m.x0), m.x1)),
+    Math.round(Math.min(Math.max(y, m.y0), m.y1))
+  ];
+}
+
+function globalToScreen(x, y) {
+  const c = toMapCanvas(x, y);
+  return c ? toScreen(c[0], c[1]) : null;
+}
+
+function localMouse(e) {
+  const rect = wrap.getBoundingClientRect();
+  return [e.clientX - rect.left, e.clientY - rect.top];
+}
+
+function visibleRoutePoints() {
+  const route = shownRoute();
+  const out = [];
+  if (!route) return out;
+  route.points.forEach((p, index) => {
+    if (!onShownFloor(p.layer)) return;
+    const s = globalToScreen(p.x, p.y);
+    if (s) out.push({ index: index, p: p, s: s });
+  });
+  return out;
+}
+
+// 命中半径内的全部点，按距离由近到远排。几个点叠在一起时靠它轮流选中。
+// 只看当前层时，当前层的点优先：这里有当前层的点就只返回它们，别的层的点压在下面也点不到。
+function hitPoints(mx, my) {
+  const hits = visibleRoutePoints()
+    .map(it => ({ index: it.index, d: Math.hypot(it.s[0] - mx, it.s[1] - my), on: onFocusedLayer(it.p.layer) }))
+    .filter(it => it.d <= POINT_HIT_RADIUS)
+    .sort((a, b) => a.d - b.d);
+  const own = hits.filter(it => it.on);
+  return (own.length ? own : hits).map(it => it.index);
+}
+
+function hitPoint(mx, my) {
+  const hits = hitPoints(mx, my);
+  return hits.length ? hits[0] : -1;
+}
+
+// 按下节点：已选中的点在命中里就继续用它（好拖动），否则取最近的点。
+function pressPoint(mx, my) {
+  const hits = hitPoints(mx, my);
+  state.pressHits = hits;
+  state.pressWasSelected = hits.includes(state.selectedPoint);
+  if (!hits.length) return -1;
+  return state.pressWasSelected ? state.selectedPoint : hits[0];
+}
+
+// 点了已选中的点而没拖动：如果这里叠着别的点，就切到下一个。
+function cycleOverlap(index) {
+  const hits = state.pressHits;
+  if (!state.pressWasSelected || hits.length < 2) return index;
+  const next = hits[(hits.indexOf(index) + 1) % hits.length];
+  notify('这里叠着 ' + hits.length + ' 个点，已切到第 ' + (next + 1) + ' 点');
+  return next;
+}
+
+// 把全局坐标夹到当前地图范围内。
+function clampToMap(x, y) {
+  const m = state.maps[state.activeMap];
+  if (!m) return [x, y];
+  return [Math.min(Math.max(x, m.x0), m.x1), Math.min(Math.max(y, m.y0), m.y1)];
+}
+
+// 方向键微调选中点；连续微调同一点合并成一步撤销。
+function nudgePoint(dx, dy) {
+  const index = state.selectedPoint;
+  const p = state.draft && state.draft.points[index];
+  if (!canEdit() || !p) return;
+  const now = Date.now();
+  const merge = state.lastNudge && state.lastNudge.index === index && now - state.lastNudge.time <= NUDGE_MERGE_MS;
+  if (!merge) recordHistory();
+  state.lastNudge = { index, time: now };
+  [p.x, p.y] = clampToMap(p.x + dx, p.y + dy);
+  afterEdit();
+}
+
+function isTypingTarget(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || el.isContentEditable;
+}
+
+function hitSpawn(mx, my) {
+  let best = null;
+  let bestDist = SPAWN_HIT_RADIUS;
+  spawnsOnMap(state.activeMap).filter(s => onShownFloor(s.layer)).forEach(s => {
+    const xy = globalToScreen(s.x, s.y);
+    if (!xy) return;
+    const d = Math.hypot(xy[0] - mx, xy[1] - my);
+    if (d <= bestDist) { bestDist = d; best = s; }
+  });
+  return best;
+}
+
+// 命中相邻两点之间的连线，返回插到哪一对之间以及落点全局坐标
+function hitSegment(mx, my) {
+  const route = shownRoute();
+  if (!route) return null;
+  let best = null;
+  let bestDist = LINE_HIT_RADIUS;
+  for (let i = 1; i < route.points.length; i++) {
+    const a = route.points[i - 1];
+    const b = route.points[i];
+    if (!onShownFloor(a.layer) || !onShownFloor(b.layer)) continue;
+    if (!onFocusedLayer(a.layer) && !onFocusedLayer(b.layer)) continue;
+    const sa = globalToScreen(a.x, a.y);
+    const sb = globalToScreen(b.x, b.y);
+    if (!sa || !sb) continue;
+    const vx = sb[0] - sa[0];
+    const vy = sb[1] - sa[1];
+    const len2 = vx * vx + vy * vy;
+    if (!len2) continue;
+    let t = ((mx - sa[0]) * vx + (my - sa[1]) * vy) / len2;
+    t = Math.max(0, Math.min(1, t));
+    const px = sa[0] + vx * t;
+    const py = sa[1] + vy * t;
+    const d = Math.hypot(px - mx, py - my);
+    if (d > bestDist) continue;
+    bestDist = d;
+    best = {
+      index: i - 1, x: Math.round(a.x + (b.x - a.x) * t), y: Math.round(a.y + (b.y - a.y) * t),
+      layer: focusedLayer() || a.layer
+    };
+  }
+  return best;
+}
+
+// 在第 index 点后面插一个途径点；layer 不给时沿用第 index 点的分层。只改草稿。
+function insertPointAfter(index, gx, gy, layer) {
+  if (!canEdit()) return -1;
+  const ref = state.draft.points[index];
+  if (!ref) return -1;
+  recordHistory();
+  state.draft.points.splice(index + 1, 0, { x: gx, y: gy, layer: layer || ref.layer, kind: 'beacon' });
+  return index + 1;
+}
+
+// 起点不能删：路线必须从出生点附近的途径点开始。
+function deletePoint(index) {
+  if (!canEdit() || index <= 0 || index >= state.draft.points.length) return;
+  recordHistory();
+  state.draft.points.splice(index, 1);
+  state.selectedPoint = -1;
+  afterEdit();
+}
+
+function startInsert(index) {
+  if (!canEdit()) return;
+  state.insertAfter = index;
+  draw();
+}
+
+function cancelInsert() {
+  if (state.insertAfter < 0) return;
+  state.insertAfter = -1;
+  draw();
+}
+
+const pointMenu = document.getElementById('pointMenu');
+
+function hidePointMenu() { pointMenu.style.display = 'none'; }
+
+function showPointMenu(index, clientX, clientY) {
+  if (!canEdit()) return;
+  pointMenu.innerHTML = '';
+  const del = document.createElement('div');
+  del.className = 'item danger' + (index === 0 ? ' disabled' : '');
+  del.textContent = index === 0 ? '起点不能删除' : '删除这个点';
+  del.onclick = () => { if (index === 0) return; hidePointMenu(); deletePoint(index); };
+  pointMenu.appendChild(del);
+  const sep = document.createElement('div');
+  sep.className = 'sep';
+  pointMenu.appendChild(sep);
+  const add = document.createElement('div');
+  add.className = 'item';
+  add.textContent = '在这后面加一个点';
+  add.onclick = () => { hidePointMenu(); startInsert(index); };
+  pointMenu.appendChild(add);
+  pointMenu.style.display = 'block';
+  pointMenu.style.left = Math.min(clientX, window.innerWidth - 180) + 'px';
+  pointMenu.style.top = Math.min(clientY, window.innerHeight - 90) + 'px';
+}
+
+// 序号加描边，避免与墙线或路径重合时看不清。
+function drawPointNumber(order, x, y) {
+  ctx.save();
+  ctx.font = '13px "Microsoft YaHei UI", sans-serif';
+  ctx.strokeStyle = colors.page;
+  ctx.lineWidth = 3;
+  ctx.strokeText(String(order), x, y);
+  ctx.fillStyle = colors.number;
+  ctx.fillText(String(order), x, y);
+  ctx.restore();
+}
+
+function drawSpawns() {
+  const rect = wrap.getBoundingClientRect();
+  spawnsOnMap(state.activeMap).filter(s => onShownFloor(s.layer)).forEach(s => {
+    const xy = globalToScreen(s.x, s.y);
+    if (!xy) return;
+    const [x, y] = xy;
+    const active = s.spawn_id === state.activeSpawnId;
+    // 识别半径：只给当前出生点画，避免满图圆圈。
+    if (active) {
+      ctx.beginPath();
+      ctx.arc(x, y, s.radius * state.scale, 0, Math.PI * 2);
+      ctx.strokeStyle = colors.radius;
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = s.isRoom ? (active ? colors['room-marker'] : colors['room-bg']) : (active ? colors.spawn : colors.surface);
+    ctx.strokeStyle = s.isRoom ? colors.keycard : colors['spawn-border'];
+    ctx.lineWidth = active ? 2 : 1.5;
+    ctx.fillRect(-7, -7, 14, 14);
+    ctx.strokeRect(-7, -7, 14, 14);
+    ctx.restore();
+    ctx.save();
+    ctx.font = '12px "Microsoft YaHei UI", sans-serif';
+    const w = ctx.measureText(s.name).width + 16;
+    const lx = Math.min(rect.width - w - 6, Math.max(6, x - w / 2));
+    const ly = y + 14;
+    ctx.fillStyle = active ? colors['warning-bg'] : colors.surface;
+    ctx.strokeStyle = active ? colors['warning-border'] : colors.border;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.rect(lx, ly, w, 22);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = active ? colors.warning : colors.secondary;
+    ctx.fillText(s.name, lx + 8, ly + 15);
+    ctx.restore();
+  });
+}
+
+function draw() {
+  const rect = wrap.getBoundingClientRect();
+  ctx.clearRect(0, 0, rect.width, rect.height);
+  ctx.fillStyle = colors.canvas;
+  ctx.fillRect(0, 0, rect.width, rect.height);
+
+  const m = state.maps[state.activeMap];
+  if (!m) return;
+
+  syncFloor();
+  ctx.imageSmoothingEnabled = false;
+  const floorCanvas = m.floors[state.activeFloor];
+  const focus = focusedLayer();
+  const focusCanvas = focus ? state.layerCanvases[focus] : null;
+  if (focusCanvas) {
+    // 当前楼层压淡当参照，再按 origin 把这一层盖上：这一层有底图的地方只看得到它自己的墙。
+    const layer = state.byName[focus];
+    ctx.globalAlpha = 0.3;
+    ctx.drawImage(floorCanvas, state.offsetX, state.offsetY,
+      floorCanvas.width * state.scale, floorCanvas.height * state.scale);
+    ctx.globalAlpha = 1;
+    ctx.drawImage(focusCanvas,
+      state.offsetX + (layer.origin[0] - m.x0) * state.scale, state.offsetY + (layer.origin[1] - m.y0) * state.scale,
+      focusCanvas.width * state.scale, focusCanvas.height * state.scale);
+  } else {
+    ctx.drawImage(floorCanvas, state.offsetX, state.offsetY,
+      floorCanvas.width * state.scale, floorCanvas.height * state.scale);
+  }
+
+  drawSpawns();
+
+  const route = state.recording ? null : shownRoute();
+  if (route) {
+    const pts = route.points
+      .map((p, i) => ({ p, order: i + 1 }))
+      .filter(it => onShownFloor(it.p.layer));
+    // 相邻点连成折线。跨层的一段（上下楼）画虚线；只看一层时，两端都不在这层的连线变淡。
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      const sa = globalToScreen(a.p.x, a.p.y);
+      const sb = globalToScreen(b.p.x, b.p.y);
+      if (!sa || !sb) continue;
+      ctx.save();
+      if (a.p.layer !== b.p.layer) ctx.setLineDash([6, 5]);
+      ctx.globalAlpha = onFocusedLayer(a.p.layer) || onFocusedLayer(b.p.layer) ? 1 : 0.25;
+      ctx.strokeStyle = colors.path;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sa[0], sa[1]);
+      ctx.lineTo(sb[0], sb[1]);
+      ctx.stroke();
+      ctx.restore();
+    }
+    // 选中点最后画，几个点叠在一起时它在最上面。
+    const ordered = pts.filter(it => it.order - 1 !== state.selectedPoint)
+      .concat(pts.filter(it => it.order - 1 === state.selectedPoint));
+    ordered.forEach(it => {
+      const s = globalToScreen(it.p.x, it.p.y);
+      if (!s) return;
+      ctx.globalAlpha = onFocusedLayer(it.p.layer) ? 1 : 0.3;
+      if (it.order - 1 === state.selectedPoint) {
+        ctx.beginPath();
+        ctx.arc(s[0], s[1], 12, 0, Math.PI * 2);
+        ctx.strokeStyle = colors.marker;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(s[0], s[1], 7, 0, Math.PI * 2);
+      ctx.fillStyle = colors[kindColor(it.p.kind)];
+      ctx.fill();
+      drawPointNumber(it.order, s[0] + 10, s[1] - 8);
+      ctx.globalAlpha = 1;
+    });
+  }
+
+  // 插入模式：从锚点拉一条跟着鼠标走的虚线，提示下一个点会落在哪
+  if (state.insertAfter >= 0 && route && state.mouseMap) {
+    const anchor = route.points[state.insertAfter];
+    if (anchor && onShownFloor(anchor.layer)) {
+      const sa = globalToScreen(anchor.x, anchor.y);
+      const mp = globalToScreen(state.mouseMap[0], state.mouseMap[1]);
+      if (sa && mp) {
+        ctx.save();
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(sa[0], sa[1]);
+        ctx.lineTo(mp[0], mp[1]);
+        ctx.strokeStyle = colors.marker;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+        ctx.beginPath();
+        ctx.arc(mp[0], mp[1], 4, 0, Math.PI * 2);
+        ctx.fillStyle = colors.marker;
+        ctx.fill();
+      }
+    }
+  }
+
+  // 录制态的临时图形只在录制中画：停止后即使状态没清干净也不留残影。
+  if (state.recording) {
+    state.livePoints.forEach((p, i) => {
+      if (!onShownFloor(p.layer)) return;
+      const s = globalToScreen(p.x, p.y);
+      if (!s) return;
+      const prev = i > 0 ? state.livePoints[i - 1] : null;
+      if (prev && prev.layer === p.layer) {
+        const ps = globalToScreen(prev.x, prev.y);
+        if (ps) {
+          ctx.beginPath();
+          ctx.moveTo(ps[0], ps[1]);
+          ctx.lineTo(s[0], s[1]);
+          ctx.strokeStyle = colors.path;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+      }
+      ctx.beginPath();
+      ctx.arc(s[0], s[1], 7, 0, Math.PI * 2);
+      ctx.strokeStyle = colors[kindColor(p.kind)];
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      drawPointNumber(i + 1, s[0] + 10, s[1] - 8);
+    });
+    // 最后一个点到角色当前位置的引导线，跟着角色移动。
+    if (state.livePoints.length && state.livePosition) {
+      const last = state.livePoints[state.livePoints.length - 1];
+      if (onShownFloor(last.layer)) {
+        const ls = globalToScreen(last.x, last.y);
+        const ps = toScreen(state.livePosition[0], state.livePosition[1]);
+        if (ls) {
+          ctx.save();
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(ls[0], ls[1]);
+          ctx.lineTo(ps[0], ps[1]);
+          ctx.strokeStyle = colors.marker;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+    if (state.livePosition) {
+      const s = toScreen(state.livePosition[0], state.livePosition[1]);
+      ctx.beginPath();
+      ctx.arc(s[0], s[1], 5, 0, Math.PI * 2);
+      ctx.strokeStyle = colors.marker;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  // 工具栏「定位」的角色位置：红色十字加圆圈。
+  if (state.located && onShownFloor(state.located.layer)) {
+    const s = globalToScreen(state.located.x, state.located.y);
+    if (s) {
+      ctx.save();
+      ctx.strokeStyle = colors.marker;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(s[0], s[1], 9, 0, Math.PI * 2);
+      ctx.moveTo(s[0] - 15, s[1]); ctx.lineTo(s[0] + 15, s[1]);
+      ctx.moveTo(s[0], s[1] - 15); ctx.lineTo(s[0], s[1] + 15);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  renderHud();
+}
+
+// 地图左上角的状态行；鼠标移动时只刷新这一行，不重画地图。
+function renderHud() {
+  const route = state.recording ? null : shownRoute();
+  const spawn = getSpawn(state.activeSpawnId);
+  const focus = focusedLayer();
+  const cursor = state.hoverMap ? ' · 光标 (' + state.hoverMap[0] + ', ' + state.hoverMap[1] + ')' : '';
+  if (state.recording) {
+    hud.textContent = '录制中 · 1 途径点 2 电子保险箱 3 机械保险箱 4 普通箱子 5 门 6 电梯 7 房卡门 · 退格 删上一个点';
+  } else if (state.dragPoint >= 0 && state.dragMoved && route && route.points[state.dragPoint]) {
+    const p = route.points[state.dragPoint];
+    hud.textContent = '拖动第 ' + (state.dragPoint + 1) + ' 点 → (' + p.x + ', ' + p.y + ')';
+  } else if (state.insertAfter >= 0) {
+    hud.textContent = '插入模式 · 点击地图落下第 ' + (state.insertAfter + 2) + ' 点（途径点）' + cursor;
+  } else {
+    const mode = !route ? '未选择路线'
+      : canEdit() ? '编辑中'
+        : isCustom(route) ? busyReason() : '默认路线只读';
+    const only = !state.followLayer ? '' : focus ? ' · 只看 ' + shortLayer(focus) : ' · 只看当前层：先选一个节点';
+    const floor = state.activeFloor ? ' · ' + state.activeFloor : '';
+    hud.textContent = state.activeMap + floor + cursor + only
+      // 房间入口锚点的名称已带「入口」，不再加「出生点」前缀。
+      + (spawn && spawn.map_id === state.activeMap ? ' · ' + (spawn.isRoom ? '' : '出生点 ') + spawn.name : '')
+      + ' · ' + mode;
+  }
+}
+
+wrap.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
+  const [mx, my] = localMouse(e);
+  hidePointMenu();
+
+  if (canEdit()) {
+    // 插入模式：点地图落点，不进入拖动
+    if (state.insertAfter >= 0) {
+      const g = toGlobal(mx, my);
+      if (g) {
+        const at = insertPointAfter(state.insertAfter, g[0], g[1], focusedLayer());
+        state.insertAfter = -1;
+        state.selectedPoint = at;
+        afterEdit();
+      }
+      return;
+    }
+    const hit = pressPoint(mx, my);
+    if (hit >= 0 && !onFocusedLayer(state.draft.points[hit].layer)) {
+      state.selectedPoint = hit;
+      renderDetail();
+      draw();
+      return;
+    }
+    if (hit >= 0) {
+      const p = state.draft.points[hit];
+      state.dragPoint = hit;
+      state.dragMoved = false;
+      state.dragOrigin = { mx, my, x: p.x, y: p.y };
+      state.selectedPoint = hit;
+      draw();
+      return;
+    }
+    // 点在线上就插一个途径点，不然就是平移底图
+    const seg = hitSegment(mx, my);
+    if (seg) {
+      const at = insertPointAfter(seg.index, seg.x, seg.y, seg.layer);
+      state.selectedPoint = at;
+      afterEdit();
+      return;
+    }
+  } else if (!state.recording) {
+    let hit = pressPoint(mx, my);
+    if (hit >= 0) {
+      hit = cycleOverlap(hit);
+      state.selectedPoint = hit;
+      renderDetail();
+      draw();
+      return;
+    }
+  }
+
+  if (!state.recording) {
+    const spawn = hitSpawn(mx, my);
+    if (spawn && spawn.spawn_id !== state.activeSpawnId) {
+      guardUnsaved(() => selectSpawn(spawn.spawn_id));
+      return;
+    }
+  }
+
+  state.dragging = true;
+  state.dragStart = [e.clientX - state.offsetX, e.clientY - state.offsetY];
+  wrap.classList.add('dragging');
+});
+
+wrap.addEventListener('mousemove', (e) => {
+  const [mx, my] = localMouse(e);
+
+  if (state.dragPoint >= 0 && canEdit()) {
+    const o = state.dragOrigin;
+    const p = state.draft.points[state.dragPoint];
+    if (!p || !o) return;
+    if (!state.dragMoved) {
+      if (Math.hypot(mx - o.mx, my - o.my) < DRAG_THRESHOLD) return;
+      recordHistory();
+      state.dragMoved = true;
+    }
+    // 按鼠标位移移动，不把点吸到光标上：从点边缘按下也不会先跳一下。
+    [p.x, p.y] = clampToMap(
+      o.x + Math.round((mx - o.mx) / state.scale),
+      o.y + Math.round((my - o.my) / state.scale)
+    );
+    state.draft.revision++;
+    draw();
+    return;
+  }
+
+  state.hoverMap = toGlobal(mx, my);
+  if (state.insertAfter >= 0) {
+    state.mouseMap = state.hoverMap;
+    draw();
+    return;
+  }
+
+  if (state.dragging) return;
+  renderHud();
+
+  if (canEdit() && hitPoint(mx, my) >= 0) { wrap.style.cursor = 'move'; return; }
+  if (canEdit() && hitSegment(mx, my)) { wrap.style.cursor = 'copy'; return; }
+  if (!state.recording && hitSpawn(mx, my)) { wrap.style.cursor = 'pointer'; return; }
+  wrap.style.cursor = '';
+});
+
+// 松开事件挂在 window 上：拖点时鼠标可能已经移出画布，
+// 挂在画布上会收不到 mouseup，点位就一直跟着鼠标走。
+window.addEventListener('mouseup', (e) => {
+  if (state.dragPoint >= 0) {
+    const moved = state.dragMoved;
+    let index = state.dragPoint;
+    state.dragPoint = -1;
+    state.dragMoved = false;
+    state.dragOrigin = null;
+    if (moved) {
+      afterEdit();
+    } else if (e.button === 0) {
+      index = cycleOverlap(index);
+      state.selectedPoint = index;
+      renderDetail();
+      draw();
+      showPointMenu(index, e.clientX, e.clientY);
+    }
+    return;
+  }
+  if (state.dragging) {
+    state.dragging = false;
+    wrap.classList.remove('dragging');
+    wrap.style.cursor = '';
+  }
+});
+
+// 点在菜单外面就收起菜单
+window.addEventListener('mousedown', (e) => {
+  if (!pointMenu.contains(e.target)) hidePointMenu();
+}, true);
+
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    if (!modalOpen()) saveDraft();
+    return;
+  }
+  if (e.key === 'Escape') {
+    if (modalOpen()) { closeModal(); return; }
+    cancelInsert();
+    hidePointMenu();
+    return;
+  }
+  // 输入框和下拉框里的按键留给它们自己（比如在坐标框里撤销输入）。
+  if (modalOpen() || isTypingTarget(e.target)) return;
+  const key = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && (key === 'y' || (key === 'z' && e.shiftKey))) {
+    e.preventDefault();
+    redoEdit();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && key === 'z') {
+    e.preventDefault();
+    undoEdit();
+    return;
+  }
+  if (!canEdit() || state.selectedPoint < 0 || e.ctrlKey || e.metaKey || e.altKey) return;
+  const step = e.shiftKey ? 5 : 1;
+  const moves = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
+  if (moves[e.key]) {
+    e.preventDefault();
+    hidePointMenu();
+    nudgePoint(moves[e.key][0], moves[e.key][1]);
+    return;
+  }
+  if (e.key === 'Delete' && state.selectedPoint > 0) {
+    e.preventDefault();
+    hidePointMenu();
+    deletePoint(state.selectedPoint);
+  }
+});
+
+wrap.addEventListener('mouseleave', () => {
+  state.hoverMap = null;
+  renderHud();
+  if (state.insertAfter >= 0) {
+    state.mouseMap = null;
+    draw();
+  }
+});
+
+window.addEventListener('mousemove', (e) => {
+  if (!state.dragging) return;
+  state.offsetX = e.clientX - state.dragStart[0];
+  state.offsetY = e.clientY - state.dragStart[1];
+  draw();
+});
+
+wrap.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const rect = wrap.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const before = [(mx - state.offsetX) / state.scale, (my - state.offsetY) / state.scale];
+  const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+  state.scale = Math.min(Math.max(state.scale * factor, 0.05), MAX_SCALE);
+  state.autoFit = false;
+  state.offsetX = mx - before[0] * state.scale;
+  state.offsetY = my - before[1] * state.scale;
+  draw();
+}, { passive: false });
+
+window.addEventListener('resize', resizeCanvas);
+window.addEventListener('beforeunload', (e) => {
+  if (hasUnsavedEdits()) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+document.getElementById('saveButton').onclick = () => saveDraft();
+document.getElementById('undoButton').onclick = () => undoEdit();
+document.getElementById('redoButton').onclick = () => redoEdit();
+document.getElementById('btnCreate').onclick = () => openCreateRoute();
+document.getElementById('btnBackup').onclick = () => guardUnsaved(() => {
+  const data = { routes: state.routes.filter(isCustom), active: state.routes.filter(r => r.active)
+    .map(r => ({ source: r.source, route_id: r.route_id })) };
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'}));
+  link.download = '贝果路线-' + new Date().toISOString().slice(0, 10) + '.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+});
+document.getElementById('btnManage').onclick = () => openManage();
+
+// ---------- 供事件流与内部调用 ----------
+window.bagelEditor = {
+  // 推送全部出生点与路线；保住当前选择和未保存的草稿。
+  setData(data) {
+    state.spawns = data.spawns || [];
+    state.rooms = data.rooms || [];
+    state.roomAnchors = state.rooms.map(r => ({
+      spawn_id: ROOM_PREFIX + r.room_id, room_id: r.room_id, name: r.name, layer: r.layer, map_id: r.map_id,
+      x: r.x, y: r.y, radius: r.radius, problem: r.problem, isRoom: true,
+    }));
+    state.routes = data.routes || [];
+    const keptDraft = state.draft;
+    if (!state.activeSpawnId || !getSpawn(state.activeSpawnId)) {
+      const first = state.spawns.find(s => s.map_id === state.activeMap) || state.spawns[0];
+      state.activeSpawnId = first ? first.spawn_id : null;
+      if (first && !state.activeMap) state.activeMap = first.map_id;
+    }
+    if (!state.selectedKey || !routeByKey(state.selectedKey)) {
+      const route = state.activeSpawnId
+        ? (activeRouteOf(state.activeSpawnId) || routesForSpawn(state.activeSpawnId)[0]) : null;
+      state.selectedKey = route ? routeKey(route) : null;
+      state.selectedPoint = -1;
+      resetDraft();
+      state.activeFloor = defaultFloor();
+    } else if (keptDraft && keptDraft.key === state.selectedKey) {
+      state.draft = keptDraft;
+    } else {
+      resetDraft();
+    }
+    renderAll();
+  },
+  setBusy(busy) {
+    state.trial = !!busy.trial;
+    if (busy.recording !== undefined) state.recording = !!busy.recording;
+    cancelInsert();
+    renderAll();
+  },
+  isDirty() { return hasUnsavedEdits(); },
+  openCreate() { openCreateRoute(); },
+  openManage() { openManage(); },
+  startRecording(name) {
+    const already = state.recording;
+    state.recording = true;
+    if (!already) state.livePoints = [];
+    state.insertAfter = -1;
+    hidePointMenu();
+    notify('开始录制「' + name + '」');
+    renderAll();
+  },
+  stopRecording(select) {
+    // 录制态必须连同点与角色位置一起清掉：draw() 只看 livePoints
+    // 非空就画，残留下来会在图上留一圈点不掉的「死点」。
+    state.recording = false;
+    stoppingRecord = false;
+    state.livePoints = [];
+    state.livePosition = null;
+    if (select && routeByKey(routeKey(select))) selectRoute(routeKey(select));
+    else renderAll();
+  },
+  addPoint(point) {
+    state.livePoints.push(point);
+    const layer = state.byName[point.layer];
+    if (layer && state.activeMap !== layer.map_id) { state.activeMap = layer.map_id; renderMapTabs(); }
+    followFloor(point.layer);
+    renderDetail();
+    draw();
+  },
+  popPoint() {
+    state.livePoints.pop();
+    renderDetail();
+    draw();
+  },
+  setPosition(layerName, localXY) {
+    const layer = layerName ? state.byName[layerName] : null;
+    if (!layer || !localXY) { state.livePosition = null; draw(); return; }
+    if (state.activeMap !== layer.map_id) { state.activeMap = layer.map_id; renderAll(); }
+    followFloor(layerName);
+    state.livePosition = toMapCanvas(localXY[0] + layer.origin[0], localXY[1] + layer.origin[1]);
+    draw();
+  },
+  // 持续定位的一次结果：更新工具栏坐标和地图标记。开关打开后的第一次结果把视野移过去（不改缩放），
+  // 之后不再动视野，免得拖不动地图。
+  updateLocated(layerName, globalXY) {
+    const layer = state.byName[layerName];
+    if (!state.tracking || !layer || !globalXY) return;
+    const first = !state.located;
+    // 角色换了楼层才跟过去，平时可以切到别的楼层看。
+    const floorChanged = first || floorOf(state.located.layer) !== floorOf(layerName);
+    state.located = { layer: layerName, x: Math.round(globalXY[0]), y: Math.round(globalXY[1]) };
+    if (floorChanged) followFloor(layerName);
+    const span = document.getElementById('locatedText');
+    // 已有坐标文字时原地改字，不重建工具栏，正在选中的文字不会丢。
+    if (span && !first) span.textContent = locatedText();
+    else renderMapTabs();
+    if (!state.trackCentered) {
+      state.trackCentered = true;
+      if (layer.map_id !== state.activeMap) {
+        notify('角色在' + layer.map_id + '，切到该地图可看到位置标记');
+      } else {
+        const m = state.maps[state.activeMap];
+        const rect = wrap.getBoundingClientRect();
+        if (m && rect.width) {
+          state.autoFit = false;
+          state.offsetX = rect.width / 2 - (state.located.x - m.x0) * state.scale;
+          state.offsetY = rect.height / 2 - (state.located.y - m.y0) * state.scale;
+        }
+      }
+    }
+    draw();
+  },
+  // 持续定位结束：开关复原；出错时提示原因。坐标保留最后一次结果，方便复制。
+  trackStopped(ok, message) {
+    state.tracking = false;
+    if (!ok && message) notify(message, true);
+    renderMapTabs();
+  }
+};
+
+function applyFullState(snapshot) {
+  if (!snapshot) return;
+  applyTheme(snapshot.theme);
+  setTopStatus(snapshot.status || '就绪', !!snapshot.status_error);
+  state.recording = !!snapshot.recording;
+  state.trial = !!snapshot.trial;
+  state.tracking = !!snapshot.tracking;
+  const pos = state.recording ? snapshot.live_position : null;
+  let recLayerName = '';
+  if (state.recording) {
+    state.livePoints = Array.isArray(snapshot.live_points) ? snapshot.live_points : [];
+    if (pos && pos.layer && state.byName[pos.layer]) {
+      recLayerName = pos.layer;
+    } else if (state.livePoints.length) {
+      const lastPt = state.livePoints[state.livePoints.length - 1];
+      if (lastPt && lastPt.layer && state.byName[lastPt.layer]) recLayerName = lastPt.layer;
+    }
+    if (recLayerName) {
+      const recLayer = state.byName[recLayerName];
+      if (recLayer && state.maps[recLayer.map_id]) state.activeMap = recLayer.map_id;
+    }
+  } else {
+    stoppingRecord = false;
+    state.livePoints = [];
+    state.livePosition = null;
+  }
+  if (snapshot.located) state.located = snapshot.located;
+  window.bagelEditor.setData(snapshot);
+  if (state.recording && recLayerName) {
+    const recLayer = state.byName[recLayerName];
+    if (recLayer && state.maps[recLayer.map_id]) {
+      state.activeMap = recLayer.map_id;
+      state.activeFloor = floorOf(recLayerName);
+    }
+    if (pos && pos.layer && pos.local_xy && state.byName[pos.layer]) {
+      const posLayer = state.byName[pos.layer];
+      state.livePosition = toMapCanvas(pos.local_xy[0] + posLayer.origin[0], pos.local_xy[1] + posLayer.origin[1]);
+    } else {
+      state.livePosition = null;
+    }
+    if (!initialSynced) {
+      state.autoFit = true;
+      fitMap();
+    }
+    renderAll();
+  }
+  if (!initialSynced) {
+    initialSynced = true;
+    if (!state.recording) focusRoute();
+  }
+}
+
+function connectEvents() {
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+  const url = '/api/events?token=' + encodeURIComponent(AUTH_TOKEN);
+  eventSource = new EventSource(url);
+  eventSource.addEventListener('state', (ev) => {
+    applyFullState(JSON.parse(ev.data));
+  });
+  eventSource.addEventListener('theme', (ev) => {
+    applyTheme(JSON.parse(ev.data).theme);
+  });
+  eventSource.addEventListener('data', (ev) => {
+    window.bagelEditor.setData(JSON.parse(ev.data));
+  });
+  eventSource.addEventListener('status', (ev) => {
+    const d = JSON.parse(ev.data);
+    if (d && d.message) setTopStatus(d.message, !!d.error);
+  });
+  eventSource.addEventListener('busy', (ev) => {
+    window.bagelEditor.setBusy(JSON.parse(ev.data));
+  });
+  eventSource.addEventListener('recording_started', (ev) => {
+    const d = JSON.parse(ev.data);
+    stoppingRecord = false;
+    window.bagelEditor.startRecording((d && d.name) || '');
+  });
+  eventSource.addEventListener('recording_stopped', (ev) => {
+    const d = JSON.parse(ev.data);
+    window.bagelEditor.stopRecording((d && d.select) || null);
+    if (d && d.message) {
+      setTopStatus(d.message, !d.ok);
+      notify(d.message, !d.ok);
+    }
+  });
+  eventSource.addEventListener('point_added', (ev) => {
+    const d = JSON.parse(ev.data);
+    if (d && d.point) window.bagelEditor.addPoint(d.point);
+  });
+  eventSource.addEventListener('point_popped', () => {
+    window.bagelEditor.popPoint();
+  });
+  eventSource.addEventListener('position', (ev) => {
+    const d = JSON.parse(ev.data);
+    window.bagelEditor.setPosition(d ? d.layer : null, d ? d.local_xy : null);
+  });
+  eventSource.addEventListener('located', (ev) => {
+    const d = JSON.parse(ev.data);
+    if (d) window.bagelEditor.updateLocated(d.layer, d.xy);
+  });
+  eventSource.addEventListener('track_stopped', (ev) => {
+    const d = JSON.parse(ev.data);
+    window.bagelEditor.trackStopped(!!(d && d.ok), (d && d.message) || '');
+  });
+  eventSource.addEventListener('server_closing', (ev) => {
+    serverClosed = true;
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+    const d = JSON.parse(ev.data || '{}');
+    setTopStatus((d && d.message) || '主程序已关闭路线编辑器，可关闭此标签页', true);
+    syncTopBar();
+  });
+  eventSource.onerror = () => {
+    if (!serverClosed) setTopStatus('与主程序连接断开，正在重连…', true);
+  };
+}
+
+async function startEditor() {
+  syncTopBar();
+  resizeCanvas();
+  if (!AUTH_TOKEN) {
+    setTopStatus('缺少访问令牌，请从贝果计划重新打开路线编辑器', true);
+    hud.textContent = '缺少访问令牌，请从设置页重新打开';
+    serverClosed = true;
+    syncTopBar();
+    return;
+  }
+  try {
+    await boot();
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    setTopStatus('地图底图载入失败：' + msg, true);
+    hud.textContent = '地图底图载入失败';
+    return;
+  }
+  connectEvents();
+}
+
+startEditor();
+</script>
+</body>
+</html>

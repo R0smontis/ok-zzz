@@ -252,3 +252,20 @@ area_list:
   - 35
   - 720
   - 800
+- area_name: 玩法引导标题
+  pc_rect:
+  - 310
+  - 210
+  - 565
+  - 300
+  text: 玩法引导
+  lcs_percent: 0.7
+- area_name: 玩法引导关闭
+  pc_rect:
+  - 1480
+  - 190
+  - 1630
+  - 300
+  template_sub_dir: menu
+  template_id: btn_close
+  template_match_threshold: 0.7

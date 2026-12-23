@@ -33,6 +33,7 @@ class BagelWaitWarehouse(BagelOperation):
         super().handle_init()
         self._last_observed = None
         self._handled_notices.clear()
+        self.saw_auction_notice = False
         self._reset_warehouse()
 
     def handle_pause(self) -> None:
@@ -69,6 +70,25 @@ class BagelWaitWarehouse(BagelOperation):
                     return self.round_fail('结算提示按键未送达，停止并保留现场')
                 self._handled_notices.add(status)
                 return self.round_wait(status, wait=0.5)
+        if self._has('标题', '贝果-竞拍卡转化提示'):
+            self._reset_warehouse()
+            self.saw_auction_notice = True
+            name = '贝果-竞拍卡转化提示'
+            if name in self._handled_notices:
+                return self.round_wait('等待竞拍卡转化提示关闭', wait=0.5)
+            if not self._has('确认', name):
+                return self.round_wait('等待竞拍卡转化确认按钮', wait=0.25)
+            if pad_driven(self.ctx):
+                if not self.ctx.run_context.is_context_running or paused != self.pause_total_time:
+                    return self.round_wait('重新核对转化提示', wait=0.25)
+                if not press(self.ctx, 'a'):
+                    return self.round_fail('竞拍卡转化确认未送达')
+            else:
+                clicked = self.round_by_find_and_click_area(self.last_screenshot, name, '确认')
+                if not clicked.is_success:
+                    return clicked
+            self._handled_notices.add(name)
+            return self.round_wait('等待竞拍卡转化提示关闭', wait=0.5)
         if self._has('标题', '贝果-拟态单质提示'):
             self._reset_warehouse()
             clicked = self.round_by_find_and_click_area(

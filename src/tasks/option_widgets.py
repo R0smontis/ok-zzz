@@ -387,6 +387,13 @@ def install_option_widgets():
                 from src.tasks.app_option_ui import option_schema
                 refresh = lambda: option_schema('bagel', key, config=config)
             widget = AppChoiceWidget(description, config, key, schema, refresh_schema=refresh)
+            if key == 'mode' and getattr(task, 'app_id', None) == 'bagel':
+                from ok import og
+                from qfluentwidgets import PushButton
+                from zzz_od.application.bagel.gui.route_web_editor import open_route_editor
+                editor = PushButton('可视化路线编辑器')
+                editor.clicked.connect(lambda: open_route_editor(og.my_app.context, lambda: task.running))
+                widget.add_widget(editor, stretch=0)
             if refresh and key == 'route_override':
                 from qfluentwidgets import PushButton
                 from src.tasks.plan_widgets import BagelRoutesDialog

@@ -81,3 +81,61 @@ spawn_points:
     y: 421
     radius: 100
     initial_route: null
+  - id: blackwater_maintenance_tops
+    name: 设备检修站 TOPS
+    layer: 黑水基地/Layer01_2
+    x: 299
+    y: 399
+    radius: 16
+    initial_route: null
+    difficulties: [困难, 高危]
+  - id: blackwater_maintenance_sewer
+    name: 设备检修站下水道
+    layer: 黑水基地/Layer01_1
+    x: 407
+    y: 193
+    radius: 16
+    initial_route: 设备检修站下水道-默认
+    difficulties: [困难, 高危]
+  - id: blackwater_maintenance_d23
+    name: 设备检修站 D23
+    layer: 黑水基地/Layer01_1
+    x: 373
+    y: 211
+    radius: 16
+    initial_route: 设备检修站 D23-默认
+    difficulties: [困难, 高危]
+  - id: blackwater_warehouse_ne
+    name: 仓储区右上角
+    layer: 黑水基地/Layer01_1
+    x: 349
+    y: 485
+    radius: 16
+    initial_route: 仓储区右上角-默认
+    difficulties: [高危]
+  - id: blackwater_warehouse_sw
+    name: 仓储区左下角
+    layer: 黑水基地/Layer01_1
+    x: 253
+    y: 574
+    radius: 16
+    initial_route: 仓储区左下角-默认
+    difficulties: [高危]
+  - id: suburb_rally_south
+    name: 绮梦沙滩
+    layer: 城郊幻境/05_1_1
+    x: 644
+    y: 835
+    radius: 16
+    initial_route: 绮梦沙滩-拉力跑刀
+    difficulties: [高危]
+    rally_only: true
+  - id: janus_commercial_walk
+    name: 商业步道
+    layer: 雅努斯幻境/Custom
+    x: 585
+    y: 1478
+    radius: 16
+    initial_route: 商业步道-拉力
+    difficulties: [高危]
+    rally_only: true

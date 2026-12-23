@@ -27,6 +27,8 @@ rooms:
     initial_entry_routes:
       bunless_bae_town_east: 野人镇_东-芝邦邦餐厅-入口段-默认
       bunless_bae_town_west: 野人镇_西-芝邦邦餐厅-入口段-默认
+      bahamut_warehouse_north: 巴哈姆特仓库_北-芝邦邦餐厅-入口段-默认
+      bahamut_warehouse_east: 巴哈姆特仓库_东-芝邦邦餐厅-入口段-默认
   - id: bunless_storage_2f
     name: 无力野人镇仓储中心二层板房
     layer: 城郊幻境/Custom4_1
@@ -37,3 +39,5 @@ rooms:
     initial_entry_routes:
       bunless_bae_town_east: 野人镇_东-仓储中心二层板房-入口段-默认
       bunless_bae_town_west: 野人镇_西-仓储中心二层板房-入口段-默认
+      bahamut_warehouse_north: 巴哈姆特仓库_北-仓储中心二层板房-入口段-默认
+      bahamut_warehouse_east: 巴哈姆特仓库_东-仓储中心二层板房-入口段-默认

@@ -17,20 +17,26 @@
    "kind": "beacon"
   },
   {
-   "x": 663,
-   "y": 270,
+   "x": 628,
+   "y": 376,
    "layer": "城郊幻境/Custom4",
    "kind": "beacon"
   },
   {
-   "x": 778,
-   "y": 273,
+   "x": 683,
+   "y": 390,
    "layer": "城郊幻境/Custom4",
    "kind": "beacon"
   },
   {
-   "x": 933,
-   "y": 224,
+   "x": 732,
+   "y": 293,
+   "layer": "城郊幻境/Custom4",
+   "kind": "beacon"
+  },
+  {
+   "x": 875,
+   "y": 234,
    "layer": "城郊幻境/Custom4",
    "kind": "beacon"
   },

@@ -12,7 +12,7 @@ from zzz_od.application.bagel.operation.deposit import BagelDeposit
 
 def config_for(steps, mode=MODE_KEYCARD):
     config = object.__new__(BagelConfig)
-    config.get = dict(mode=mode, auto_clean_warehouse=True, clean_mode=CLEAN_MODE_CUSTOM,
+    config.get = dict(mode=mode, sell_mode="warehouse", auto_clean_warehouse=True, clean_mode=CLEAN_MODE_CUSTOM,
                       clean_steps=steps).get
     return config
 

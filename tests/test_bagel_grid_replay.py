@@ -115,9 +115,11 @@ def test_other_type_badge_confirms_without_stalling_collection_progress():
     mark = BagelSlotMark(0, Point(100, 100), 'S', ITEM_TYPE_OTHER)
     assert progress.ready_items([mark], 2) == []
     progress.observe([slots.SLOT_ITEM], 3, 3)
-    assert progress.ready_items([mark], 3) == [mark]
+    assert progress.ready_items([mark], 3) == []
+    progress.observe([slots.SLOT_ITEM], 3.5, 3.5)
+    assert progress.ready_items([mark], 3.5) == [mark]
     assert not progress.pending
-    assert progress.last_progress_time == 3
+    assert progress.last_progress_time == 3.5
 
 
 def test_drag_recheck_accepts_other_type_after_fix(monkeypatch):

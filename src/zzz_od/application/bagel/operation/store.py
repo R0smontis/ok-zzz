@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # 移植自 zzz-bagel-plugin (GPL-3.0)
-# 来源: https://github.com/Cora093/zzz-bagel-plugin (commit e49672b)
+# 来源: https://github.com/Cora093/zzz-bagel-plugin (e49672b + v1.2.1 1975f74b)
 # 路径: bagel/operation/store.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 from __future__ import annotations
@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING
 
 from onedragon.base.controller.drag_timing import DragTiming
 from onedragon.base.geometry.point import Point
-from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.utils.log_utils import log
@@ -24,7 +23,10 @@ from ..stats import (
     BagelSafeLedger,
     format_value,
 )
+from ..defs import LOW_YIELD_FIRST_ITEM_WAIT_SECONDS
+from ..vision.slots import SLOT_EMPTY
 from ..vision.item_vision import (
+    is_low_priority,
     ACTION_FILL,
     ACTION_STACK,
     ACTION_SWAP,
@@ -141,6 +143,9 @@ class BagelStoreSafe(BagelOperation):
         super().__init__(ctx, op_name='贝果-装入安全箱', timeout_seconds=self.TOTAL_TIMEOUT_SECONDS)
         self.blueprint_priority: bool = blueprint_priority
         self.ledger: BagelSafeLedger | None = ledger
+        self.low_priority = None
+        self.auction_card_capped = False
+        self._clear_low_yield_rules()
         self.collect_quality: str | None = collect_quality
         self.min_profit: int = max(0, int(min_profit or 0))
         self.target_profit: int = max(0, int(target_profit or 0))
@@ -642,6 +647,10 @@ class BagelStoreSafe(BagelOperation):
         results = self._ready_results([
             mark for mark in results if mark.index not in self._unstorable
         ])
+        if not self.moved and not self.acted:
+            skipped = self._check_low_yield_count() or self._check_low_yield_first_item()
+            if skipped is not None:
+                return skipped
         results = self._filter_results_for_mode(results)
         # 有空安全箱格时先等全部结果格揭示并确认，才能在同一容器的全部候选间
         # 按实际价值比较；提前行动会先占用格子，后续高价物品只能留在容器。
@@ -679,6 +688,7 @@ class BagelStoreSafe(BagelOperation):
             stack_target=lambda mark: find_stack_target(screen, mark, safes, self._stack_blocked),
             quantity=lambda mark: read_quantity(self.ctx, screen, mark.center),
             value_of=self._cached_result_value if pad_driven(self.ctx) else None,
+            auction_card_capped=self.auction_card_capped,
             preferred_of=self._missing_target_priority if self.missing_targets else None,
         )
         if choice is None:
@@ -1132,10 +1142,82 @@ class BagelStoreSafe(BagelOperation):
             return '容器：'
         return ''
 
+    STATUS_LOW_YIELD = '低出货跳过'
+
+    def _clear_low_yield_rules(self) -> None:
+        """本次容器的跳过判定已结束，后续不再重复检查。"""
+        self.low_yield_max = None
+        self.low_yield_first_item = None
+        self._first_item_wait_since = None
+
+    def _check_low_yield_count(self) -> OperationRoundResult | None:
+        """按出货格数上限跳过；格数符合额外规则时开始等第 1 格确认。格数未数清时不打断收集。"""
+        if self._first_item_wait_since is not None:
+            return None
+        if self.low_yield_max is None and self.low_yield_first_item is None:
+            return None
+        count = self._search_progress.output_count()
+        if count is None:
+            return None
+        limit = self.low_yield_max
+        extra = self.low_yield_first_item
+        if limit is not None and count <= limit:
+            self._clear_low_yield_rules()
+            log.info('贝果低出货判断：出货 %s 格，不超过 %s 格，跳过本容器', count, limit)
+            return self.round_success(self.STATUS_LOW_YIELD)
+        if extra is None or count != extra[0]:
+            self._clear_low_yield_rules()
+            if limit is not None:
+                log.info('贝果低出货判断：出货 %s 格，多于 %s 格，照常搜查', count, limit)
+            return None
+        self.low_yield_max = None
+        self._first_item_wait_since = self.operation_usage_time
+        return None
+
+    def _check_low_yield_first_item(self) -> OperationRoundResult | None:
+        """出货格数符合额外规则时，按第 1 格确认后的品质与类型决定是否跳过。
+
+        只用 `BagelSearchProgress.confirmed`（两帧类型、品质一致且角标有效），不按单帧
+        读数下结论；限时内确认不了就放弃规则照常搜查，不拖到「无确认进展」失败。
+        """
+        extra = self.low_yield_first_item
+        since = self._first_item_wait_since
+        if extra is None or since is None:
+            return None
+        count, quality, item_type = extra
+        progress = self._search_progress
+        identity = progress.confirmed.get(0)
+        if identity is None:
+            if progress.states and progress.states[0] == SLOT_EMPTY and 0 not in progress.required:
+                self._clear_low_yield_rules()
+                log.info('贝果低出货判断：出货 %s 格，第 1 格为空，照常搜查', count)
+                return None
+            if self.operation_usage_time - since >= LOW_YIELD_FIRST_ITEM_WAIT_SECONDS:
+                self._clear_low_yield_rules()
+                log.info(
+                    '贝果低出货判断：出货 %s 格，第 1 格 %.0f 秒内未确认，照常搜查',
+                    count, LOW_YIELD_FIRST_ITEM_WAIT_SECONDS,
+                )
+                return None
+            return self.round_wait('等待第 1 格确认以判断低出货', wait=self.PANEL_POLL_SECONDS)
+        self._clear_low_yield_rules()
+        first_type, first_quality = identity
+        if (first_type, first_quality) == (item_type, quality):
+            log.info('贝果低出货判断：出货 %s 格且第 1 格为 %s %s，跳过本容器', count, first_quality, first_type)
+            return self.round_success(self.STATUS_LOW_YIELD)
+        log.info('贝果低出货判断：出货 %s 格，第 1 格为 %s %s，照常搜查', count, first_quality, first_type)
+        return None
+
     def _filter_results_for_mode(self, results: list[BagelSlotMark]) -> list[BagelSlotMark]:
         """红品收集模式下只保留 Z 品质候选，其他结果格明确跳过并留给全部拾取。"""
         if self.collect_quality is None:
-            return results
+            keep = []
+            for mark in results:
+                if is_low_priority(mark, self.low_priority, self.auction_card_capped):
+                    self._search_progress.mark_handled(mark.index, '留到背包整理', self.operation_usage_time)
+                else:
+                    keep.append(mark)
+            return keep
         kept: list[BagelSlotMark] = []
         for mark in results:
             if mark.quality == self.collect_quality:
@@ -1300,6 +1382,7 @@ def record_safe_items(ctx: ZContext, screen: MatLike, ledger: BagelSafeLedger | 
     """
     if ledger is None:
         return
+    ledger.auction_card_seen = False
     try:
         safe = inspect_safe_slots(screen)
         if safe is None:

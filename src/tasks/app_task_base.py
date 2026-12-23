@@ -91,6 +91,21 @@ class AppTaskBase(ZzzBaseTask, BaseTask):
                 updates['record_overlay'] = {**app_config.data.get('record_overlay', {}), 'show': parsed}
             else:
                 updates[key] = parsed
+        if self.app_id == 'bagel':
+            from zzz_od.application.bagel.defs import MAP_JANUS, MAP_OUTSKIRTS, MAP_BLACKWATER
+            if 'keycard_room' in updates:
+                selection = updates['keycard_room']
+                updates['keycard_rooms'] = selection.split('|') if selection else []
+            if 'rally_outskirts' in updates:
+                actions = {}
+                for key, area in [('rally_janus', MAP_JANUS), ('rally_outskirts', MAP_OUTSKIRTS),
+                                  ('rally_blackwater', MAP_BLACKWATER)]:
+                    value = updates.pop(key, 'run')
+                    actions[area] = [] if value == 'skip' else value.split('|')
+                updates['rally_map_modes'] = actions
+            if 'clean_steps' in updates and updates['clean_steps'] != app_config.data.get('clean_steps', []):
+                # 只有用户编辑过出售步骤，才由新步骤重新推导本局出售范围。
+                updates['sell_items'] = None
         from zzz_od.application.charge_plan.charge_plan_config import ChargePlanItem
         if self.app_id == 'charge_plan':
             from zzz_od.application.charge_plan.charge_plan_config import ChargePlanConfig
@@ -130,9 +145,11 @@ class AppTaskBase(ZzzBaseTask, BaseTask):
             if self.app_id == 'bagel':
                 from zzz_od.application.bagel.route.route_store import BagelRouteStore
                 app_config.validate()
-                if app_config.is_keycard:
-                    BagelRouteStore(ctx).load_catalog().selected_room(app_config.keycard_room, app_config.map)
-                elif not app_config.is_record and app_config.route_override:
+                if app_config.uses_keycard:
+                    catalog = BagelRouteStore(ctx).load_catalog()
+                    for room_id in app_config.keycard_rooms:
+                        catalog.selected_room(room_id, MAP_OUTSKIRTS if app_config.is_rally else app_config.map)
+                elif not app_config.is_record and not app_config.is_rally and app_config.route_override:
                     BagelRouteStore(ctx).load_catalog().selected_run(
                         app_config.route_override, app_config.map, require_extract=app_config.uses_loadout,
                     )

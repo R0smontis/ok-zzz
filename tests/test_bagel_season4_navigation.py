@@ -203,12 +203,11 @@ def test_blackwater_can_be_left_in_both_input_modes(real_ocr, target, steps):
     assert keyboard.choose_difficulty().is_success
 
 
-def test_blackwater_is_not_a_runnable_target(real_ocr):
-    assert '黑水基地' not in MAPS
+def test_blackwater_is_a_runnable_target(real_ocr):
+    assert '黑水基地' in MAPS
     op = _entry(real_ocr, '黑水基地')
     _show(op, 'blackwater')
-    assert op.choose_map().is_fail
-    assert not op.open_prepare().is_success
+    assert op.choose_map().is_success
     op.ctx.controller.btn_press.assert_not_called()
 
 
@@ -229,3 +228,18 @@ def test_real_hard_to_hazard_and_back(real_ocr, name, target):
 def test_coin_ocr_fix_rejects_partial_or_unrelated_text(amount):
     assert nav._recommended_value(['推荐装备价值：' + amount], '推荐装备价值') is None
     assert nav._recommended_value(['推荐价值：⚽72100'], '推荐价值') is None
+
+
+@pytest.mark.parametrize('pad', [True, False])
+def test_real_blackwater_high_risk_and_locked_rally(real_ocr, pad):
+    from zzz_od.application.bagel.defs import MAP_BLACKWATER, MAP_RALLY
+    frame = cv2.cvtColor(cv2.imread(str(FIXTURES / 'screens/map_blackwater_high_risk.webp')), cv2.COLOR_BGR2RGB)
+    op = _entry(real_ocr, MAP_BLACKWATER, '高危', pad=pad)
+    op.last_screenshot = frame
+    assert nav.map_selection(op, frame) == (MAP_BLACKWATER, '高危')
+    assert op.choose_map().is_success
+    op.map_name = MAP_RALLY
+    outcome = op.choose_map()
+    assert outcome.is_fail and '未解锁' in outcome.status
+    op.ctx.controller.btn_press.assert_not_called()
+    op.ctx.controller.click.assert_not_called()

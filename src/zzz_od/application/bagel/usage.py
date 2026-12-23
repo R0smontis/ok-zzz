@@ -190,7 +190,9 @@ def log_start(config: BagelConfig, room_name: str | None = None) -> None:
         room_name: 开房卡模式的房间显示名称；跑刀为 None。
     """
     limit = str(config.max_success_rounds) if config.max_success_rounds else '不限'
-    if config.is_keycard:
+    if getattr(config, 'is_rally', False) is True:
+        log.info('拉力调查 · 高危 · 各地图策略 %s · 房间 %s', config.rally_map_modes, room_name or '无')
+    elif config.is_keycard:
         log.info(
             '开房卡模式：即将进入%s·%s，开「%s」。成功次数上限：%s。连续失败上限：%s。'
             '成功指刷开房卡门且有物资入仓。',
@@ -202,8 +204,7 @@ def log_start(config: BagelConfig, room_name: str | None = None) -> None:
             log.info('仓库没有该房间的卡（不自动购买）或刷卡处显示没有该卡时任务结束。')
         if config.keycard_reserve > 0:
             log.info(
-                '保留张数：%s。每次挑卡前翻完仓库全部页，按图标数该房间的卡（不点开、不含安全箱），'
-                '不多于 %s 张就不再挑卡，任务结束。',
+                '保留张数：%s。入场前读取邦邦卡包，刷卡前再次确认，剩余不多于 %s 张时不刷卡。',
                 config.keycard_reserve, config.keycard_reserve,
             )
     else:
@@ -234,7 +235,9 @@ def log_start(config: BagelConfig, room_name: str | None = None) -> None:
             '未核实价值不计入，设置后不再按成功局数上限结束。',
             f'{target:,}',
         )
-    if config.auto_clean_warehouse:
+    if config.auto_clean_warehouse and getattr(config, 'sell_mode', None) == 'safe':
+        log.info('仅卖本局：入仓前核对安全箱与撤离奖励，旧库存不参与。范围 %s', config.active_sell_items)
+    elif config.auto_clean_warehouse:
         log.info(
             '出售间隔：%s 次非空入仓；正常达到成功上限时补卖。计数不跨任务。',
             config.sell_interval,
@@ -280,8 +283,8 @@ def log_start(config: BagelConfig, room_name: str | None = None) -> None:
         else:
             log.info('撤离模式零携带入场。未命中路线时退出重选，时间不足或撤离未确认时停止输入。')
         return
-    if config.is_keycard:
-        log.info('开房卡模式只允许安全箱携带一张门禁卡。')
+    if getattr(config, 'uses_keycard', False) is True:
+        log.info('入场前核对零携带，刷卡使用邦邦卡包内的门禁卡。')
     elif config.is_red_collection:
         log.info('红色品质收集模式须核对零携带。')
     else:

@@ -1,0 +1,72 @@
+{
+ "version": 2,
+ "route_id": "仓储区左下角-默认",
+ "name": "仓储区左下角-默认",
+ "spawn_id": "blackwater_warehouse_sw",
+ "started_at": "2026-12-03T07:45:27-08:00",
+ "ended_at": "2026-12-03T08:45:02-08:00",
+ "points": [
+  {
+   "x": 253,
+   "y": 574,
+   "layer": "黑水基地/Layer01_1",
+   "kind": "beacon"
+  },
+  {
+   "x": 191,
+   "y": 572,
+   "layer": "黑水基地/Layer01_1",
+   "kind": "beacon"
+  },
+  {
+   "x": 135,
+   "y": 516,
+   "layer": "黑水基地/Layer01_1",
+   "kind": "beacon"
+  },
+  {
+   "x": 143,
+   "y": 383,
+   "layer": "黑水基地/Layer01_1",
+   "kind": "elevator",
+   "elevator_option": "",
+   "elevator_exit": "forward"
+  },
+  {
+   "x": 141,
+   "y": 230,
+   "layer": "黑水基地/Layer01_3",
+   "kind": "beacon"
+  },
+  {
+   "x": 172,
+   "y": 263,
+   "layer": "黑水基地/Layer01_3",
+   "kind": "beacon"
+  },
+  {
+   "x": 212,
+   "y": 252,
+   "layer": "黑水基地/Layer01_3",
+   "kind": "electronic_safe"
+  },
+  {
+   "x": 228,
+   "y": 239,
+   "layer": "黑水基地/Layer01_3",
+   "kind": "beacon"
+  },
+  {
+   "x": 190,
+   "y": 237,
+   "layer": "黑水基地/Layer01_4",
+   "kind": "beacon"
+  },
+  {
+   "x": 225,
+   "y": 226,
+   "layer": "黑水基地/Layer01_4",
+   "kind": "data_chassis"
+  }
+ ]
+}

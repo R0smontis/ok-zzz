@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
 # 移植自 zzz-bagel-plugin (GPL-3.0)
+# 来源: https://github.com/Cora093/zzz-bagel-plugin (v1.2.1, 1975f74b)
+# 路径: bagel/route/route_model.py
+# 本文件随 ok-zzz 以 GPL-3.0 继续分发。
+# -*- coding: utf-8 -*-
+# 移植自 zzz-bagel-plugin (GPL-3.0)
 # 来源: https://github.com/Cora093/zzz-bagel-plugin (commit e49672b)
 # 路径: bagel/route/route_model.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
@@ -76,32 +81,86 @@ BOX_CATEGORIES: dict[str, str] = {
     'suitcase': '行李箱',
     'handbag': '提包',
     'cabinet': '单斗柜',
+    'briefcase': '公文包',
+    'weapon_box': '武备箱',
+    'toolbox': '工具箱',
+    'file_cabinet': '文件柜',
+    'locker': '储物柜',
 }
-"""普通箱子的具体容器类别，只用于在路线内容里标注。
+"""普通箱子的具体容器类别，在路线内容里标注这里是什么容器。
 
-这几种容器的搜索面板、格子和「全部拾取」按钮位置都一样，执行时与普通箱子
-完全相同；分类只记下这里是什么容器，不改变走法和收集规则。
+这几种容器的搜索面板、格子和「全部拾取」按钮位置都一样，执行时走法与普通箱子
+相同。唯一的例外是低出货跳过：打开开关时，公文包按 `LOW_YIELD_SKIP_MAX` 判断。
 """
 
+ELECTRONIC_SAFE_CATEGORIES: dict[str, str] = {
+    'electronic_safe_optional': '电子保险箱（概率出现）',
+}
+"""电子保险箱的具体容器类别。
+
+与电子保险箱使用相同的提示识别与光圈解锁流程；概率出现的点在未刷出时
+减少位置重试并直接跳过，避免在空位反复尝试导致卡死。
+"""
+
+SAFE_CATEGORIES: dict[str, str] = {
+    'mechanical_safe_optional': '机械保险箱（概率出现）',
+    'data_chassis': '数据机箱',
+}
+"""机械保险箱的具体容器类别，在路线内容里标注这里是什么容器。
+
+这些容器和机械保险箱一样长按 F 打开，执行时走法相同。打开低出货跳过
+开关时，按 `LOW_YIELD_SKIP_MAX` 登记的上限判断，与机械保险箱相同。
+"""
+
+OPTIONAL_CONTAINER_KINDS: frozenset[str] = frozenset(
+    {'electronic_safe_optional', 'mechanical_safe_optional'},
+)
+"""概率出现的容器点类型：本局可能未刷新，靠近时减少位置重试并在未出现时跳过。"""
+
 CONTAINER_KINDS: frozenset[str] = frozenset(
-    {'electronic_safe', 'mechanical_safe', 'box', *BOX_CATEGORIES},
+    {
+        'electronic_safe',
+        'mechanical_safe',
+        'box',
+        *ELECTRONIC_SAFE_CATEGORIES,
+        *BOX_CATEGORIES,
+        *SAFE_CATEGORIES,
+    },
 )
 """会打开搜查面板的容器类点类型。"""
 
-KIND_ALIASES: dict[str, str] = {
-    'briefcase': 'box',
-}
-"""旧路线文件里的类型名到当前类型名；改名后仍能读回。"""
-
 KIND_LABELS: dict[str, str] = dict(POINT_KIND_LIST)
+KIND_LABELS.update(ELECTRONIC_SAFE_CATEGORIES)
 KIND_LABELS.update(BOX_CATEGORIES)
+KIND_LABELS.update(SAFE_CATEGORIES)
 KIND_LABELS[LOST_ITEM] = '小拾遗'
-"""类型标识到中文名，供界面与网页显示；普通箱子的具体类别也在这里。"""
+"""类型标识到中文名，供界面与网页显示；具体容器类别也在这里。"""
+
+
+def interaction_kind(kind: str) -> str:
+    """路线点类型对应的交互类型：具体容器类别归到所属的电子保险箱、机械保险箱或普通箱子。
+
+    Args:
+        kind: 路线点类型标识。
+
+    Returns:
+        执行时按哪种容器交互；不是具体类别时原样返回。
+    """
+    if kind in ELECTRONIC_SAFE_CATEGORIES:
+        return 'electronic_safe'
+    if kind in BOX_CATEGORIES:
+        return 'box'
+    if kind in SAFE_CATEGORIES:
+        return 'mechanical_safe'
+    return kind
+
 
 KIND_COLORS: dict[str, str] = {
     BEACON: '#2233b4',
     'electronic_safe': '#d97400',
+    **dict.fromkeys(ELECTRONIC_SAFE_CATEGORIES, '#d97400'),
     'mechanical_safe': '#8b3fc4',
+    **dict.fromkeys(SAFE_CATEGORIES, '#8b3fc4'),
     'box': '#1f8a4c',
     **dict.fromkeys(BOX_CATEGORIES, '#1f8a4c'),
     'door': '#238495',
@@ -193,7 +252,7 @@ class BagelRoutePoint:
         if not isinstance(item, dict):
             raise ValueError('点位不是对象')
         try:
-            kind = KIND_ALIASES.get(str(item['kind']), str(item['kind']))
+            kind = str(item['kind'])
             layer = str(item['layer'])
             x = float(item['x'])
             y = float(item['y'])
@@ -240,6 +299,10 @@ class BagelSpawnPoint:
     """识别半径（地图像素）：定位结果与出生点坐标的距离不超过它才算命中。"""
     initial_route: str | None = None
     """首次安装时默认开启的默认路线标识；None 表示首次安装时不开启任何路线。"""
+    difficulties: tuple[str, ...] = ()
+    """会出现该出生点的难度；空表示各难度都会出现。"""
+    rally_only: bool = False
+    """是否只在拉力调查模式出现；普通模式不参与出生点识别与统计。"""
 
     @property
     def map_id(self) -> str:
@@ -249,6 +312,12 @@ class BagelSpawnPoint:
     def distance_to(self, x: float, y: float) -> float:
         """与某个全局坐标的距离。"""
         return hypot(self.x - x, self.y - y)
+
+    def appears_in(self, difficulty: str | None, *, rally: bool = False) -> bool:
+        """该难度下是否会出现这个出生点；难度未知时一律算出现。"""
+        if self.rally_only and not rally:
+            return False
+        return difficulty is None or not self.difficulties or difficulty in self.difficulties
 
     def to_json(self) -> dict[str, Any]:
         """网页使用的出生点数据。"""
@@ -260,6 +329,7 @@ class BagelSpawnPoint:
             'x': round(self.x),
             'y': round(self.y),
             'radius': self.radius,
+            'rally_only': self.rally_only,
         }
 
 
@@ -553,8 +623,16 @@ def validate_route_name(name: str) -> str:
     return name
 
 
+def check_route_map(route: BagelRoute, map_id: str) -> str | None:
+    """路线可以跨层，所有点都必须在绑定的地图上。读取旧路线时不做此检查，以便修正。"""
+    for index, point in enumerate(route.points, start=1):
+        if map_id_of(point.layer) != map_id:
+            return f'第 {index} 点分层 {point.layer} 与路线 {map_id} 不在同一地图上'
+    return None
+
+
 def check_route_start(route: BagelRoute, spawn: BagelSpawnPoint) -> str | None:
-    """检查路线首点能否从出生点开始执行。
+    """检查路线能否从出生点开始执行，且全程在同一张地图上。
 
     首点必须是途径点，与出生点在同一完整分层，且位于出生点识别半径内。
 
@@ -575,7 +653,7 @@ def check_route_start(route: BagelRoute, spawn: BagelSpawnPoint) -> str | None:
     distance = spawn.distance_to(first.x, first.y)
     if distance > spawn.radius:
         return f'首点距{spawn.name} {distance:.0f}px，超出识别半径 {spawn.radius:.0f}px'
-    return None
+    return check_route_map(route, spawn.map_id)
 
 
 def check_run_points(route: BagelRoute, *, require_extract: bool = False) -> str | None:

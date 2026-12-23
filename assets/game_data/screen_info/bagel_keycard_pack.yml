@@ -1,0 +1,15 @@
+screen_id: bagel_keycard_pack
+screen_name: 贝果-卡包
+app_id: bagel
+pc_alt: false
+area_list:
+- area_name: 标题
+  area_type: text
+  id_mark: true
+  pc_rect:
+  - 340
+  - 200
+  - 480
+  - 245
+  text: 邦邦卡包
+  lcs_percent: 0.7

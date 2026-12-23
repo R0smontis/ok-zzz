@@ -1,0 +1,19 @@
+{
+ "version": 3,
+ "route_id": "风蚀公路_高-旅馆外箱近路",
+ "name": "风蚀公路_高-旅馆外箱近路（试验）",
+ "spawn_id": "windworn_highway_high",
+ "points": [
+  {"x": 35, "y": 520, "layer": "城郊幻境/Custom3", "kind": "beacon"},
+  {"x": 57, "y": 515, "layer": "城郊幻境/Custom3", "kind": "beacon"},
+  {"x": 40, "y": 476, "layer": "城郊幻境/Custom3", "kind": "beacon"},
+  {"x": 96, "y": 454, "layer": "城郊幻境/Custom3", "kind": "beacon"},
+  {"x": 107, "y": 440, "layer": "城郊幻境/Custom3", "kind": "beacon"},
+  {"x": 127, "y": 400, "layer": "城郊幻境/Custom3", "kind": "beacon"},
+  {"x": 148, "y": 384, "layer": "城郊幻境/Custom3", "kind": "beacon"},
+  {"x": 167, "y": 372, "layer": "城郊幻境/Custom3", "kind": "beacon"},
+  {"x": 149, "y": 375, "layer": "城郊幻境/Custom3", "kind": "beacon"},
+  {"x": 144, "y": 381, "layer": "城郊幻境/Custom3", "kind": "beacon"},
+  {"x": 137, "y": 380, "layer": "城郊幻境/Custom3", "kind": "electronic_safe"}
+ ]
+}

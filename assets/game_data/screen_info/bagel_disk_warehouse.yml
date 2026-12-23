@@ -1,0 +1,106 @@
+screen_id: bagel_disk_warehouse
+screen_name: 贝果-存盘仓库
+app_id: bagel
+pc_alt: false
+area_list:
+- area_name: 标题
+  pc_rect:
+  - 140
+  - 10
+  - 460
+  - 95
+  id_mark: true
+  text: 迷宫存盘仓库
+  lcs_percent: 0.7
+- area_name: 合成按钮
+  pc_rect:
+  - 320
+  - 980
+  - 640
+  - 1075
+- area_name: 合成
+  pc_rect:
+  - 320
+  - 980
+  - 640
+  - 1075
+  text: 合成
+  lcs_percent: 0.7
+- area_name: 取消合成
+  pc_rect:
+  - 320
+  - 980
+  - 640
+  - 1075
+  text: 取消合成
+  lcs_percent: 0.7
+- area_name: 合成预览
+  pc_rect:
+  - 1310
+  - 165
+  - 1560
+  - 255
+  text: 合成预览
+  lcs_percent: 0.7
+- area_name: 缺少迷宫存盘
+  pc_rect:
+  - 520
+  - 625
+  - 920
+  - 715
+  text: 缺少迷宫存盘
+  lcs_percent: 0.65
+- area_name: 一键合成
+  pc_rect:
+  - 1290
+  - 980
+  - 1620
+  - 1075
+  text: 一键合成
+  lcs_percent: 0.7
+- area_name: 一键合成预览标题
+  pc_rect:
+  - 330
+  - 200
+  - 640
+  - 300
+  text: 一键合成预览
+  lcs_percent: 0.7
+- area_name: 一键合成数量
+  pc_rect:
+  - 700
+  - 735
+  - 1220
+  - 815
+- area_name: 一键合成确认
+  pc_rect:
+  - 820
+  - 795
+  - 1580
+  - 920
+  text: 确认
+  lcs_percent: 0.7
+- area_name: 一键合成取消
+  pc_rect:
+  - 420
+  - 795
+  - 960
+  - 920
+  text: 取消
+  lcs_percent: 0.7
+- area_name: 获得标题
+  pc_rect:
+  - 840
+  - 375
+  - 1080
+  - 470
+  text: 获得
+  lcs_percent: 0.7
+- area_name: 获得确认
+  pc_rect:
+  - 760
+  - 670
+  - 1160
+  - 800
+  text: 确认
+  lcs_percent: 0.7

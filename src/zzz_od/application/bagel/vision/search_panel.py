@@ -1,10 +1,8 @@
 # -*- coding: utf-8 -*-
 # 移植自 zzz-bagel-plugin (GPL-3.0)
-# 来源: https://github.com/Cora093/zzz-bagel-plugin (commit e49672b)
+# 来源: https://github.com/Cora093/zzz-bagel-plugin (v1.2.1, 1975f74b)
 # 路径: bagel/vision/search_panel.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
-"""确认新赛季结果面板的位置与稳定性，不代替单格亮度和角标判断。"""
-
 from __future__ import annotations
 
 from math import isfinite
@@ -40,8 +38,10 @@ def search_panel_pixels(screen: MatLike) -> tuple[MatLike, MatLike] | None:
     """提取结果区与标题空白带，供连续截图比对。"""
     if screen is None or screen.shape != (1080, 1920, 3):
         return None
-    gray = cv2.cvtColor(screen, cv2.COLOR_RGB2GRAY)
-    return _region(gray, _RESULT_REGION), _region(gray, _TITLE_REGION)
+    return (
+        cv2.cvtColor(screen[_RESULT_REGION], cv2.COLOR_RGB2GRAY),
+        cv2.cvtColor(screen[_TITLE_REGION], cv2.COLOR_RGB2GRAY),
+    )
 
 
 def _regions_stable(

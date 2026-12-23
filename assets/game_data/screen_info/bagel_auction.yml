@@ -1,0 +1,53 @@
+screen_id: bagel_auction
+screen_name: 贝果-拍卖大亨
+app_id: bagel
+pc_alt: false
+area_list:
+- area_name: 标题
+  pc_rect:
+  - 170
+  - 20
+  - 340
+  - 80
+  id_mark: true
+  text: 拍卖大亨
+  lcs_percent: 0.7
+- area_name: 匹配
+  pc_rect:
+  - 1650
+  - 995
+  - 1820
+  - 1060
+  id_mark: true
+  text: 匹配
+  lcs_percent: 0.7
+- area_name: 返回
+  pc_rect:
+  - 70
+  - 20
+  - 155
+  - 80
+- area_name: 获得标题
+  pc_rect:
+  - 900
+  - 390
+  - 1020
+  - 455
+  text: 获得
+  lcs_percent: 0.7
+- area_name: 获得货币
+  pc_rect:
+  - 900
+  - 605
+  - 1020
+  - 650
+  text: 竞拍硬币
+  lcs_percent: 0.7
+- area_name: 获得确认
+  pc_rect:
+  - 820
+  - 695
+  - 1110
+  - 770
+  text: 确认
+  lcs_percent: 0.7

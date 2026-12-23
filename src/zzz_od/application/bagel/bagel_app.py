@@ -19,7 +19,11 @@ from zzz_od.application.zzz_application import ZApplication
 
 from . import bagel_const as const, screenshot, stats, usage
 from .defs import pad_driven
-from .operation.buy_keycard import BagelBuyKeycard, buy_count_for_capacity
+
+from .defs import MAP_OUTSKIRTS, SELL_MODE_SAFE, CRAFT_DISK_TRIGGER_COUNT
+from .operation.check_keycard import BagelCheckKeycard, KeycardStock
+from .operation.buy_keycard import BagelBuyKeycard, plan_keycard_orders
+from .time_limit import plan_stop
 from .operation.deposit import BagelDeposit
 from .operation.enter import BagelEnter
 from .operation.exit import BagelExit
@@ -58,7 +62,7 @@ from .status import publish_status
 from .vision import screen
 from .vision.map_locator import MapLocator, MultiMapLocator, crop_minimap, load_map_locators
 from .vision.slots import safe_occupied_indices
-from .vision.template import template_exists
+from .operation.craft_disk import BagelCraftDisk
 
 if TYPE_CHECKING:
     from onedragon.base.operation.operation_base import OperationResult
@@ -66,13 +70,15 @@ if TYPE_CHECKING:
     from zzz_od.context.zzz_context import ZContext
 
     from .bagel_config import BagelConfig
-    from .route.route_model import BagelRoute, BagelSpawnPoint
+    from .route.route_model import BagelSpawnPoint
     from .bagel_run_record import BagelRunRecord
     from .vision.timer import ExtractionBudget
     from .stats import BagelRound
 
 
 def _warehouse_clean_plan(config: BagelConfig) -> tuple[bool, tuple[tuple[str, ...], ...]]:
+    if getattr(config, 'sell_mode', None) == SELL_MODE_SAFE:
+        return config.auto_clean_warehouse, ()
     groups = config.clean_filter_groups()
     enabled = config.auto_clean_warehouse
     if enabled and not groups:
@@ -181,6 +187,7 @@ class BagelApp(ZApplication):
         """开房卡模式：当前轮次是否已尝试过自动购买房卡，防止循环购买。"""
         self._warehouse_capacity: tuple[int, int] | None = None
         """开房卡模式：最近一次挑卡发现没卡时读到的仓库 (占用, 容量)，读不到为 None；自动买卡按它定张数。"""
+        self._init_investigation()
         self._keycard_room_name: str = ''
         """开房卡模式：目标房间的显示名称，启动检查时读出。"""
         self._red_tracker: RedCollectionTracker | None = None
@@ -330,6 +337,7 @@ class BagelApp(ZApplication):
     def handle_pause(self) -> None:
         """暂停释放按键，不打断当前拖拽，也不重置累计状态；暂停时长不计入统计用时。"""
         release_flow_inputs(self.ctx, release_mouse=False)
+        self._auction_interrupted = True
         self._stats.pause()
         super().handle_pause()
 
@@ -368,6 +376,7 @@ class BagelApp(ZApplication):
         self._cards_out = False
         self._buy_card_attempted = False
         self._warehouse_capacity = None
+        self._init_investigation()
         self._keycard_room_name = ''
         self._selected_route = None
         self._red_tracker = None
@@ -375,8 +384,26 @@ class BagelApp(ZApplication):
         self._route_recorder.prune()
         screenshot.prune_screenshots(self.ctx)
 
+    def _init_investigation(self) -> None:
+        self._stop_plan = None
+        self._room_names: dict[str, str] = {}
+        self._available_cards: tuple[str, ...] = ()
+        self._buy_pending: dict[str, int] = {}
+        self._cards_bought = 0
+        self._stock: KeycardStock | None = None
+        self._carried_disks = 0
+        self._auction_checked = False
+
+    def _time_limit_reason(self) -> str | None:
+        plan = getattr(self, '_stop_plan', None)
+        if plan is not None and plan.remaining_seconds(datetime.now()) <= 0:
+            return plan.stop_text
+        return None
+
     def _reset_round_route(self) -> None:
         """新的一局开始前清空地图、出生点和路线。"""
+        self._auction_interrupted = False
+        self._auction_exit_week = None
         self._round_combat = None
         self._round_map_id = None
         self._round_spawn = None
@@ -454,6 +481,10 @@ class BagelApp(ZApplication):
         """
         try:
             self.config.validate()
+            if getattr(self.config, 'stop_mode', '') in ('clock', 'duration'):
+                now = datetime.now()
+                self._stop_plan = plan_stop(now, now, self.config.stop_mode,
+                                            self.config.stop_at_time, self.config.max_run_hours)
             if self.config.is_red_collection:
                 self._red_tracker = RedCollectionTracker(self.ctx)
             if self.config.uses_loadout and not pad_driven(self.ctx):
@@ -461,16 +492,25 @@ class BagelApp(ZApplication):
             if self.config.is_record:
                 if not any(spawn.map_id == self.config.map for spawn in BagelRouteStore(self.ctx).load_spawns()):
                     raise ValueError(f'{self.config.map}没有登记的出生点')
-                self._map_layers = load_map_locators()
+                self._map_layers = load_map_locators(map_id=self.config.map)
                 return self.round_success()
             catalog = BagelRouteStore(self.ctx).load_catalog()
-            if self.config.is_keycard:
+            if getattr(self.config, 'is_rally', False) is True:
+                room_name = None
+                for map_id in self.config.rally_run_maps:
+                    catalog.validate_run_selection(map_id, self.config.run_difficulty, rally=True)
+                if self.config.uses_keycard:
+                    room_name = self._check_keycard_ready(catalog)
+            elif self.config.is_keycard:
                 room_name = self._check_keycard_ready(catalog)
                 self._keycard_room_name = room_name
             elif self.config.route_override:
                 self._selected_route = catalog.selected_run(
                     self.config.route_override, self.config.map, require_extract=self.config.uses_loadout,
                 )
+                route = catalog.route(self._selected_route)
+                if not catalog.spawn(route.spawn_id).appears_in(self.config.run_difficulty):
+                    raise ValueError('指定路线不适用于当前难度或仅限拉力调查')
                 room_name = None
             else:
                 room_name = None
@@ -478,7 +518,7 @@ class BagelApp(ZApplication):
                 if problems:
                     raise ValueError('；'.join(problems))
                 map_name = self.config.map
-                if catalog.active_count(map_name) == 0:
+                if catalog.active_count(map_name, getattr(self.config, 'run_difficulty', None)) == 0:
                     if self.config.uses_loadout:
                         raise ValueError(f'{map_name}没有开启路线，请先录制或选择以撤离点收尾的路线')
                     raise ValueError(f'{map_name}没有开启的跑刀路线，先在路线编辑器里为{map_name}的出生点开启路线')
@@ -488,7 +528,7 @@ class BagelApp(ZApplication):
                 from .route.route_model import EXTRACT
                 missing = []
                 for spawn in catalog.spawns:
-                    if spawn.map_id != self.config.map:
+                    if spawn.map_id != self.config.map or not spawn.appears_in(self.config.run_difficulty):
                         continue
                     ref = catalog.active_ref(spawn.spawn_id)
                     route = catalog.route(ref) if ref is not None else None
@@ -541,27 +581,28 @@ class BagelApp(ZApplication):
         Raises:
             ValueError: 任一条件不满足。
         """
-        room_id = self.config.keycard_room
-        room = catalog.selected_room(room_id, self.config.map)
-        problem = catalog.keycard_problem(room_id)
-        if problem is not None:
-            raise ValueError(problem)
-        selection = catalog.keycard_selection(room_id)
-        room_route = catalog.route(selection.room) if selection.room is not None else None
-        if room_route is None:
-            raise ValueError(f'{room.name}没有开启房间段，先在路线编辑器里录制并开启')
-        spawns = [spawn for spawn in catalog.spawns if selection.entries.get(spawn.spawn_id) is not None]
-        if not spawns:
-            raise ValueError(f'没有出生点开启去{room.name}的入口段，先在路线编辑器里录制并开启')
-        if self.config.keycard_reserve > 0 and not template_exists(self.config.keycard_template):
-            raise ValueError(f'{room.name}还没有门禁卡图标模板，无法按保留张数清点；把保留张数设为 0 才能启动')
-        log.info('贝果开房卡：房间 %s，房间段「%s」', room.name, room_route.name)
-        for spawn in catalog.spawns:
-            ref = selection.entries.get(spawn.spawn_id)
-            route = catalog.route(ref) if ref is not None else None
-            log.info('贝果出生点 %s：%s', spawn.name,
-                     f'入口段「{route.name}」' if route is not None else '未开启入口段，退出重开')
-        return room.name
+        rally = self.config.is_rally
+        if rally and set(self.config.rally_keycard_maps) != {MAP_OUTSKIRTS}:
+            raise ValueError('当前仅城郊幻境有门禁卡房间')
+        map_id = MAP_OUTSKIRTS if rally else self.config.map
+        selected = set(self.config.keycard_rooms)
+        for room_id in selected:
+            catalog.selected_room(room_id, map_id)
+        self._room_names = {}
+        for room in catalog.rooms:
+            if room.room_id not in selected:
+                continue
+            problem = catalog.keycard_problem(room.room_id)
+            if problem:
+                raise ValueError(problem)
+            choice = catalog.keycard_selection(room.room_id)
+            if choice.room is None or not any(
+                choice.entries.get(spawn.spawn_id) and spawn.appears_in(self.config.run_difficulty, rally=rally)
+                for spawn in catalog.spawns
+            ):
+                raise ValueError(f'{room.name}没有可用入口或房间段')
+            self._room_names[room.room_id] = room.name
+        return '、'.join(self._room_names.values())
 
     @node_from(from_name='检查贝果运行条件')
     @node_from(from_name='返回入口')
@@ -570,6 +611,9 @@ class BagelApp(ZApplication):
     @operation_node(name='零携带入场', screenshot_before_round=False)
     def enter(self) -> OperationRoundResult:
         """入场次数按实际局内 HUD 计数；无路线出生点最多连续重开四次。"""
+        reason = self._time_limit_reason()
+        if reason:
+            return self.round_success('已到停止时间', data=reason)
         self.screenshot()
         allow_clear_loadout = self.initial_clear_pending and not self.config.is_record
         # 资格在调用入场前消耗，不能等出生识别增加 attempts 才关闭。
@@ -599,30 +643,59 @@ class BagelApp(ZApplication):
         self._round_profit_credited = False
         self._round_survey = None
         self._reset_round_route()
-        keycard = self.config.is_keycard
+        rooms = getattr(self, '_room_names', {})
+        keycard = self.config.is_keycard and not rooms
+        claim = (getattr(self.config, 'claim_auction_coin', False) is True and not self._auction_checked
+                 and self.run_record is not None and not self.run_record.is_auction_coin_claimed_today)
         auto_clean, groups = _warehouse_clean_plan(self.config)
         red_tracker = None
         if self.config.is_red_collection and not self._red_scanned_task:
             red_tracker = self._red_tracker
             self._red_scanned_task = True
         preset = self.config.loadout_preset if self.config.uses_loadout else None
-        result = BagelEnter(
+        operation = BagelEnter(
             self.ctx, allow_clear_loadout=allow_clear_loadout, allow_world_recovery=True,
             prepare_shortcut_entry=allow_clear_loadout,
-            recovery_auto_clean=auto_clean and not self.config.is_record,
+            recovery_auto_clean=(auto_clean and not self.config.is_record
+                                 and getattr(self.config, 'sell_mode', None) != SELL_MODE_SAFE),
             recovery_filter_groups=groups,
             difficulty=self.config.run_difficulty,
-            map_name=self.config.map,
+            map_name=self.config.entry_map_name if getattr(self.config, 'is_rally', False) is True else self.config.map,
+            card_rooms=tuple(rooms.items()), buy_pending=getattr(self, '_buy_pending', None),
+            claim_auction=claim,
             carry_card=keycard,
             card_in_safe=keycard and self._card_in_safe,
             card_room_name=self._keycard_room_name if keycard else None,
             card_template=self.config.keycard_template if keycard else None,
-            card_reserve=self.config.keycard_reserve if keycard else 0,
+            card_reserve=self.config.keycard_reserve if keycard or rooms else 0,
             loadout_preset=preset or None,
             max_loadout_value=self.config.max_loadout_value if preset else 0,
             support_only=self.config.uses_loadout and self.config.is_combat and not preset,
             red_tracker=red_tracker,
-        ).execute()
+        )
+        if rooms and self.config.is_rally and self.config.rally_run_maps and not self.config.auto_buy_keycard:
+            operation.allow_cardless_run = True
+        result = operation.execute()
+        if claim:
+            self._auction_checked = True
+            if operation.claimed_auction:
+                self.run_record.mark_auction_coin_claimed()
+        if rooms and (result.success or result.status in BagelCheckKeycard.STOP_STATUSES):
+            self._stock = operation.stock
+            if not isinstance(self._stock, KeycardStock):
+                return self.round_fail('未核实门禁卡库存')
+            self._buy_pending.clear()
+            counts = self._stock.counts
+            self._available_cards = tuple(sorted(
+                (rid for rid in rooms if counts.get(rid) is not None and counts[rid] > self.config.keycard_reserve),
+                key=lambda rid: -counts[rid],
+            ))
+            if not result.success:
+                self._stats.cancel_round()
+                return self.round_success(self.STATUS_CARDS_OUT)
+            if not self._available_cards and not getattr(self.config, 'is_rally', False):
+                return self.round_fail('已选房间均无已确认可用的卡，停止并保留现场')
+            self._buy_card_attempted = False
         if self.config.is_red_collection and result.success and result.status == STATUS_RED_DONE:
             self._stats.cancel_round()
             return self.round_success(STATUS_RED_DONE, data=result.data)
@@ -636,6 +709,11 @@ class BagelApp(ZApplication):
         if retrying_failure and not result.success:
             return self._finish_failed_round(result, '额外入场')
         return self.round_by_op_result(result, wait=1)
+
+    @node_from(from_name='零携带入场', status='已到停止时间', ignore_status=False)
+    @operation_node(name='定时结束', screenshot_before_round=False)
+    def stop_at_deadline(self) -> OperationRoundResult:
+        return self.round_success(self._time_limit_reason() or '已到停止时间')
 
     @node_from(from_name='零携带入场', status=STATUS_RED_DONE)
     @operation_node(name='红品收集已完成', screenshot_before_round=False)
@@ -653,7 +731,7 @@ class BagelApp(ZApplication):
 
         其他失败只写日志，下一局入场在备战发现安全箱为空时再挑一次。
         """
-        if not self.config.is_keycard or self._card_in_safe:
+        if getattr(self, '_room_names', None) or not self.config.is_keycard or self._card_in_safe:
             return
         self.screenshot()
         result = BagelPickKeycard(
@@ -674,6 +752,8 @@ class BagelApp(ZApplication):
     @operation_node(name='门禁卡用完结束', screenshot_before_round=False)
     def finish_cards_out(self) -> OperationRoundResult:
         """入场挑卡时仓库已没有该房间的卡：若开启自动买卡则去商店购买，否则正常结束任务。"""
+        if self._time_limit_reason() or self._cards_bought >= self.config.buy_keycard_limit:
+            return self.round_success(self.STATUS_CARDS_OUT)
         if self.config.auto_buy_keycard and not self._buy_card_attempted:
             self._buy_card_attempted = True
             log.info('贝果开房卡：门禁卡不足，准备自动前往商店买卡')
@@ -688,27 +768,24 @@ class BagelApp(ZApplication):
     @operation_node(name='自动购买房卡', screenshot_before_round=False)
     def auto_buy_cards(self) -> OperationRoundResult:
         """自动前往商店购买目标房间门禁卡；张数不超过仓库空位，仓库满了就停止。"""
-        wanted = self.config.buy_keycard_count
-        capacity = self._warehouse_capacity
-        count = buy_count_for_capacity(wanted, capacity)
-        if count == 0:
-            return self.round_fail(
-                f'仓库已满（{capacity[0]}/{capacity[1]}），自动买的门禁卡会进背包导致无法入场；请先清理仓库再启动',
-            )
-        if capacity is None:
-            log.warning('贝果开房卡：没读到仓库空位，只买 1 张，以免放不下的卡进背包')
-        elif count < wanted:
-            log.info('贝果开房卡：仓库 %s/%s 只剩 %s 格，购买数量从 %s 张降为 %s 张',
-                     capacity[0], capacity[1], capacity[1] - capacity[0], wanted, count)
-        log.info('贝果开房卡：自动购买房卡，目标房间「%s」，购买数量 %s 张', self._keycard_room_name, count)
-        op = BagelBuyKeycard(self.ctx, room_name=self._keycard_room_name, count=count)
-        result = op.execute()
-        self.screenshot()
+        if self._time_limit_reason():
+            return self.round_success('已到停止时间')
+        if not self.config.auto_buy_keycard or self._stock is None or self._buy_pending:
+            return self.round_fail('尚未核实门禁卡库存，未购买')
+        if self._stock.capacity is None or any(self._stock.counts.get(r) is None for r in self._room_names):
+            return self.round_fail('卡包张数或仓库容量不明，未购买')
+        quota = self.config.buy_keycard_limit - self._cards_bought
+        needs = [(rid, self.config.keycard_reserve + self.config.buy_keycard_count - self._stock.counts[rid])
+                 for rid in self._room_names if self._stock.counts[rid] <= self.config.keycard_reserve]
+        orders = plan_keycard_orders(needs, quota, self._stock.capacity)
+        if not orders:
+            return self.round_fail('仓库已满或没有可用购买额度，未购买')
+        result = BagelBuyKeycard(self.ctx, [(self._room_names[rid], count) for rid, count in orders]).execute()
         if not result.success:
-            log.error('贝果自动购买房卡失败：%s (%s)', result.status, result.data)
             return self.round_fail(f'自动购买房卡失败：{result.status}')
+        self._buy_pending = {rid: self._stock.counts[rid] for rid, _ in orders}
+        self._cards_bought += sum(count for _, count in orders)
         self._cards_out = False
-        log.info('贝果自动购买房卡成功，继续入场')
         return self.round_success('购买房卡成功')
 
     @node_from(from_name='零携带入场')
@@ -880,8 +957,9 @@ class BagelApp(ZApplication):
         """按出生点开启的路线执行；出生点识别与推进由路线执行器负责。"""
         collect_round_garbage()
         try:
+            rally = getattr(self.config, 'is_rally', False) is True
             if self._map_layers is None:
-                self._map_layers = load_map_locators()
+                self._map_layers = load_map_locators(map_id=None if rally else self.config.map)
             combat = None
             if self._needs_combat_guard():
                 from .operation.combat import build_combat_guard
@@ -890,13 +968,25 @@ class BagelApp(ZApplication):
                 except Exception as error:  # noqa: BLE001 - init_auto_op 抛裸 Exception
                     return self.round_fail(f'路线执行器初始化失败：战斗模板无法加载：{error}')
             self._round_combat = combat
+            multi = bool(getattr(self, '_room_names', None))
+            record = getattr(self, 'run_record', None)
+            low_priority = getattr(self.config, 'active_low_priority_items', None)
+            difficulty = getattr(self.config, 'run_difficulty', None)
             walker = BagelRouteWalker(
                 self.ctx, blueprint_priority=self.config.blueprint_priority,
-                keycard_room=self.config.keycard_room if self.config.is_keycard else None,
+                keycard_room=self.config.keycard_room if self.config.is_keycard and not multi else None,
+                keycard_rooms=self._available_cards if multi else None,
+                keycard_reserve=self.config.keycard_reserve if multi else 0,
+                rally_map_modes=self.config.rally_map_modes if rally else None,
+                difficulty=difficulty if isinstance(difficulty, str) else None,
+                container_scope=getattr(self.config, 'container_scope', 'all'),
+                low_priority=low_priority if isinstance(low_priority, dict) else None,
+                skip_low_yield=getattr(self.config, 'skip_low_yield', False) is True,
+                auction_card_capped=record is not None and record.is_auction_card_capped() is True,
                 turn_memory=self._turn_memory,
                 organize_backpack=True,
                 map_layers=self._map_layers,
-                map_id=self.config.map,
+                map_id=None if rally else self.config.map,
                 route_ref=self._selected_route,
                 skip_other_spawns=self._selected_route is not None,
                 combat=combat,
@@ -1053,13 +1143,16 @@ class BagelApp(ZApplication):
             else:
                 log.info('贝果已在最后一个容器内整理背包，退出前不再打开背包')
         else:
-            organized = BagelOrganizeBackpack(
+            organizer = BagelOrganizeBackpack(
                 self.ctx, blueprint_priority=self.config.blueprint_priority, ledger=self._round_ledger,
                 collect_quality=stats.QUALITY_RED if getattr(self.config, 'is_red_collection', False) else None,
                 min_profit=getattr(self.config, 'min_profit', 0) or 0,
                 target_profit=self._target_profit_value(),
                 earned_profit=getattr(self, 'earned_profit', 0),
-            ).execute()
+            )
+            record = getattr(self, 'run_record', None)
+            organizer.auction_card_capped = record is not None and record.is_auction_card_capped() is True
+            organized = organizer.execute()
             if organized.status == BagelOperation.STATUS_DEFEATED:
                 return self.round_fail(organized.status, data=organized.data)
             if organized.status == BagelOperation.STATUS_EXTRACTED:
@@ -1097,7 +1190,13 @@ class BagelApp(ZApplication):
                 return self.round_fail(f'撤离未确认，请接管：{extracted.status}', data=extracted.data)
         self._record_round_income(read_hud=not settled)
         operation = BagelExit(self.ctx, settlement_only=settled)
+        record = getattr(self, 'run_record', None)
+        week = record.current_week() if record else None
         result = operation.execute()
+        if record and operation.saw_auction_notice is True:
+            record.record_auction_card_notice_seen()
+        elif result.success and getattr(getattr(self, '_round_ledger', None), 'auction_card_seen', False) is True:
+            self._auction_exit_week = week
         self.last_screenshot = operation.last_screenshot
         self.last_screenshot_time = operation.last_screenshot_time
         return self.round_by_op_result(result)
@@ -1115,7 +1214,10 @@ class BagelApp(ZApplication):
         else:
             finishing = (self.config.max_success_rounds > 0
                          and self.success_rounds + 1 >= self.config.max_success_rounds)
+        if getattr(self, '_stop_plan', None) is not None:
+            finishing = bool(self._time_limit_reason()) or (target > 0 and finishing)
         result = self._settle_warehouse(finishing=finishing)
+        self._record_auction_settlement(result.success)
         if result.success:
             # 结算会清空安全箱；万一没刷门就走完了路线，卡也随之入仓。
             self._card_in_safe = False
@@ -1136,18 +1238,38 @@ class BagelApp(ZApplication):
                      self.success_rounds, self.empty_rounds, self.rounds_since_sell, self.config.sell_interval)
         return self.round_by_op_result(result)
 
+    def _record_auction_settlement(self, success: bool) -> None:
+        week = getattr(self, '_auction_exit_week', None)
+        self._auction_exit_week = None
+        if not success or not week or self._auction_interrupted or self.run_record is None:
+            return
+        run = self.ctx.run_context
+        if (run.is_context_running and getattr(run, 'inputs_taken', False) is not True
+                and week == self.run_record.current_week()):
+            if self.run_record.record_auction_card_miss() == 2:
+                log.info('连续两次带出竞拍金卡未见转化，本周金卡仅填补空位')
+
     def _settle_warehouse(self, finishing: bool = False) -> OperationResult:
         """应用持有本任务出售计数，结算成功后再更新；失败局也复用。"""
-        due = self.rounds_since_sell + 1 >= self.config.sell_interval
+        safe_sale = getattr(self.config, 'sell_mode', None) == SELL_MODE_SAFE
+        due = safe_sale or self.rounds_since_sell + 1 >= self.config.sell_interval
         auto_clean, groups = _warehouse_clean_plan(self.config)
         log.info('贝果出售计划：自动清理=%s，累计入仓=%s/%s，本局非空入仓后到期=%s，正常结束补卖=%s',
                  auto_clean, self.rounds_since_sell,
                  self.config.sell_interval, due, finishing)
+        options = {}
+        if safe_sale:
+            options = dict(sell_mode=SELL_MODE_SAFE, sell_items=self.config.active_sell_items,
+                           count_carried_disks=self.config.auto_craft_disk)
+        elif getattr(self.config, 'auto_craft_disk', False) is True:
+            options['count_carried_disks'] = True
         result = BagelSettleWarehouse(
             self.ctx, auto_clean, filter_groups=groups,
-            sell_due=due or finishing,
+            sell_due=due or finishing, **options,
         ).execute()
         if result.success:
+            if isinstance(result.data, dict) and result.data.get('carried_s_disks'):
+                self._carried_disks += result.data['carried_s_disks']
             if (result.status == BagelDeposit.STATUS_DONE and self.config.is_red_collection
                     and self._red_tracker is not None and self._round_ledger is not None):
                 acquired = self._round_ledger.loot_names()
@@ -1200,12 +1322,19 @@ class BagelApp(ZApplication):
         result = BagelReturn(self.ctx).execute()
         self._record_route(self._stats.finish_round())
         self.last_return_status = result.status if result.success else None
+        if result.success and getattr(self, '_carried_disks', 0) >= CRAFT_DISK_TRIGGER_COUNT:
+            crafted = BagelCraftDisk(self.ctx).execute()
+            if not crafted.success:
+                return self.round_by_op_result(crafted)
+            self._carried_disks = 0
         return self.round_by_op_result(result)
 
     @node_from(from_name='成功局返回入口')
     @operation_node(name='判断成功局数', screenshot_before_round=False)
     def decide_success_rounds(self) -> OperationRoundResult:
         """只有正常入仓的局计入上限与累计收益；设置目标收益时达标才结束。"""
+        if reason := self._time_limit_reason():
+            return self.round_success(reason)
         if self.config.is_red_collection and self._red_tracker is not None and self._red_tracker.complete:
             summary = self._red_tracker.summary_text()
             log.info('贝果红色图鉴：%s，任务完成', summary)
@@ -1239,7 +1368,7 @@ class BagelApp(ZApplication):
                 '，继续入场',
                 phase='目标收益', kind='bagel_target',
             )
-        elif self.config.max_success_rounds > 0 and self.success_rounds >= self.config.max_success_rounds:
+        elif not getattr(self, '_stop_plan', None) and 0 < self.config.max_success_rounds <= self.success_rounds:
             if location is not None:
                 log.info('已达到成功次数上限。已成功入仓 %s 局。程序已完成结算检查，并返回%s。本次任务已结束。', self.success_rounds, location)
             else:
@@ -1361,6 +1490,8 @@ class BagelApp(ZApplication):
     @operation_node(name='判断连续失败次数', screenshot_before_round=False)
     def decide_defeat_rounds(self) -> OperationRoundResult:
         """结算后决定是否再开：全局或本局路线的连续失败达到上限就停止。"""
+        if reason := self._time_limit_reason():
+            return self.round_success(reason)
         if self.config.is_red_collection and self._red_tracker is not None and self._red_tracker.complete:
             summary = self._red_tracker.summary_text()
             log.info('贝果红色图鉴：%s，任务完成', summary)

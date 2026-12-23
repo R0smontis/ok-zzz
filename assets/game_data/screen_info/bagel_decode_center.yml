@@ -1,0 +1,36 @@
+screen_id: bagel_decode_center
+screen_name: 贝果-解算中心
+app_id: bagel
+pc_alt: false
+area_list:
+- area_name: 标题
+  pc_rect:
+  - 140
+  - 10
+  - 400
+  - 95
+  id_mark: true
+  text: 解算中心
+  lcs_percent: 0.7
+- area_name: 可合成
+  pc_rect:
+  - 360
+  - 695
+  - 560
+  - 780
+  text: 可合成
+  lcs_percent: 0.7
+- area_name: 常规存盘数量
+  pc_rect:
+  - 145
+  - 750
+  - 330
+  - 825
+- area_name: 存盘合成出售
+  pc_rect:
+  - 180
+  - 835
+  - 520
+  - 935
+  text: 存盘合成/出售
+  lcs_percent: 0.6

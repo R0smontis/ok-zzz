@@ -40,6 +40,7 @@ class BagelExit(BagelOperation):
     def handle_init(self) -> None:
         """同一操作再次运行时清零面板和菜单的按键计数。"""
         super().handle_init()
+        self.saw_auction_notice = False
         self.panel_close_tries = 0
         self.menu_esc_presses = 0
         self._bagel_exit_y = 0
@@ -197,6 +198,8 @@ class BagelExit(BagelOperation):
         """持续处理延迟提示；仓库确认后由调用者核对物资，不提前入仓。"""
         operation = BagelWaitWarehouse(self.ctx)
         result = operation.execute()
+        if getattr(operation, 'saw_auction_notice', False) is True:
+            self.saw_auction_notice = True
         self.last_screenshot = operation.last_screenshot
         self.last_screenshot_time = operation.last_screenshot_time
         return self.round_by_op_result(result)

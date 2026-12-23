@@ -50,6 +50,11 @@ OPTION_LABELS = {
     'blueprint_priority': '图纸优先', 'min_profit': '最低收益', 'target_profit': '目标收益',
     'auto_clean_warehouse': '自动出售',
     'sell_interval': '出售间隔局数', 'clean_mode': '出售规则', 'clean_steps': '出售步骤',
+    'claim_auction_coin': '领取每日竞拍币', 'auto_craft_disk': '自动合成高速存盘',
+    'buy_keycard_limit': '本次买卡上限', 'sell_mode': '出售方式',
+    'skip_low_yield': '跳过低出货容器', 'container_scope': '收集容器',
+    'rally_janus': '雅努斯幻境', 'rally_blackwater': '黑水基地', 'rally_outskirts': '城郊幻境',
+    'stop_mode': '定时停止', 'stop_at_time': '停止时刻（HH:MM）', 'max_run_hours': '运行时长（小时）',
     'keycard_room': '房卡房间', 'keycard_reserve': '房卡保留数',
     'auto_buy_keycard': '自动购买房卡', 'buy_keycard_count': '每次购买房卡数',
     'route_override': '指定路线',
@@ -106,8 +111,23 @@ def option_schema(app_id, key, *, config=None):
         if key == 'difficulty':
             from zzz_od.application.bagel.defs import DIFFICULTIES, MODE_DIFFICULTIES
             mode = (config or {}).get('mode')
-            return choice_schema(MODE_DIFFICULTIES.get(mode, DIFFICULTIES))
-        enum = {'mode': bagel.BagelMode, 'clean_mode': bagel.BagelCleanMode}.get(key)
+            levels = MODE_DIFFICULTIES.get(mode, DIFFICULTIES)
+            if (config or {}).get('map') == bagel.MAP_BLACKWATER:
+                levels = [d for d in levels if d != bagel.DIFFICULTY_NORMAL]
+            return choice_schema(levels)
+        if key in ('rally_janus', 'rally_outskirts', 'rally_blackwater'):
+            choices = {'run': '跑刀', 'skip': '跳过'}
+            if key == 'rally_outskirts':
+                choices.update({'keycard': '开房卡', 'run|keycard': '优先跑刀，无路线开房卡'})
+            return choice_schema(choices, choices)
+        if key == 'container_scope':
+            choices = {'all': '全部容器', 'safe': '全部保险箱', 'mechanical': '机械保险箱及数据机箱',
+                       'electronic': '电子保险箱', 'box': '普通箱子'}
+            return choice_schema(choices, choices)
+        if key == 'stop_mode':
+            choices = {'': '关闭', 'clock': '指定时刻', 'duration': '运行时长'}
+            return choice_schema(choices, choices)
+        enum = {'mode': bagel.BagelMode, 'sell_mode': bagel.BagelSellMode, 'clean_mode': bagel.BagelCleanMode}.get(key)
         if enum is not None:
             return choice_schema([member.value.value for member in enum],
                                  {member.value.value: member.value.label for member in enum})
@@ -122,10 +142,16 @@ def option_schema(app_id, key, *, config=None):
             try:
                 store = BagelRouteStore(None)
                 if key == 'keycard_room':
-                    labels.update({room.room_id: room.name for room in store.load_rooms()
-                                   if not map_name or room.map_id == map_name})
+                    from itertools import combinations
+                    if (config or {}).get('mode') == bagel.MODE_RALLY:
+                        map_name = bagel.MAP_OUTSKIRTS
+                    rooms = [r for r in store.load_rooms() if not map_name or r.map_id == map_name]
+                    for size in range(1, len(rooms) + 1):
+                        for group in combinations(rooms, size):
+                            labels['|'.join(r.room_id for r in group)] = '、'.join(r.name for r in group)
                 else:
-                    spawns = {s.spawn_id: s for s in store.load_spawns() if not map_name or s.map_id == map_name}
+                    spawns = {s.spawn_id: s for s in store.load_spawns()
+                              if not s.rally_only and (not map_name or s.map_id == map_name)}
                     routes, _ = store.load_routes()
                     for route in routes:
                         spawn = spawns.get(route.spawn_id)
@@ -242,6 +268,8 @@ def configure_app_options(task):
     if task.app_id == 'bagel' and 'record_keys_text' in task.config_type:
         from zzz_od.application.bagel import defs
         task.config_type['mode']['sub_configs'] = {
+            defs.MODE_RALLY: ['rally_janus', 'rally_outskirts', 'rally_blackwater', 'keycard_room',
+                              'keycard_reserve', 'auto_buy_keycard', 'min_profit', 'target_profit'],
             defs.MODE_RUN: ['difficulty', 'route_override', 'min_profit', 'target_profit'],
             defs.MODE_RED: ['difficulty', 'route_override', 'min_profit', 'target_profit'],
             defs.MODE_RECORD: ['difficulty', 'record_keys_text', 'record_overlay_show'],
@@ -249,8 +277,15 @@ def configure_app_options(task):
             **{mode: ['difficulty', 'loadout_preset', 'max_loadout_value', 'route_override', 'min_profit', 'target_profit']
                for mode in defs.LOADOUT_MODES},
         }
-        task.config_type['auto_buy_keycard'] = {'sub_configs': {True: ['buy_keycard_count']}}
-        task.config_type['auto_clean_warehouse'] = {'sub_configs': {True: ['sell_interval', 'clean_mode']}}
+        for mode, keys in task.config_type['mode']['sub_configs'].items():
+            if mode != defs.MODE_RALLY:
+                keys.insert(0, 'map')
+        task.config_type['auto_buy_keycard'] = {'sub_configs': {True: ['buy_keycard_count', 'buy_keycard_limit']}}
+        task.config_type['auto_clean_warehouse'] = {'sub_configs': {True: ['sell_mode', 'clean_mode']}}
+        task.config_type['sell_mode']['sub_configs'] = {'warehouse': ['sell_interval']}
+        task.config_type['stop_mode']['sub_configs'] = {
+            '': ['max_success_rounds'], 'clock': ['stop_at_time'], 'duration': ['max_run_hours'],
+        }
         task.config_type['clean_mode']['sub_configs'] = {'custom': ['clean_steps']}
         task.config_type['clean_steps'] = {'type': 'bagel_clean_steps'}
         task.config_type['record_keys_text'] = {'type': 'bagel_record_keys'}

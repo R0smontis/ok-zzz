@@ -14,6 +14,8 @@ from cv2.typing import MatLike
 
 from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.matcher.match_result import MatchResultList, MatchResult
+from time import perf_counter
+from onedragon.utils.match_profiler import profiler
 from onedragon.utils.log_utils import log
 
 feature_detector = cv2.SIFT_create()
@@ -224,7 +226,12 @@ def match_template(source: MatLike, template: MatLike, threshold,
             and (ty == 1 or cv2.norm(template[1:], template[:-1], cv2.NORM_INF) == 0)):
         return match_result_list
 
+    if profiler.enabled:
+        start = perf_counter()
     result = cv2.matchTemplate(source, template, cv2.TM_CCOEFF_NORMED, mask=mask)
+    if profiler.enabled:
+        profiler.record(*profiler.caller_tag(), perf_counter() - start,
+                        source.shape[1], source.shape[0], template.shape[1], template.shape[0], mask is not None)
     if only_best:
         # 掩码匹配可能产生 NaN。OpenCV 直接求峰值时可能漏掉其他位置的有效峰值，
         # 即使返回的分数本身有限。argmax 会选中 NaN，此时再分配有效位置掩码。

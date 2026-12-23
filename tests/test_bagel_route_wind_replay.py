@@ -1,6 +1,6 @@
-"""录像 B，30 fps，从第 0 帧编号。取样只保留小地图、提示、光圈和容器局部。
+"""录像 B 与城郊实录，30 fps，从第 0 帧编号。取样只保留小地图、提示、光圈和容器局部。
 
-出生点到旅馆沿用已有点位。进院后逆向取样，再按实拍方向离开，跳过上楼和战斗。
+录像 B 的出生点到旅馆沿用已有点位。进院后逆向取样，再按实拍方向离开，跳过上楼和战斗。
 回放核对分段定位和模拟输入，不能证明整条路线在同一局中可走通。
 """
 from unittest.mock import Mock
@@ -108,6 +108,41 @@ def test_wind_choices_and_measured_segments(store, clip, side, count):
     np.testing.assert_array_equal(track[turns[14:]], points[19:])
     assert turns[0] == 0 and turns[-1] == len(track) - 1
     assert np.linalg.norm(np.diff(detour, axis=0), axis=1).max() < 25
+
+
+def test_wind_high_shortcut_to_motel(monkeypatch, store, context):
+    catalog = store.load_catalog()
+    routes = {r.route_id: r for r in catalog.routes}
+    short = routes['风蚀公路_高-旅馆外箱近路']
+    entry = routes['风蚀公路_高-汽车旅馆二层-入口段-近路']
+    assert not catalog.is_active(short) and not catalog.is_active(entry)
+    assert catalog.selected_run(str(short.ref), '城郊幻境', require_extract=False) == short.ref
+    with pytest.raises(ValueError, match='缺少撤离点'):
+        catalog.selected_run(str(short.ref), '城郊幻境', require_extract=True)
+    assert short.points[:8] == entry.points[:8]
+    assert short.points[8:] == routes['风蚀公路_高-旅馆外箱'].points[-3:]
+    assert catalog.segment_problem(entry) is None
+    assert catalog.keycard_selection('windworn_motel_2f').entries[entry.spawn_id] == (
+        routes['风蚀公路_高-汽车旅馆二层-入口段-默认'].ref
+    )
+
+    # s4_suburbs_full.mp4 的 00:40–00:55.6，只保留 640×360 原帧的小地图。
+    context.controller.frame_geometry = FrameGeometry(640, 360).snapshot()
+    monkeypatch.setattr(route_walker, 'BagelInputWorker', Mock())
+    walker = route_walker.BagelRouteWalker(context, route_ref=entry.ref, map_id='城郊幻境')
+    walker._after_round_wait = Mock()
+    walker._check_hud = Mock(return_value=None)
+    assert walker._start_route_at(catalog.spawn(entry.spawn_id)).is_success
+    with np.load(FIXTURES / 'wind-high-shortcut.npz') as data:
+        for point, tile, frame in zip(entry.points, data['minimaps'], data['frames'], strict=True):
+            native = np.zeros((360, 640, 3), np.uint8)
+            native[68:137, 510:579] = tile
+            walker.last_screenshot = normalize_bgr(native)
+            walker.last_screenshot_time = frame / 30
+            assert walker.dispatch().status == '下一格是途径点'
+            assert walker.navigate().status == '已到点', frame
+            assert np.linalg.norm(np.subtract(walker.position, (point.x, point.y))) <= route_walker.ARRIVE_RADIUS
+    assert walker.routes[0].points[len(entry.points):] == routes['汽车旅馆二层-房间段-默认'].points
 
 
 def test_wind_waypoints_to_anchor(monkeypatch, store, context, clip):

@@ -466,7 +466,7 @@ class BagelRoutesDialog(QDialog):
             save.setEnabled(False)
             return
         for spawn in catalog.spawns:
-            if spawn.map_id != self.map_id:
+            if spawn.map_id != self.map_id or spawn.rally_only:
                 continue
             row = len(self.boxes)
             box = ComboBox()

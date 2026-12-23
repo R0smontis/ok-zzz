@@ -3,8 +3,8 @@
  "route_id": "六昏街南站-默认",
  "name": "六昏街南站-默认",
  "spawn_id": "janus_south_station",
- "started_at": "2026-10-31T10:15:23-08:00",
- "ended_at": "2026-11-03T09:11:57-08:00",
+ "started_at": "2026-11-30T10:20:10-08:00",
+ "ended_at": "2026-11-30T10:32:07-08:00",
  "points": [
   {
    "x": 1003,
@@ -13,26 +13,50 @@
    "kind": "beacon"
   },
   {
+   "x": 1000,
+   "y": 475,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "briefcase"
+  },
+  {
    "x": 1004,
    "y": 443,
    "layer": "雅努斯幻境/Custom",
    "kind": "beacon"
   },
   {
-   "x": 891,
-   "y": 390,
+   "x": 920,
+   "y": 398,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 920,
+   "y": 365,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 902,
+   "y": 365,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "briefcase"
+  },
+  {
+   "x": 883,
+   "y": 366,
    "layer": "雅努斯幻境/Custom",
    "kind": "beacon"
   },
   {
    "x": 882,
-   "y": 386,
+   "y": 383,
    "layer": "雅努斯幻境/Custom",
    "kind": "mechanical_safe"
   },
   {
-   "x": 904,
-   "y": 396,
+   "x": 902,
+   "y": 399,
    "layer": "雅努斯幻境/Custom",
    "kind": "beacon"
   },

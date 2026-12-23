@@ -67,3 +67,27 @@ area_list:
   - 183
   text: 高危
   lcs_percent: 0.7
+- area_name: 雅努斯幻境
+  pc_rect:
+  - 250
+  - 495
+  - 470
+  - 570
+  text: 雅努斯幻境
+  lcs_percent: 0.7
+- area_name: 黑水基地
+  pc_rect:
+  - 250
+  - 715
+  - 470
+  - 786
+  text: 黑水基地
+  lcs_percent: 0.7
+- area_name: 拉力调查模式
+  pc_rect:
+  - 240
+  - 930
+  - 480
+  - 1000
+  text: 拉力调查模式
+  lcs_percent: 0.7

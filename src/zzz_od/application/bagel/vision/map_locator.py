@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # 移植自 zzz-bagel-plugin (GPL-3.0)
-# 来源: https://github.com/Cora093/zzz-bagel-plugin (commit e49672b)
+# 来源: https://github.com/Cora093/zzz-bagel-plugin (e49672b + v1.2.1 1975f74b)
 # 路径: bagel/vision/map_locator.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 """按独立分层底图定位小地图，返回所属地图统一画布上的像素坐标。
@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import json
 import time
 from pathlib import Path
@@ -24,7 +25,9 @@ from PIL import Image
 from onedragon.utils import cv2_utils
 from src.runtime.frame_geometry import FrameGeometry
 
-from ..defs import RESOURCE_ROOT, pad_driven
+from ..defs import MAP_BLACKWATER, RESOURCE_ROOT, pad_driven
+
+WALL_MAX_THICKNESS = 9
 
 MINIMAP_INNER_RADIUS = 88
 """小地图圆形有效区半径。圆外只可能是 UI 装饰，不参与匹配。"""
@@ -103,6 +106,27 @@ def minimap_texture(rgb: MatLike) -> tuple[MatLike, MatLike]:
     return high_pass(gray) * valid, valid
 
 
+def _blackwater_texture(rgb: MatLike, valid: MatLike) -> MatLike:
+    """提取黑水小地图的灰色横墙和竖墙，避免把导航黄点、彩色房间和背景当成墙。
+
+    颜色只能筛出「灰色、中等亮度」的候选；半透明背景透出浅色场景时，整片背景也符合。
+    墙线细、背景成片，所以先减掉开运算后仍保留的粗块（白顶帽），只留细线。
+    """
+    low = rgb.min(axis=2).astype(np.float32)
+    high = rgb.max(axis=2).astype(np.float32)
+    # 实机墙线约为 RGB(103,107,114)。视频压缩会把墙线与背景混合，亮度范围留渐变。
+    gray = np.clip(1 - (high - low) / 40, 0, 1)
+    walls = gray * np.clip((low - 36) / 48, 0, 1) * np.clip((175 - high) / 50, 0, 1)
+    block = np.ones((WALL_MAX_THICKNESS, WALL_MAX_THICKNESS), np.uint8)
+    walls = cv2.morphologyEx(walls, cv2.MORPH_TOPHAT, block)
+    horizontal = cv2.morphologyEx(walls, cv2.MORPH_OPEN, np.ones((1, 9), np.uint8))
+    vertical = cv2.morphologyEx(walls, cv2.MORPH_OPEN, np.ones((9, 1), np.uint8))
+    valid = valid.copy()  # 只在本函数里挖掉角色箭头，不改调用方的掩码。
+    height, width = valid.shape
+    cv2.circle(valid, (width // 2, height // 2), 12, 0, -1)
+    return high_pass(100 * np.maximum(horizontal, vertical)) * valid
+
+
 def base_texture(rgba: MatLike) -> MatLike:
     """透明区填黑后提取底图纹理。
 
@@ -145,9 +169,13 @@ class MapLocator:
         self.width: int = int(rgba.shape[1])
         self.height: int = int(rgba.shape[0])
         self._pad: int = TEXTURE_PAD
-        self._texture: MatLike = np.pad(
-            base_texture(rgba), ((self._pad, self._pad), (self._pad, self._pad)),
-        )
+        if self.map_id == MAP_BLACKWATER:
+            # #154 的 PNG 用 111 表示墙线，32 和 48 是底图绘制的斜纹，游戏画面没有这些斜纹。
+            walls = (rgba[:, :, 0] >= 100) & (rgba[:, :, 3] > 128)
+            texture = high_pass(walls.astype(np.float32) * 100)
+        else:
+            texture = base_texture(rgba)
+        self._texture: MatLike = np.pad(texture, self._pad)
         self._window_mask: MatLike | None = None
 
     def _valid_windows(self, height: int, width: int) -> MatLike:
@@ -211,7 +239,9 @@ class MapLocator:
         Returns:
             (评分, 全局坐标圆心)，无法匹配时返回 None。
         """
-        texture, _ = minimap_texture(minimap_rgb)
+        texture, valid = minimap_texture(minimap_rgb)
+        if self.map_id == MAP_BLACKWATER:
+            texture = _blackwater_texture(minimap_rgb, valid)
         return self.search_with_texture(texture, last_center, radius)
 
     def search_with_texture(
@@ -343,7 +373,9 @@ class MultiMapLocator:
         Returns:
             (命中的层, 评分, 全局坐标圆心)，无法定位时返回 None。
         """
-        texture, _ = minimap_texture(minimap_rgb)
+        texture, valid = minimap_texture(minimap_rgb)
+        if self._map_id == MAP_BLACKWATER:
+            texture = _blackwater_texture(minimap_rgb, valid)
         if float(np.abs(texture).sum()) < MINIMAP_MIN_TEXTURE:
             return None
         margin = min(texture.shape[:2]) // 2
@@ -421,7 +453,56 @@ class MultiMapLocator:
             index for index, locator in enumerate(self.locators)
             if self._map_id is None or locator.map_id == self._map_id
         ]
-        best = self._search(indices, texture, None, None)
+        if self._map_id is None and any(self.locators[i].map_id == MAP_BLACKWATER for i in indices):
+            # 未锁图的录制/定位，分开匹配两种地图纹理。
+            ordinary = [i for i in indices if self.locators[i].map_id != MAP_BLACKWATER]
+            black = [i for i in indices if self.locators[i].map_id == MAP_BLACKWATER]
+            candidates = (self._search(ordinary, texture, None, None),
+                          self._search(black, _blackwater_texture(minimap_rgb, valid), None, None))
+            best = max((hit for hit in candidates if hit), key=lambda hit: hit[1], default=None)
+        else:
+            best = self._search(indices, texture, None, None)
+        return None if best is None else self._accept(best[0], (best[1], best[2]))
+
+    def locate_at(
+        self,
+        minimap_rgb: MatLike,
+        anchors: Sequence[tuple[str, tuple[int, int], int]],
+    ) -> tuple[MapLocator, float, tuple[int, int]] | None:
+        """只在给定分块的给定位置附近搜索，取最高分，命中后从该分块继续追踪。
+
+        出生点识别用它：出生点只会在登记位置附近，在这些位置之间比较比全层搜索可靠。
+        黑水基地各分块的墙线相似，全层搜索的最高分可能落到别的分块。
+        未加载的分块和锁定地图以外的分块会被跳过。
+
+        Args:
+            minimap_rgb: 小地图 RGB 图。
+            anchors: (完整分层名, 全局坐标, 搜索半径) 列表。
+
+        Returns:
+            (命中的层, 评分, 全局坐标圆心)；没有候选达到 ``ACCEPT_SCORE`` 时返回 None。
+        """
+        texture, valid = minimap_texture(minimap_rgb)
+        if float(np.abs(texture).sum()) < MINIMAP_MIN_TEXTURE:
+            return None
+        indices = {locator.name: index for index, locator in enumerate(self.locators)}
+        textures: dict[bool, MatLike] = {False: texture}
+        best: tuple[int, float, tuple[int, int]] | None = None
+        for name, center, radius in anchors:
+            index = indices.get(name)
+            if index is None:
+                continue
+            layer = self.locators[index]
+            if self._map_id is not None and layer.map_id != self._map_id:
+                continue
+            blackwater = layer.map_id == MAP_BLACKWATER
+            if blackwater and True not in textures:
+                textures[True] = _blackwater_texture(minimap_rgb, valid)
+            hit = layer.search_with_texture(textures[blackwater], center, radius)
+            if hit is None or hit[0] < ACCEPT_SCORE:
+                continue
+            if best is None or hit[0] > best[1]:
+                best = (index, hit[0], hit[1])
         return None if best is None else self._accept(best[0], (best[1], best[2]))
 
     def _search(
@@ -483,7 +564,7 @@ def default_layer_dir() -> Path:
     return RESOURCE_ROOT / 'assets' / 'game_data' / 'map_locator'
 
 
-def load_map_locators(map_dir: Path | None = None) -> list[MapLocator]:
+def load_map_locators(map_dir: Path | None = None, *, map_id: str | None = None) -> list[MapLocator]:
     """按独立层清单加载图像及其在所属地图上的偏移。
 
     Args:
@@ -501,5 +582,5 @@ def load_map_locators(map_dir: Path | None = None) -> list[MapLocator]:
             origin=tuple(layer['origin']),
             map_id=layer['map_id'],
         )
-        for layer in data['layers']
+        for layer in data['layers'] if map_id is None or layer['map_id'] == map_id
     ]

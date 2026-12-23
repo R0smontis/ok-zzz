@@ -1,0 +1,82 @@
+{
+ "version": 2,
+ "route_id": "商业步道-拉力",
+ "name": "商业步道-拉力",
+ "spawn_id": "janus_commercial_walk",
+ "started_at": "2026-12-12T13:50:53+08:00",
+ "ended_at": "2026-12-12T13:59:31+08:00",
+ "points": [
+  {
+   "x": 585,
+   "y": 1478,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 573,
+   "y": 1462,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 563,
+   "y": 1466,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 563,
+   "y": 1486,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 516,
+   "y": 1549,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 511,
+   "y": 1559,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "electronic_safe_optional"
+  },
+  {
+   "x": 517,
+   "y": 1505,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 490,
+   "y": 1493,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 421,
+   "y": 1496,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 424,
+   "y": 1511,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 437,
+   "y": 1514,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "beacon"
+  },
+  {
+   "x": 441,
+   "y": 1516,
+   "layer": "雅努斯幻境/Custom",
+   "kind": "mechanical_safe"
+  }
+ ]
+}

@@ -1,0 +1,88 @@
+{
+ "version": 2,
+ "route_id": "绮梦沙滩-拉力跑刀",
+ "name": "绮梦沙滩-拉力跑刀",
+ "spawn_id": "suburb_rally_south",
+ "started_at": "2026-12-16T12:45:02+08:00",
+ "ended_at": "2026-12-16T12:45:02+08:00",
+ "points": [
+  {
+   "x": 644,
+   "y": 835,
+   "layer": "城郊幻境/05_1_1",
+   "kind": "beacon"
+  },
+  {
+   "x": 644,
+   "y": 842,
+   "layer": "城郊幻境/05_1_1",
+   "kind": "mechanical_safe"
+  },
+  {
+   "x": 640,
+   "y": 832,
+   "layer": "城郊幻境/05_1_1",
+   "kind": "beacon"
+  },
+  {
+   "x": 646,
+   "y": 818,
+   "layer": "城郊幻境/05_1_1",
+   "kind": "briefcase"
+  },
+  {
+   "x": 647,
+   "y": 780,
+   "layer": "城郊幻境/05_1_1",
+   "kind": "beacon"
+  },
+  {
+   "x": 591,
+   "y": 776,
+   "layer": "城郊幻境/05_1_1",
+   "kind": "beacon"
+  },
+  {
+   "x": 590,
+   "y": 760,
+   "layer": "城郊幻境/05_1_1",
+   "kind": "beacon"
+  },
+  {
+   "x": 590,
+   "y": 710,
+   "layer": "城郊幻境/05_1_1",
+   "kind": "beacon"
+  },
+  {
+   "x": 578,
+   "y": 694,
+   "layer": "城郊幻境/05_1_1",
+   "kind": "beacon"
+  },
+  {
+   "x": 574,
+   "y": 642,
+   "layer": "城郊幻境/Custom2",
+   "kind": "beacon"
+  },
+  {
+   "x": 550,
+   "y": 640,
+   "layer": "城郊幻境/Custom2",
+   "kind": "beacon"
+  },
+  {
+   "x": 541,
+   "y": 649,
+   "layer": "城郊幻境/05_1_1",
+   "kind": "electronic_safe_optional"
+  },
+  {
+   "x": 537,
+   "y": 664,
+   "layer": "城郊幻境/05_1_1",
+   "kind": "electronic_safe_optional"
+  }
+ ]
+}

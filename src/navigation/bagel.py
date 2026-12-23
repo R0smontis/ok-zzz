@@ -14,9 +14,9 @@ _HUB_GO = Rect(1190, 770, 1740, 983)
 _MAP = Rect(615, 195, 1120, 365)
 _MAP_READY = Rect(1440, 835, 1750, 980)
 _MAP_LOCK = Rect(930, 540, 1420, 760)
-# 选图列表的显示顺序。黑水基地只用于定位当前行，没有可运行的路线。
-_MAP_ORDER = ('城郊幻境', '雅努斯幻境', '黑水基地')
-_MAP_CARDS = {'城郊幻境': Rect(230, 277, 490, 359), '雅努斯幻境': Rect(230, 493, 490, 563)}
+from zzz_od.application.bagel.defs import MAP_RALLY, SELECT_PAGE_MAPS as _MAP_ORDER
+_MAP_CARDS = {'城郊幻境': Rect(230, 277, 490, 359), '雅努斯幻境': Rect(230, 493, 490, 563),
+              '黑水基地': Rect(250, 715, 470, 786), '拉力调查模式': Rect(240, 930, 480, 1000)}
 _UNLOCK_TITLE = Rect(826, 449, 1094, 530)
 _UNLOCK_BODY = Rect(461, 526, 1451, 597)
 _UNLOCK_CONFIRM = Rect(830, 622, 1090, 673)
@@ -237,6 +237,13 @@ def handle_map_unlock(op, screen):
 def map_selection(op, screen):
     header = _map_header(op, screen)
     return header if header and not map_obscured(op, screen) else None
+
+
+def rally_locked(op, screen):
+    if op.map_name != MAP_RALLY:
+        return False
+    words = _words(op, screen, _menu(op, _MAP_CARDS[MAP_RALLY]))
+    return any(word.upper() == 'LOCKED' for word in words)
 
 
 def map_card_center(op, screen):
@@ -945,6 +952,8 @@ def choose_map(op, screen):
         return op.round_retry('未核验选中地图，未操作', wait=.5)
     if current[0] == op.map_name:
         return op.round_success(f'已核对{op.map_name}')
+    if rally_locked(op, screen):
+        return op.round_fail('拉力调查模式未解锁')
     down = _MAP_ORDER.index(current[0]) < _MAP_ORDER.index(op.map_name)
     return _step(op, '_bagel_map_steps', 'dpad_down' if down else 'dpad_up', f'手柄选择{op.map_name}')
 

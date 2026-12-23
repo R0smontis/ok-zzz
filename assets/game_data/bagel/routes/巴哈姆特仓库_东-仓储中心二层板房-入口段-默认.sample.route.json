@@ -1,0 +1,148 @@
+{
+ "version": 2,
+ "route_id": "巴哈姆特仓库_东-仓储中心二层板房-入口段-默认",
+ "name": "巴哈姆特仓库_东-仓储中心二层板房-入口段-默认",
+ "spawn_id": "bahamut_warehouse_east",
+ "started_at": "2026-12-03T08:31:41-08:00",
+ "ended_at": "2026-12-03T08:33:43-08:00",
+ "keycard": {
+  "room": "bunless_storage_2f",
+  "segment": "entry"
+ },
+ "points": [
+  {
+   "x": 1240,
+   "y": 759,
+   "layer": "城郊幻境/05_1_0",
+   "kind": "beacon"
+  },
+  {
+   "x": 1180,
+   "y": 820,
+   "layer": "城郊幻境/05_1_0",
+   "kind": "beacon"
+  },
+  {
+   "x": 1137,
+   "y": 808,
+   "layer": "城郊幻境/05_1_0",
+   "kind": "beacon"
+  },
+  {
+   "x": 1137,
+   "y": 766,
+   "layer": "城郊幻境/05_1_0",
+   "kind": "beacon"
+  },
+  {
+   "x": 1116,
+   "y": 739,
+   "layer": "城郊幻境/05_1_0",
+   "kind": "beacon"
+  },
+  {
+   "x": 1081,
+   "y": 703,
+   "layer": "城郊幻境/05_1_0",
+   "kind": "beacon"
+  },
+  {
+   "x": 1063,
+   "y": 657,
+   "layer": "城郊幻境/05_1_0",
+   "kind": "beacon"
+  },
+  {
+   "x": 1060,
+   "y": 616,
+   "layer": "城郊幻境/05_1_0",
+   "kind": "beacon"
+  },
+  {
+   "x": 1069,
+   "y": 567,
+   "layer": "城郊幻境/05_1_0",
+   "kind": "beacon"
+  },
+  {
+   "x": 1077,
+   "y": 555,
+   "layer": "城郊幻境/05_1_0",
+   "kind": "beacon"
+  },
+  {
+   "x": 1077,
+   "y": 532,
+   "layer": "城郊幻境/05_1_0",
+   "kind": "elevator",
+   "elevator_option": "",
+   "elevator_exit": "forward"
+  },
+  {
+   "x": 1086,
+   "y": 447,
+   "layer": "城郊幻境/Custom4",
+   "kind": "beacon"
+  },
+  {
+   "x": 1091,
+   "y": 379,
+   "layer": "城郊幻境/Custom4",
+   "kind": "beacon"
+  },
+  {
+   "x": 1098,
+   "y": 270,
+   "layer": "城郊幻境/Custom4",
+   "kind": "beacon"
+  },
+  {
+   "x": 1090,
+   "y": 242,
+   "layer": "城郊幻境/Custom4",
+   "kind": "beacon"
+  },
+  {
+   "x": 1053,
+   "y": 203,
+   "layer": "城郊幻境/Custom4",
+   "kind": "beacon"
+  },
+  {
+   "x": 1034,
+   "y": 181,
+   "layer": "城郊幻境/Custom4",
+   "kind": "beacon"
+  },
+  {
+   "x": 1033,
+   "y": 225,
+   "layer": "城郊幻境/Custom4_1",
+   "kind": "beacon"
+  },
+  {
+   "x": 1046,
+   "y": 220,
+   "layer": "城郊幻境/Custom4_1",
+   "kind": "beacon"
+  },
+  {
+   "x": 1039,
+   "y": 178,
+   "layer": "城郊幻境/Custom4_1",
+   "kind": "beacon"
+  },
+  {
+   "x": 1075,
+   "y": 181,
+   "layer": "城郊幻境/Custom4_1",
+   "kind": "beacon"
+  },
+  {
+   "x": 1077,
+   "y": 189,
+   "layer": "城郊幻境/Custom4_1",
+   "kind": "beacon"
+  }
+ ]
+}

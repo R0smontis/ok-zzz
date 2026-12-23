@@ -56,10 +56,21 @@ def test_north_route_opt_in_only(store, route, monkeypatch):
     assert bagel_app.BagelApp(ctx, cfg, None).check_ready().is_success
 
 
+def test_stairs_leave_the_crate_on_the_west_side(store):
+    routes = {r.route_id: r for r in store.load_catalog().routes}
+    for name in ('巴哈姆特仓库_北', '巴哈姆特仓库_东', '野人镇_东', '野人镇_西'):
+        points = routes[name + '-楼梯撤离'].points
+        crate = next(i for i, p in enumerate(points) if p.kind == 'box' and (p.x, p.y) == (1044, 683))
+        # 实机在箱子东侧 (1047,678) 反复受阻，沿西侧离开可直接接回楼梯。
+        assert [(p.x, p.y, p.kind) for p in points[crate + 1:crate + 3]] == [
+            (1040, 679, BEACON), (1034, 674, BEACON),
+        ]
+
+
 def test_outskirts_extraction_can_cover_every_spawn_without_changing_defaults(store):
     catalog = store.load_catalog()
     area = '城郊幻境'
-    spawns = [s for s in catalog.spawns if s.map_id == area]
+    spawns = [s for s in catalog.spawns if s.map_id == area and not s.rally_only]
     before = {s.spawn_id: catalog.active_ref(s.spawn_id) for s in spawns}
     assert not any(before.values())
     choices = {}

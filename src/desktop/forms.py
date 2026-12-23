@@ -152,7 +152,7 @@ class RouteEditor:
         self.fields = []
         catalog = self.store.load_catalog()
         for spawn in catalog.spawns:
-            if spawn.map_id != map_id:
+            if spawn.map_id != map_id or spawn.rally_only:
                 continue
             key = spawn.spawn_id
             ref = self.previous[key] = catalog.active_ref(key)

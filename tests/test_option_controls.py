@@ -321,7 +321,7 @@ def test_bagel_spawn_routes_dialog(ui_task, monkeypatch, tmp_path):
     field.combo_box.setCurrentIndex(0)
     assert field.routes_button.isEnabled()
     dialog = BagelRoutesDialog(task, task.config, card)
-    assert set(dialog.boxes) == {s.spawn_id for s in before.spawns if s.map_id == spawn.map_id}
+    assert set(dialog.boxes) == {s.spawn_id for s in before.spawns if s.map_id == spawn.map_id and not s.rally_only}
     dialog.boxes[spawn.spawn_id].setCurrentText(custom.name)
     dialog.reject()
     assert store.load_catalog().active == before.active

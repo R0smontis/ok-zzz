@@ -68,3 +68,11 @@ area_list:
   - 20
   - 120
   - 80
+- area_name: 门卡专柜
+  pc_rect:
+  - 1680
+  - 135
+  - 1830
+  - 195
+  text: 门卡专柜
+  lcs_percent: 0.7

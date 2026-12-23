@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # 移植自 zzz-bagel-plugin (GPL-3.0)
-# 来源: https://github.com/Cora093/zzz-bagel-plugin (commit e49672b)
+# 来源: https://github.com/Cora093/zzz-bagel-plugin (v1.2.1, 1975f74b)
 # 路径: bagel/vision/slots.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 from __future__ import annotations
@@ -37,7 +37,11 @@ _SAFE_XS: tuple[int, ...] = (259, 360, 461, 562, 663)
 _SAFE_Y: int = 898
 SAFE_SLOT_CENTERS: tuple[Point, ...] = tuple(Point(x, _SAFE_Y) for x in _SAFE_XS)
 # 仓库安全箱的位置与局内不同，启动转存、结算及空箱核验共用这一组。
-WAREHOUSE_SAFE_CENTERS: tuple[Point, ...] = tuple(Point(x, 897) for x in (267, 371, 475, 579, 683))
+_WAREHOUSE_XS = (267, 371, 475, 579, 683)
+WAREHOUSE_SAFE_CENTERS: tuple[Point, ...] = tuple(Point(x, 897) for x in _WAREHOUSE_XS)
+# 奖励首卡外框 x=218..313、y=174..285，列距沿用仓库的 104。无奖励时这里是背包，必须先认标题。
+WAREHOUSE_REWARD_CENTERS: tuple[Point, ...] = tuple(Point(x, 230) for x in _WAREHOUSE_XS)
+
 # 16:10 画面内居中的 16:9 仓库有上下各 54 像素黑边，格心和格高均不同。
 _LETTERBOX_SAFE_CENTERS = tuple(Point(x, 859) for x in (259, 363, 467, 571, 675))
 # 卡片 90 宽、列间距 10，采样窗取半边 32（64x64）刚好落在卡片内部。
@@ -65,14 +69,15 @@ _RESULT_EMPTY_MAX_CHANNEL: int = 65
 _RESULT_EMPTY_MAX_STD: float = 8.0
 
 # 结果格判据：只看卡片底部那一小条方框内三通道的最大值。
-# 实测四帧：空格与未揭示的格子最大 27–60（底色和底部短横线都不过百），
-# 有物品的格子 255（物品高光与堆叠数字），两者之间空档很大。
+# 空格与未揭示格峰值 24–65，揭示过渡 p99 约 170；非原生分辨率缩放或偏暗画面下，
+# 细笔画堆叠数字（如「1」）峰值可降至 230–238。取 220 兼顾衰减容差与空槽隔离，
+# 过渡帧由下游两帧一致、角标模板阈值与拖前复核兜底。
 # 方框放在卡片下沿内侧，横向居中；结果格被选中时的光标亮条在卡片左边缘，
 # 落不进这个方框，不会把空格读成有物品。
 _ITEM_BOX_HALF_W: int = 16
 _ITEM_BOX_TOP: int = 31
 _ITEM_BOX_BOTTOM: int = 47
-_ITEM_MAX_CHANNEL: int = 240
+_ITEM_MAX_CHANNEL: int = 220
 # 低于这个值算「加载中」：格子还没画出东西，整条方框接近纯黑。
 _LOADING_MAX_CHANNEL: int = 40
 
@@ -256,10 +261,11 @@ def inspect_safe_slots(
     empty: list[int] = []
     locked: list[int] = []
     for index, center in enumerate(centers):
-        search = slot_crop(gray, center, half=48)
-        crop = slot_crop(gray, center)
-        if search is None or search.shape != (96, 96) or crop is None or crop.shape != (64, 64):
+        rgb = slot_crop(screen, center, half=48)
+        if rgb is None or rgb.shape[:2] != (96, 96):
             return None
+        search = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        crop = search[48 - _SLOT_HALF:48 + _SLOT_HALF, 48 - _SLOT_HALF:48 + _SLOT_HALF]
         score = float(cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED).max())
         if score >= _LOCK_MATCH_MIN:
             locked.append(index)

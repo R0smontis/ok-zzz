@@ -206,6 +206,24 @@ def collect_apps():
             options, err = (None, '无配置')
             if config_cls is not None:
                 options, err = extract_options(config_cls)
+                if app_id == 'bagel' and options:
+                    # 房间、逐图策略和出售范围由专用控件写入，避免把 JSON 暴露为普通文本。
+                    nested = {'keycard_rooms', 'rally_map_modes', 'sell_items', 'low_priority_items', 'low_priority_mode'}
+                    options = [o for o in options if o['key'] not in nested]
+                    options.extend({'key': key, 'type': 'str', 'default': 'run'} for key in
+                                   ('rally_janus', 'rally_outskirts', 'rally_blackwater'))
+                    order = (
+                        'mode', 'map', 'difficulty', 'rally_janus', 'rally_outskirts', 'rally_blackwater',
+                        'route_override', 'loadout_preset', 'max_loadout_value', 'record_keys_text',
+                        'record_overlay_show', 'keycard_room', 'keycard_reserve', 'auto_buy_keycard',
+                        'buy_keycard_count', 'buy_keycard_limit', 'container_scope', 'skip_low_yield',
+                        'blueprint_priority', 'min_profit', 'target_profit', 'stop_mode', 'stop_at_time',
+                        'max_run_hours', 'max_success_rounds', 'max_consecutive_failures',
+                        'auto_clean_warehouse', 'sell_mode', 'sell_interval', 'clean_mode', 'clean_steps',
+                        'claim_auction_coin', 'auto_craft_disk',
+                    )
+                    rank = {key: i for i, key in enumerate(order)}
+                    options.sort(key=lambda o: rank.get(o['key'], len(rank)))
             if app_id in MANUAL_OPTIONS:
                 opts = []
                 for o in MANUAL_OPTIONS[app_id]:

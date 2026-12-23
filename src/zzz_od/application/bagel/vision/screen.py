@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # 移植自 zzz-bagel-plugin (GPL-3.0)
-# 来源: https://github.com/Cora093/zzz-bagel-plugin (commit e49672b)
+# 来源: https://github.com/Cora093/zzz-bagel-plugin (v1.2.1, 1975f74b)
 # 路径: bagel/vision/screen.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 from __future__ import annotations
@@ -133,6 +133,14 @@ def parse_capacity_pair(text: str) -> tuple[int, int] | None:
     if total <= 0 or used > total:
         return None
     return used, total
+
+
+def parse_warehouse_capacity(text: str) -> tuple[int, int] | None:
+    """只有「全部」筛选显示的数字能代表全仓占用。"""
+    header = ''.join(text.split()).casefold()
+    if not re.fullmatch(r'(?:全部|all)[(（]?\d+/\d+[)）]?', header):
+        return None
+    return parse_capacity_pair(header)
 
 
 def parse_filter_count(text: str) -> int | None:

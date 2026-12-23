@@ -35,6 +35,7 @@ from ..defs import pad_driven
 from ..stats import format_value
 from ..status import publish_status, safe_progress
 from ..vision.item_vision import (
+    is_auction_gold_card,
     ACTION_FILL,
     ACTION_STACK,
     ACTION_SWAP,
@@ -197,6 +198,7 @@ class BagelOrganizeBackpack(BagelOperation):
         """
         super().__init__(ctx, op_name='贝果-整理背包', timeout_seconds=120)
         self.blueprint_priority: bool = blueprint_priority
+        self.auction_card_capped = False
         self.ledger: BagelSafeLedger | None = ledger
         self.in_search_panel: bool = in_search_panel
         self._pickup_at: float | None = pickup_at
@@ -799,6 +801,11 @@ class BagelOrganizeBackpack(BagelOperation):
         self._panel_wait = 0
         backpack = self._backpack_marks()
         safes = inspect_occupied(screen, SAFE_SLOT_CENTERS, safe.occupied)
+        if self.auction_card_capped and not self.refill_pending:
+            # 达到周上限时，金卡仅在没有其他候选时填补空格，不能挤走安全箱物品。
+            regular = [m for m in backpack if not is_auction_gold_card(m)]
+            if regular or not safe.empty:
+                backpack = regular
         # 手柄换物分两步。腾空后只能回填，不允许插入叠放、再次腾空或提前结束。
         if self._refill is not None and not self._refill.vacated(safe):
             return self.round_fail('安全箱换物期间格位变化，请接管')

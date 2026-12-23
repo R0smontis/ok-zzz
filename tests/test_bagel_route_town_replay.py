@@ -96,12 +96,24 @@ def test_town_spawn_and_entry_prefix(
     assert safe == BagelRoutePoint(918, 195, turn.layer, 'mechanical_safe')
 
 
+def test_town_east_recovery_preserves_the_stairs_route(tmp_path):
+    catalog = BagelRouteStore(None, data_dir=tmp_path).load_catalog()
+    routes = {r.route_id: r for r in catalog.routes}
+    recovery = routes['野人镇_东-小拾遗后楼梯撤离']
+    original = routes['野人镇_东-楼梯撤离']
+    assert recovery.spawn_id == original.spawn_id
+    assert catalog.active_ref(recovery.spawn_id) is None
+    assert catalog.selected_run(str(recovery.ref), '城郊幻境', require_extract=True) == recovery.ref
+    assert recovery.points[1] == BagelRoutePoint(909, 297, '城郊幻境/Custom4', 'lost_item')
+    assert recovery.points[:1] + recovery.points[2:] == original.points
+
+
 def test_town_run_choices_can_be_restored_without_allowing_an_empty_run(monkeypatch, tmp_path):
     monkeypatch.setattr(route_store, 'get_plugin_data_dir', lambda _: tmp_path)
     monkeypatch.setattr(bagel_app.usage, 'log_start', Mock())
     store = BagelRouteStore(None)
     before = store.load_catalog()
-    initial = {s.spawn_id: before.active_ref(s.spawn_id) for s in before.spawns if s.map_id == '城郊幻境'}
+    initial = {s.spawn_id: before.active_ref(s.spawn_id) for s in before.spawns if s.map_id == '城郊幻境' and not s.rally_only}
     assert initial and not any(initial.values())
 
     def options(mode, map_id='城郊幻境'):
@@ -136,7 +148,7 @@ def test_town_run_choices_can_be_restored_without_allowing_an_empty_run(monkeypa
     result = bagel_app.BagelApp(Mock(), cfg, None).check_ready()
     assert result.is_fail and '没有开启的跑刀路线' in result.status
 
-    janus = {s.spawn_id: before.active_ref(s.spawn_id) for s in before.spawns if s.map_id == '雅努斯幻境'}
+    janus = {s.spawn_id: before.active_ref(s.spawn_id) for s in before.spawns if s.map_id == '雅努斯幻境' and not s.rally_only}
     with pytest.raises(BagelRouteConfigError, match='至少开启'):
         store.save_map_routes('雅努斯幻境', dict.fromkeys(janus), previous=janus, require_extract=False)
 

@@ -24,7 +24,7 @@ from ..defs import (
     DIFFICULTY_HAZARD,
     DIFFICULTY_NORMAL,
     DIFFICULTY_RECOMMENDED_VALUES,
-    MAPS,
+    SELECT_PAGE_MAPS,
     MAP_JANUS,
     MAP_OUTSKIRTS,
     RECOMMENDED_VALUE,
@@ -117,6 +117,8 @@ class BagelEnter(BagelOperation):
         loadout_preset: str | None = None, card_in_safe: bool = False, support_only: bool = False,
         red_tracker: 'RedCollectionTracker | None' = None,
         max_loadout_value: int = 0,
+        card_rooms: tuple[tuple[str, str], ...] = (), card_map: str = MAP_OUTSKIRTS,
+        buy_pending: dict[str, int] | None = None, claim_auction: bool = False,
     ) -> None:
         """正式应用首次入场允许清空并重建快捷手册入口；独立工具默认复用现有贝果页。
 
@@ -135,9 +137,17 @@ class BagelEnter(BagelOperation):
             red_tracker: 红品收集模式；给定且尚未扫描时，在打开选图前扫描图鉴。
         """
         timeout = 660 if allow_clear_loadout else 240
-        super().__init__(ctx, op_name='贝果-入场', timeout_seconds=timeout + (300 if carry_card else 0) + (120 if loadout_preset else 0) + (300 if red_tracker else 0))
+        super().__init__(ctx, op_name='贝果-入场', timeout_seconds=timeout + (300 if carry_card or card_rooms else 0) + (90 if claim_auction else 0) + (120 if loadout_preset else 0) + (300 if red_tracker else 0))
         self.red_tracker: 'RedCollectionTracker | None' = red_tracker
         self._red_scanned: bool = False
+        self.card_rooms = card_rooms
+        self.allow_cardless_run = False
+        self.card_map = card_map
+        self.buy_pending = buy_pending
+        self.stock_checked = False
+        self.stock = None
+        self.claim_auction = claim_auction
+        self.claimed_auction = False
         self.card_room_name: str | None = card_room_name
         self.card_template: str | None = card_template
         self.card_reserve: int = card_reserve
@@ -222,6 +232,9 @@ class BagelEnter(BagelOperation):
         self._warning_reclicked = False
         self._resume_check = False
         self.card_picked = False
+        self.stock_checked = False
+        self.stock = None
+        self.claimed_auction = False
         self._bagel_hub_go = 0
         self._bagel_hub_pad_frame = None
         self._bagel_menu_input_frame = None
@@ -248,7 +261,7 @@ class BagelEnter(BagelOperation):
         expected = self.target_recommended_value
         if selected == self.map_name and value == expected:
             return 'ok'
-        if selected in (self.other_map, '黑水基地'):
+        if selected in SELECT_PAGE_MAPS and selected != self.map_name:
             return 'wrong'
         if selected == self.map_name and value.isdecimal() and value != expected:
             return 'wrong'
@@ -492,6 +505,14 @@ class BagelEnter(BagelOperation):
     @operation_node(name='扫描红色图鉴', timeout_seconds=300, screenshot_before_round=False)
     def scan_red_compendium(self) -> OperationRoundResult:
         """红品模式首次入场前扫描图鉴；其他模式直接进入打开选图节点。"""
+        if self.claim_auction and not self.claimed_auction:
+            from .claim_auction_coin import BagelClaimAuctionCoin
+            result = BagelClaimAuctionCoin(self.ctx).execute()
+            if not result.success:
+                return self.round_by_op_result(result)
+            self.claimed_auction = result.status in (
+                BagelClaimAuctionCoin.STATUS_CLAIMED, BagelClaimAuctionCoin.STATUS_ALREADY_CLAIMED,
+            )
         if self.red_tracker is None or self._red_scanned:
             return self.round_success('无需扫描图鉴')
         self._red_scanned = True
@@ -563,26 +584,28 @@ class BagelEnter(BagelOperation):
     @operation_node(name='选择地图', timeout_seconds=15)
     def choose_map(self) -> OperationRoundResult:
         """每局读取实际选中地图；已正确则免点击，读数不明不操作。"""
-        if self.map_name not in MAPS:
+        if self.map_name not in SELECT_PAGE_MAPS:
             return self.round_fail(f'不支持选择地图 {self.map_name}')
         if pad_driven(self.ctx):
             from src.navigation.bagel import choose_map
             return choose_map(self, self.last_screenshot)
-        from src.navigation.bagel import map_card_center, map_obscured
+        from src.navigation.bagel import map_card_center, map_obscured, rally_locked
         if map_obscured(self, self.last_screenshot):
             return self.round_wait('等待选图提示关闭', wait=.4)
         selected = read_area(self.ctx, self.last_screenshot, '贝果-选图', '选中地图')
         if selected == self.map_name:
             return self.round_success(f'已核对{self.map_name}')
-        if self.node_clicked or selected not in (self.other_map, '黑水基地'):
+        if self.node_clicked or selected not in SELECT_PAGE_MAPS:
             return self.round_wait('等待核对选中地图', wait=0.25)
+        if rally_locked(self, self.last_screenshot):
+            return self.round_fail('拉力调查模式未解锁')
         card = map_card_center(self, self.last_screenshot)
         if card is not None:
             if not self.ctx.controller.click(card):
                 return self.round_retry('地图选择未送达', wait=.4)
             self.node_clicked = True
             return self.round_wait(f'等待{self.map_name}选择生效', wait=.4)
-        if selected == '黑水基地':
+        if selected == '黑水基地' or self.map_name not in (MAP_JANUS, MAP_OUTSKIRTS):
             return self.round_wait('等待核对地图列表', wait=.4)
         result = self.round_by_find_and_click_area(
             self.last_screenshot, '贝果-选图', '雅努斯' if self.map_name == MAP_JANUS else MAP_OUTSKIRTS,
@@ -651,6 +674,7 @@ class BagelEnter(BagelOperation):
     @node_from(from_name='打开备战')
     @node_from(from_name='清空启动战备')
     @node_from(from_name='挑选门禁卡')
+    @node_from(from_name='核对邦邦卡包')
     @operation_node(name='核对零携带', timeout_seconds=15)
     def verify_zero_loadout(self) -> OperationRoundResult:
         """未知先重读；首次非零转入清空，其余入场继续拒绝残留。"""
@@ -704,6 +728,8 @@ class BagelEnter(BagelOperation):
             return self.round_success('选择预设')
         elif carrying:
             return self.round_fail(f'无法确认零携带，请先清空武备、装备、道具、背包和安全箱；容器 {values}，槽位 {states}')
+        if self.card_rooms and not self.stock_checked:
+            return self.round_success('需要核对卡包')
         if not self._fresh_frame(None):
             return self.round_wait('等待备战新画面', wait=0.25)
         self._entry_frame_time = self.last_screenshot_time
@@ -821,6 +847,24 @@ class BagelEnter(BagelOperation):
         self.zero_checked = True
         log.info('贝果撤离：预设携带核对通过，装备槽占用 %s，容器 %s', states, values)
         return self.round_success()
+
+    @node_from(from_name='核对零携带', status='需要核对卡包', ignore_status=False)
+    @operation_node(name='核对邦邦卡包', screenshot_before_round=False)
+    def check_stock(self) -> OperationRoundResult:
+        from .check_keycard import BagelCheckKeycard
+        result = BagelCheckKeycard(
+            self.ctx, self.card_map, self.card_rooms, from_prepare=True,
+            reserve=self.card_reserve, buy_pending=self.buy_pending,
+        ).execute()
+        self.stock = result.data
+        if not result.success:
+            if not (self.allow_cardless_run and result.status == BagelCheckKeycard.STATUS_NONE_AVAILABLE):
+                return self.round_by_op_result(result)
+        elif self.stock is None or (not self.allow_cardless_run and not any(
+                count is not None and count > self.card_reserve for count in self.stock.counts.values())):
+            return self.round_fail('没有核实到可用房卡，未进入调查')
+        self.stock_checked = True
+        return self.round_success('已核对卡包', wait=0.5)
 
     @node_from(from_name='核对零携带', status=STATUS_NEED_CARD, ignore_status=False)
     @operation_node(name='挑选门禁卡', screenshot_before_round=False)
