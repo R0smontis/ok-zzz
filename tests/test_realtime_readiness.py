@@ -102,6 +102,43 @@ def test_classifier_keeps_current_results_and_evicts_old_frames():
     assert len(model.run_result_history) == 1
 
 
+def test_hollow_detectors_release_previous_image_even_on_repeated_timestamps(monkeypatch):
+    import weakref
+    from onedragon.yolo.detect_utils import DetectContext
+    from onedragon.yolo.yolov8_onnx_det import Yolov8Detector
+    from zzz_od.application.hollow_zero.lost_void.context.lost_void_context import LostVoidContext
+    from zzz_od.hollow_zero.hollow_map.hollow_zero_map_service import HollowZeroMapService
+
+    monkeypatch.setattr(Yolov8Detector, 'check_and_download_model', lambda self: True)
+    monkeypatch.setattr(Yolov8Detector, 'load_model', lambda self: None)
+    monkeypatch.setattr(Yolov8Detector, '_load_detect_classes', lambda self, path: None)
+    ctx = Mock()
+    ctx.model_config.lost_void_det = ctx.model_config.hollow_zero_event = 'test'
+    void = LostVoidContext(ctx)
+    void.init_lost_void_det_model()
+    maps = HollowZeroMapService(ctx, None)
+    maps.init_event_yolo()
+    for detector in (void.detector, maps.event_model):
+        previous = None
+        for stamp in (100., 100.1, 100.1, 99.):
+            result = detector.record_result(DetectContext(np.zeros((8, 8, 3), np.uint8), stamp), [])
+            assert detector.last_run_result is result
+            assert previous is None or previous() is None
+            previous = weakref.ref(result.raw_image)
+
+
+def test_detector_with_history_keeps_frames_within_configured_window():
+    from onedragon.yolo.detect_utils import DetectContext
+    from onedragon.yolo.yolov8_onnx_det import Yolov8Detector
+
+    detector = Yolov8Detector.__new__(Yolov8Detector)
+    detector.keep_result_seconds = 2
+    detector.run_result_history = []
+    for stamp in (100., 101., 102., 103.):
+        detector.record_result(DetectContext(np.zeros((8, 8, 3), np.uint8), stamp), [])
+    assert [r.run_time for r in detector.run_result_history] == [101., 102., 103.]
+
+
 def test_selected_flash_model_is_reloaded_when_its_name_changes(monkeypatch):
     from zzz_od.auto_battle import auto_battle_dodge_context as module
     config = SimpleNamespace(flash_classifier='first', flash_classifier_gpu=False,

@@ -18,6 +18,7 @@ from onedragon.utils import cv2_utils, cal_utils
 from onedragon.utils.log_utils import log
 from zzz_od.auto_battle.agent_state import agent_state_checker
 from zzz_od.auto_battle.auto_battle_state import BattleStateEnum
+from zzz_od.auto_battle.portrait_search import PortraitSearch
 from zzz_od.game_data.agent import Agent, AgentEnum, AgentStateCheckWay, CommonAgentStateEnum, AgentStateDef
 
 if TYPE_CHECKING:
@@ -524,19 +525,17 @@ class AutoBattleAgentContext:
 
         # 按优先级进行匹配
         for agent_template_list in priority_list:
+            if not agent_template_list:
+                continue
+            search = PortraitSearch(self.ctx, img, len(agent_template_list))
             for agent, template_id in agent_template_list:
-                template_name = prefix + template_id
-                if self.ctx.template_loader.get_template('battle', template_name) is None:
-                    continue
-                mrl = self.ctx.tm.match_template(img, "battle", template_name, threshold=0.8)
-                if mrl.max is None:
-                    continue
-                if mrl.max.confidence < best_confidence:
+                match = search.match(prefix + template_id)
+                if match is None or match.confidence < best_confidence:
                     continue
 
                 best_agent = agent
                 best_template_id = template_id
-                best_confidence = mrl.max.confidence
+                best_confidence = match.confidence
 
             if best_agent is not None:
                 return best_agent, best_template_id

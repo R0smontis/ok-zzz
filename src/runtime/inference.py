@@ -123,8 +123,11 @@ class ManagedSession:
             self.fallback_reason = '未安装可用的GPU推理后端'
         self._publish()
 
-    def _create(self, provider):
+    def _create(self, provider, *, dimension_overrides=None):
         options = ort.SessionOptions()
+        if dimension_overrides:
+            for name, size in dimension_overrides.items():
+                options.add_free_dimension_override_by_name(name, size)
         options.enable_profiling = self.profile
         # GPU sessions still create CPU fallback pools. The default per-core
         # pools spin while idle and compete with the game and flash recognition.
@@ -169,11 +172,14 @@ class ManagedSession:
     def __getattr__(self, name):
         return getattr(self.session, name)
 
+    def _run(self, session, output_names, input_feed, **kwargs):
+        return gpu_executor.run_session(session, output_names, input_feed, **kwargs)
+
     def run(self, output_names, input_feed=None, **kwargs):
         started = time.perf_counter()
         session = self.session
         try:
-            result = gpu_executor.run_session(session, output_names, input_feed, **kwargs)
+            result = self._run(session, output_names, input_feed, **kwargs)
         except Exception as exc:
             if isinstance(exc, InvalidArgument):
                 raise

@@ -31,11 +31,25 @@ def _wgc_like(width, height):
     return bgra[32:32 + height, 8:8 + width, :3]
 
 
-@pytest.mark.parametrize('size', [(2560, 1440), (2048, 1152), (1920, 1080), (1280, 720)])
+@pytest.mark.parametrize('size', [(3840, 2160), (2560, 1440), (2048, 1152), (1920, 1080), (1280, 720)])
 def test_strided_bgra_frame_matches_contiguous_normalization(size):
     view = _wgc_like(*size)
     assert bgra_view(view) is not None
     assert np.array_equal(normalize_bgr(view), normalize_bgr(np.ascontiguousarray(view)))
+
+
+def test_packed_half_scale_matches_original_order_for_odd_width_and_rounding_ties():
+    view = _wgc_like(202, 114)
+    view[::2, ::2] = 2
+    view[1::2] = 0
+    view[::2, 1::2] = 0
+    view[:, 50:] = _wgc_like(152, 114)
+    view.setflags(write=False)
+    original = cv2.cvtColor(bgra_view(view), cv2.COLOR_BGRA2RGB)
+    expected = cv2.resize(original, (101, 57), interpolation=cv2.INTER_AREA)
+    result = normalize_bgr(view, 101, 57)
+    np.testing.assert_array_equal(result, expected)
+    assert result.flags.writeable and not np.shares_memory(result, view)
 
 
 def test_view_without_trailing_alpha_byte_uses_plain_path():

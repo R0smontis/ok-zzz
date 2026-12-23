@@ -50,7 +50,7 @@ class Yolov8Detector(OnnxModelLoader):
         :param backup_model_name: 备用模型名称 通常是上一个版本的模型 在新版本模型无法下载时兜底使用
         :param model_parent_dir_path: 放置所有模型的根目录
         :param gpu: 是否启用GPU运算
-        :param keep_result_seconds: 保留多长时间的识别结果
+        :param keep_result_seconds: 保留历史的秒数，0 表示仅保留最近一次结果
         """
         OnnxModelLoader.__init__(
             self,
@@ -210,6 +210,10 @@ class Yolov8Detector(OnnxModelLoader):
             results=results,
             run_time=context.run_time
         )
+        if self.keep_result_seconds == 0:
+            # 重复读取同一时间戳或时钟回拨时也只持有一张图，保留 last_run_result 语义。
+            self.run_result_history = [new_frame]
+            return new_frame
         self.run_result_history.append(new_frame)
         self.run_result_history = [i for i in self.run_result_history
                                    if context.run_time - i.run_time <= self.keep_result_seconds]

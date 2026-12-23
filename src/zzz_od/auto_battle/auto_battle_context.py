@@ -35,6 +35,7 @@ from zzz_od.auto_battle.auto_battle_state_record_service import (
     AutoBattleStateRecordService,
 )
 from zzz_od.auto_battle.auto_battle_target_context import AutoBattleTargetContext
+from zzz_od.auto_battle.portrait_search import PortraitSearch
 from zzz_od.game_data.agent import Agent, AgentEnum
 
 if TYPE_CHECKING:
@@ -887,12 +888,7 @@ class AutoBattleContext:
         在候选列表重匹配角色
         :return:
         """
-        prefix = 'avatar_chain_'
-        for agent, specific_template_id in possible_agents:
-            if self._match_assist_portrait(img, prefix, agent, specific_template_id):
-                return agent
-
-        return None
+        return self._match_assist_agent(img, 'avatar_chain_', possible_agents)
 
     def _check_chain_bar(self, screen: MatLike, screenshot_time: float) -> bool:
         """
@@ -1033,24 +1029,19 @@ class AutoBattleContext:
         在候选列表重匹配角色
         :return:
         """
-        prefix = 'avatar_quick_'
-        for agent, specific_template_id in possible_agents:
-            if self._match_assist_portrait(img, prefix, agent, specific_template_id):
+        return self._match_assist_agent(img, 'avatar_quick_', possible_agents)
+
+    def _match_assist_agent(self, img, prefix, possible_agents):
+        search = PortraitSearch(self.ctx, img, len(possible_agents))
+        for agent, known_skin in possible_agents:
+            # A HUD skin can be missing from this prompt's catalogue.
+            if known_skin and search.match(prefix + known_skin) is not None:
                 return agent
+            for skin in agent.template_id_list:
+                if skin != known_skin and search.match(prefix + skin) is not None:
+                    return agent
 
         return None
-
-    def _match_assist_portrait(self, img: MatLike, prefix: str, agent: Agent, known_skin: str | None) -> bool:
-        def matches(template_id: str) -> bool:
-            name = prefix + template_id
-            if self.ctx.template_loader.get_template('battle', name) is None:
-                return False
-            return self.ctx.tm.match_template(img, 'battle', name, threshold=0.8).max is not None
-
-        # A skin recognized in the battle HUD may not have a portrait for this prompt.
-        if known_skin and matches(known_skin):
-            return True
-        return any(matches(skin) for skin in agent.template_id_list if skin != known_skin)
 
     def _check_battle_end(self, screen: MatLike, screenshot_time: float,
                           check_battle_end_normal_result: bool,

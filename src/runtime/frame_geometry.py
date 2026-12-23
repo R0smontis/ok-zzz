@@ -80,7 +80,11 @@ def resize_for_recognition(frame, width=1920, height=1080):
 def normalize_bgr(frame, width=1920, height=1080):
     bgra = bgra_view(frame)
     if bgra is not None:
-        # Resize is per channel, so swapping first yields the same pixels at about half the CPU.
+        # For 4K -> 1080p INTER_AREA averages independent 2x2 blocks. Resize
+        # the packed pixels first so the channel swap touches only 1/4 as many.
+        if bgra.shape[:2] == (height * 2, width * 2):
+            return cv2.cvtColor(resize_for_recognition(bgra, width, height), cv2.COLOR_BGRA2RGB)
+        # Other ratios benefit from dropping alpha before resizing.
         return resize_for_recognition(cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGB), width, height)
     normalized = resize_for_recognition(frame, width, height)
     if normalized is None:

@@ -100,8 +100,8 @@ def _health_shapes():
 
 
 def _prepare_health_shapes(shapes):
-    # TM_CCOEFF_NORMED is a dot product of centered unit vectors. For any window X,
-    # score(X, B) <= score(X, A) + ||B - A||. Only equal geometry shares a search window.
+    # Only equal geometry shares a search window. Store the cosine between
+    # the first template (anchor) and each variant after centering.
     anchors = {}
     prepared = []
     for scale, template in shapes:
@@ -115,12 +115,23 @@ def _prepare_health_shapes(shapes):
         anchor = anchors.get(key)
         if anchor is None:
             anchors[key] = centered
-            bound = None
+            similarity = None
         else:
-            # Leave slack for OpenCV's float32 correlation on low-contrast patches.
-            bound = float(np.linalg.norm(centered - anchor)) + .05
-        prepared.append((scale, template, key, bound))
+            similarity = float(np.sum(centered * anchor))
+        prepared.append((scale, template, key, similarity))
     return prepared
+
+
+@lru_cache(maxsize=512)
+def _minimum_anchor_score(similarity, threshold):
+    # TM_CCOEFF_NORMED is the cosine of the angle between centered windows.
+    # A match for B implies angle(X,A) <= acos(threshold) + angle(A,B).
+    if similarity is None:
+        return None
+    if not (0 <= similarity <= 1 and 0 < threshold <= 1):
+        return -1.
+    # Keep slack for OpenCV's float32 correlation on low-contrast patches.
+    return math.cos(math.acos(threshold) + math.acos(similarity)) - .05
 
 
 @lru_cache(maxsize=1)
@@ -257,8 +268,9 @@ def _find_world_panel(hsv, contours, seed_kind, small_only=False, shapes=None, t
             variants = (_health_shapes() if shapes is None else
                         ((scale, template, None, None) for scale, template in shapes))
             templates = templates_by_height[h] = [
-                (template, *template.shape, seed_x*scale, seed_y*scale, key, bound)
-                for scale, template, key, bound in variants
+                (template, *template.shape, seed_x*scale, seed_y*scale, key,
+                 _minimum_anchor_score(similarity, threshold))
+                for scale, template, key, similarity in variants
                 if .7 <= h / (row_height*scale) <= 1.35
             ]
         if not templates:
@@ -267,8 +279,8 @@ def _find_world_panel(hsv, contours, seed_kind, small_only=False, shapes=None, t
         patch = (255-hsv[y0:y+h+16, x0:min(x+90, width), 2]).astype(np.float32)
         patch_height, patch_width = patch.shape
         peaks = {}
-        for template, th, tw, offset_x, offset_y, key, bound in templates:
-            if bound is not None and peaks.get(key, 1.) + bound < threshold:
+        for template, th, tw, offset_x, offset_y, key, minimum in templates:
+            if minimum is not None and peaks.get(key, 1.) < minimum:
                 continue
             if patch_height < th or patch_width < tw:
                 continue
@@ -282,7 +294,7 @@ def _find_world_panel(hsv, contours, seed_kind, small_only=False, shapes=None, t
             scores = cv2.matchTemplate(patch[ty:by+th-1, lx:rx+tw-1], template,
                                        cv2.TM_CCOEFF_NORMED)
             _, confidence, _, point = cv2.minMaxLoc(scores)
-            if key is not None and bound is None:
+            if key is not None and minimum is None:
                 peaks[key] = confidence
             if confidence >= threshold:
                 return {'panel_kind': 'world', 'seed_kind': seed_kind, 'confidence': round(confidence, 3),

@@ -4,6 +4,7 @@
 # 路径: zzz_od/application/zzz_application.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 from collections.abc import Callable
+from contextlib import ExitStack
 
 from onedragon.base.operation.application_base import Application
 from onedragon.base.operation.application_run_record import AppRunRecord
@@ -46,6 +47,28 @@ class ZApplication(Application):
 
     STATUS_AT_TITLE: str = game_startup.STATUS_AT_TITLE
     STATUS_STARTING: str = game_startup.STATUS_STARTING
+    LOGIN_REQUIRED_STATUSES = frozenset((STATUS_AT_TITLE, STATUS_STARTING))
+    _ocr_scope: ExitStack | None = None
+
+    def execute(self) -> OperationResult:
+        # 一条龙的子应用复用外层会话，避免在子任务交接或战斗中编译。
+        if getattr(self.ctx.run_context, 'current_application', None) is not self:
+            return super().execute()
+        with ExitStack() as scope:
+            self._ocr_scope = scope
+            try:
+                return super().execute()
+            finally:
+                self._ocr_scope = None
+
+    def _prepare_ocr(self) -> None:
+        # 保留动态会话首次真实输入的尺寸，窗口就绪后、进入任务节点前只预热一次。
+        scope = self._ocr_scope
+        if scope is None or self.ctx.run_context.is_context_stop:
+            return
+        self._ocr_scope = None
+        from src.runtime.gpu_ocr import application_ocr
+        scope.enter_context(application_ocr(self.app_id, getattr(self.ctx, '_get_ocr_lib', None)))
 
     def check_game_window(self) -> OperationRoundResult:
         """An open game window may still be starting up or on the title; route it through the enter-game step.
@@ -67,12 +90,14 @@ class ZApplication(Application):
             if not game_startup.in_game_screen(self.ctx, screen):
                 return self.round_fail(ZApplication.STATUS_STARTING)
             game_startup.mark_game_entered(self.ctx)  # Logged in by hand already.
+        self._prepare_ocr()
         return result
 
     def open_and_enter_game(self) -> OperationRoundResult:
         result = Application.open_and_enter_game(self)
         if result.is_success:
             game_startup.mark_game_entered(self.ctx)
+            self._prepare_ocr()
         return result
 
     def handle_resume(self) -> None:
