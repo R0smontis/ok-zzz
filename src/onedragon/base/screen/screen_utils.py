@@ -16,6 +16,7 @@ from onedragon.base.screen.screen_area import ScreenArea
 from onedragon.base.screen.screen_info import ScreenInfo
 from onedragon.utils import cv2_utils, str_utils
 from onedragon.utils.i18_utils import gt
+from src.desktop.preview_matches import match_session, record_match
 
 if TYPE_CHECKING:
     from onedragon.base.operation.one_dragon_context import OneDragonContext
@@ -110,6 +111,7 @@ def find_area_in_screen_binary(
     if screen is None or screen.size == 0:
         return FindAreaResultEnum.FALSE
 
+    session = match_session()
     find: bool = False
     if area.is_text_area:
         if crop_first:
@@ -133,6 +135,7 @@ def find_area_in_screen_binary(
 
         for ocr_result in ocr_result_list:
             if str_utils.find_by_lcs(gt(area.text, 'game'), ocr_result.data, percent=area.lcs_percent):
+                record_match(session, ctx, screen, ocr_result, area.rect if crop_first else None)
                 find = True
                 break
     elif area.is_template_area:
@@ -146,6 +149,7 @@ def find_area_in_screen_binary(
             binary_threshold=binary_threshold,
         )
         find = mrl.max is not None
+        record_match(session, ctx, screen, mrl.max, area.rect)
     return FindAreaResultEnum.TRUE if find else FindAreaResultEnum.FALSE
 
 
@@ -172,6 +176,7 @@ def find_area_in_screen(
     if not area.can_match:
         return FindAreaResultEnum.FALSE
 
+    session = match_session()
     find: bool = False
     if area.is_text_area:
         ocr_result_list = ctx.ocr_service.get_ocr_result_list(
@@ -183,6 +188,7 @@ def find_area_in_screen(
 
         for ocr_result in ocr_result_list:
             if str_utils.find_by_lcs(gt(area.text, 'game'), ocr_result.data, percent=area.lcs_percent):
+                record_match(session, ctx, screen, ocr_result)
                 find = True
                 break
     elif area.is_template_area:
@@ -191,6 +197,7 @@ def find_area_in_screen(
         mrl = ctx.tm.crop_and_match_template(screen, rect, area.template_sub_dir, area.template_id,
                                              threshold=area.template_match_threshold)
         find = mrl.max is not None
+        record_match(session, ctx, screen, mrl.max, rect)
     return FindAreaResultEnum.TRUE if find else FindAreaResultEnum.FALSE
 
 
@@ -216,6 +223,7 @@ def find_template_coord_in_area(
     if area is None or not area.is_template_area:
         return None
 
+    session = match_session()
     # 在裁剪区域内进行模板匹配
     mrl = ctx.tm.crop_and_match_template(
         screen,
@@ -229,6 +237,7 @@ def find_template_coord_in_area(
     if mrl.max is None:
         return None
 
+    record_match(session, ctx, screen, mrl.max, area.rect)
     # 将相对坐标转换为绝对坐标
     result = MatchResult(
         mrl.max.confidence,
@@ -268,6 +277,7 @@ def find_and_click_area(
         return OcrClickResultEnum.AREA_NO_CONFIG
     if (area.is_text_area or area.is_template_area) and not area.can_match:
         return OcrClickResultEnum.OCR_CLICK_NOT_FOUND
+    session = match_session()
     if area.is_text_area:
         ocr_result_list = ctx.ocr_service.get_ocr_result_list(
             image=screen,
@@ -278,6 +288,7 @@ def find_and_click_area(
 
         for ocr_result in ocr_result_list:
             if str_utils.find_by_lcs(gt(area.text, 'game'), ocr_result.data, percent=area.lcs_percent):
+                record_match(session, ctx, screen, ocr_result)
                 if ctx.controller.click(ocr_result.center, pc_alt=area.pc_alt, gamepad_key=area.gamepad_key):
                     return OcrClickResultEnum.OCR_CLICK_SUCCESS
                 else:
@@ -292,6 +303,7 @@ def find_and_click_area(
         if mrl.max is None:
             return OcrClickResultEnum.OCR_CLICK_NOT_FOUND
 
+        record_match(session, ctx, screen, mrl.max, rect)
         matched_center = mrl.max.center + rect.left_top
         to_click = Point(ctx.controller.center_point.x, matched_center.y) if center_x else matched_center
 
@@ -504,6 +516,7 @@ def find_by_ocr(
 
     if color_range is None and area is not None:
         color_range = area.color_range
+    session = match_session()
     ocr_result_list = ctx.ocr_service.get_ocr_result_list(
         image=screen,
         rect=area.rect if area is not None else None,
@@ -514,6 +527,7 @@ def find_by_ocr(
     to_click: Point | None = None
     for ocr_result in ocr_result_list:
         if str_utils.find_by_lcs(gt(target_cn, 'game'), ocr_result.data, percent=lcs_percent):
+            record_match(session, ctx, screen, ocr_result)
             to_click = ocr_result.center
             break
 

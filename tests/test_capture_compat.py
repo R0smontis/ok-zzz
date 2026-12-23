@@ -126,14 +126,8 @@ def test_black_bitblt_retries_offscreen_without_foreground_input(capture):
 
 def test_regular_bitblt_does_not_change_capture_path(capture):
     assert capture.call(capture.ctx, 7, 640, 360, 0, 0, False) is not None
+    capture.original.assert_called_once()
     capture.native.PrintWindow.assert_not_called()
-
-
-def test_isolated_game_never_copies_pixels_from_input_desktop(capture, monkeypatch):
-    monkeypatch.setattr('src.controls.capture_compat.isolated_window', lambda h: h == 7)
-    assert capture.call(capture.ctx, 7, 640, 360, 0, 0, False) is not None
-    capture.native.PrintWindow.assert_called_once_with(7, 200, 2)
-    capture.original.assert_not_called()
 
 
 def test_failed_or_black_render_is_not_a_usable_game_frame(capture):

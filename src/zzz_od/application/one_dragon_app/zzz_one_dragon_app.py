@@ -15,6 +15,7 @@ from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_round_result import OperationRoundResult
 from onedragon.utils.log_utils import log
+from src.runtime.game_launch import GAME_REQUIRED, task_allows_game_launch
 from zzz_od.application.one_dragon_app import one_dragon_app_const
 from zzz_od.operation.enter_game.open_and_enter_game import OpenAndEnterGame
 from zzz_od.application.zzz_application import ZApplication
@@ -88,6 +89,8 @@ class ZOneDragonApp(ZApplication):
         if self.current_instance_idx > 0:
             if GameAccountConfig.is_different_game_path(
                     self.ctx.current_instance_idx, instance.idx):
+                if not task_allows_game_launch():
+                    return self.round_fail(GAME_REQUIRED)
                 self.ctx.controller.close_game()
 
         self.ctx.switch_instance(instance.idx)

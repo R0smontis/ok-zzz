@@ -11,6 +11,7 @@ from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_notify import NotifyTiming, node_notify
 from onedragon.base.operation.operation_round_result import OperationRoundResult
 from onedragon.utils.log_utils import log
+from src.runtime.game_launch import GAME_REQUIRED, task_allows_game_launch
 from zzz_od.application.world_patrol import world_patrol_const
 from zzz_od.application.world_patrol.operation.world_patrol_run_route import (
     WorldPatrolRunRoute,
@@ -342,6 +343,8 @@ class WorldPatrolApp(ZApplication):
             return self.round_fail(status='未提供打开游戏方式')
 
         self._stop_route_actions()
+        if not task_allows_game_launch():
+            return self.round_fail(status=GAME_REQUIRED)
         self.ctx.controller.close_game()
         time.sleep(5)
 

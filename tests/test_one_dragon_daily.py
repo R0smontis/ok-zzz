@@ -279,3 +279,75 @@ def test_reward_apps_recheck_live_rewards_even_after_prior_success(daily_context
     assert run.finish().is_success
     app.execute.assert_called_once()
     assert run._skipped_done_count == 0
+
+
+@pytest.mark.parametrize('legacy, close', [('关闭游戏', True), ('关机', False)])
+def test_daily_migrates_only_close_game_and_only_once(task_factory, legacy, close):
+    task = task_factory(OneDragonDailyTask)
+    task.config['结束后'] = legacy
+    task.post_init()
+    assert task.close_after_daily is close
+    assert task.config['结束后'] == '无'
+    task.config['关闭游戏'] = not close
+    task.post_init()
+    assert task.close_after_daily is not close
+
+
+@pytest.mark.parametrize('fail', [False, True])
+def test_daily_live_application_temporarily_allows_launch(daily_context, task_factory, monkeypatch, fail):
+    ctx, _ = daily_context
+    task = task_factory(OneDragonDailyTask, ctx)
+    assert task.allow_game_launch
+    task.config['启动游戏'] = False
+    assert not task.allow_game_launch
+
+    def run_single(app_id):
+        assert app_id == 'email' and task.allow_game_launch
+        if fail:
+            raise RuntimeError('单项失败')
+
+    monkeypatch.setattr(task, 'run_single_application', run_single)
+    task.live_application = 'email'
+    assert task.allow_game_launch
+    with pytest.raises(RuntimeError, match='单项失败') if fail else nullcontext():
+        task.run()
+    assert task.live_application is None and not task.allow_game_launch
+
+
+@pytest.mark.parametrize('start, close, reason, hwnd', [
+    (True, True, RunFinishReason.COMPLETED, 123),
+    (False, True, RunFinishReason.COMPLETED, None),
+    (True, False, RunFinishReason.COMPLETED, 123),
+    (False, False, RunFinishReason.COMPLETED, 123),
+    (True, True, RunFinishReason.STOPPED, 123),
+    (True, True, RunFinishReason.FAILED, 123),
+])
+def test_daily_launch_and_close_wrap_the_whole_queue_once(
+        daily_context, task_factory, monkeypatch, start, close, reason, hwnd):
+    ctx, _ = daily_context
+    task = task_factory(OneDragonDailyTask, ctx)
+    task.config.update({'启动游戏': start, '关闭游戏': close, '启用应用': ['邮件', '咖啡店'],
+                        '执行顺序': ['启动游戏', '咖啡店', '邮件', '关闭游戏']})
+    assert {'启动游戏', '关闭游戏'}.isdisjoint(task._all_app_names())
+    monkeypatch.setattr('src.tasks.daily_task.application_inputs', lambda _: nullcontext())
+    ctx.controller.game_win.get_hwnd.return_value = hwnd
+
+    def run_accounts(app_id, instance_idx):
+        assert (app_id, instance_idx) == ('one_dragon', 1)
+        assert task.queue_total == 4 + start + close
+        assert task.queue_completed == int(start)
+        app = queue(ctx)
+        for index in (1, 2):
+            assert ctx.run_context.get_group_app_ids(index) == [('coffee', True), ('email', True)]
+            app.switch_instance()
+            drain_account(app)
+            assert task.queue_completed == 2 * index + start
+            ctx.controller.close_game.assert_not_called()
+        return SimpleNamespace(finish_reason=reason)
+
+    monkeypatch.setattr(ctx.run_context, 'run_application', run_accounts)
+    with pytest.raises(RuntimeError, match='一条龙运行失败') if reason == RunFinishReason.FAILED else nullcontext():
+        task.run()
+    closed = close and reason == RunFinishReason.COMPLETED
+    assert task.queue_completed == 4 + start + closed
+    assert ctx.controller.close_game.call_count == int(closed and hwnd is not None)

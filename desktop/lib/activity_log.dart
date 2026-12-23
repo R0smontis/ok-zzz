@@ -260,6 +260,12 @@ class ActivityLog {
     }
     if (level >= 30) return row;
     if (_mirror.hasMatch(raw) || _quiet.any(message.startsWith)) return null;
+    if (message.startsWith('已按游戏刷新日重置体力计划已运行次数 ')) {
+      return event('体力刷本 · 每日刷新 · 已重置计划次数');
+    }
+    if (const ['启动游戏 · 游戏已连接', '已请求关闭游戏', '游戏窗口已关闭'].contains(message)) {
+      return event(message, tag: '完成');
+    }
     if (raw == '一条龙日常 · 运行中' &&
         _summary.isEmpty &&
         (task.isNotEmpty || _active == 'OneDragonDailyTask'))
@@ -311,10 +317,17 @@ class ActivityLog {
 
   static String _brief(String detail) {
     if (const ['大世界-普通', '成功', '无需运行', 'None'].contains(detail)) return '';
-    return detail.replaceFirstMapped(
-      RegExp(r'(^|体力刷本：)[^；：]*：电量不足，本次未刷本；剩余电量 (\d+)'),
-      (m) => '${m[1]}电量不足，本次未刷本 · 剩余电量 ${m[2]}',
-    );
+    return detail
+        .replaceFirst(
+          '计划已全部完成（未开启每次执行重置、每日重置和循环），本次未刷本',
+          '计划已完成，等待手动重置 · 本次未刷本',
+        )
+        .replaceFirst('今日计划已全部完成，等待每日重置，本次未刷本', '计划已完成，等待每日刷新 · 本次未刷本')
+        .replaceFirstMapped(
+          RegExp(r'(^|体力刷本：)[^；：]*：电量不足，本次未刷本；剩余电量 (\d+)'),
+          (m) => '${m[1]}电量不足，本次未刷本 · 剩余电量 ${m[2]}',
+        )
+        .replaceFirst('本次未刷本；剩余电量', '本次未刷本 · 剩余电量');
   }
 
   static const _outcomes = {

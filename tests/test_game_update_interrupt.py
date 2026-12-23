@@ -223,7 +223,6 @@ def test_daily_executes_selected_projects_after_update(update_op, daily_context,
     ctx.controller.background_mode = True
     ctx.controller.is_background_input = True
     ctx.controller.window_input.target.return_value = 101
-    monkeypatch.setattr('zzz_od.operation.enter_game.enter_game.isolated_window', lambda hwnd: hwnd == 101)
     ctx.controller.is_game_window_ready = True
     ctx.controller.init_game_win.side_effect = lambda: setattr(ctx, 'is_game_window_ready', True)
     group = ctx.run_context.get_group_config(1)

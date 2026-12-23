@@ -7,8 +7,6 @@ import time
 
 import numpy as np
 
-from src.runtime.game_focus import isolated_window
-
 
 def blank_frame(frame):
     if frame is None or frame.size == 0:
@@ -135,8 +133,6 @@ def install_capture_compat():
         if hwnd <= 0 or width <= 0 or height <= 0:
             return None
         try:
-            # 独立桌面只可向目标窗口请求渲染，普通 BitBlt 可能读取当前桌面的内容。
-            render_full_content = render_full_content or isolated_window(hwnd)
             frame = render(context, hwnd, width, height, x, y) if render_full_content else original(
                 context, hwnd, width, height, x, y, False)
             if not render_full_content and blank_frame(frame):
@@ -290,7 +286,7 @@ def install_wgc_no_window_guard():
     @functools.wraps(original)
     def get_win_graphics_capture(capture_method, hwnd_window, exit_event):
         if (hwnd_window is None or not getattr(hwnd_window, 'exists', False)
-                or not getattr(hwnd_window, 'hwnd', 0) or isolated_window(hwnd_window.hwnd)):
+                or not getattr(hwnd_window, 'hwnd', 0)):
             return None
         return original(capture_method, hwnd_window, exit_event)
 

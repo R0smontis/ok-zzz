@@ -31,8 +31,7 @@ extension Pages on _Shell {
     final devices = rows(status['devices']);
     return LayoutBuilder(
       builder: (context, box) {
-        final inline =
-            box.maxWidth >= (status['isolated'] == true ? 1260 : 1000);
+        final inline = box.maxWidth >= 1000;
         final narrow = box.maxWidth < 760;
         final compact = box.maxHeight < 278;
         final gutter = narrow ? 8.0 : 12.0;
@@ -61,20 +60,6 @@ extension Pages on _Shell {
             spacing: box.maxWidth < 560 ? 4 : 8,
             runSpacing: 6,
             children: [
-              if (status['isolated'] == true)
-                commandButton(
-                  '关闭游戏',
-                  locked
-                      ? null
-                      : () async {
-                          if (await ask(
-                            context,
-                            _msg(context, '关闭后台游戏'),
-                            _msg(context, '确认退出当前后台运行的绝区零？'),
-                          ))
-                            await command('closeGame');
-                        },
-                ),
               actionButton(
                 WindowsIcons.camera,
                 '截图',
@@ -169,6 +154,10 @@ extension Pages on _Shell {
               ),
             ],
           ),
+          end: const Align(
+            alignment: Alignment.centerRight,
+            child: _GuideButton(),
+          ),
         );
         Widget modes(
           String title,
@@ -243,10 +232,12 @@ extension Pages on _Shell {
                   actionButton(
                     WindowsIcons.report_document,
                     '导出日志',
-                    busy ? null : () => command('exportLogs'),
+                    busy || status['exporting'] == true
+                        ? null
+                        : () => command('exportLogs'),
                   ),
                   for (final entry in const {
-                    'root': '安装目录',
+                    'root': '数据目录',
                     'screenshots': '截图目录',
                     'logs': '日志目录',
                   }.entries)
@@ -259,14 +250,20 @@ extension Pages on _Shell {
                   actionButton(
                     WindowsIcons.search,
                     'OCR',
-                    active && connected ? () => command('ocr') : null,
+                    active &&
+                            connected &&
+                            !busy &&
+                            !starting &&
+                            (status['current'] ?? '') == ''
+                        ? () => command('ocr')
+                        : null,
                   ),
                   ToggleSwitch(
                     checked: status['boxes'] == true,
                     onChanged: busy
                         ? null
                         : (v) => command('boxes', args: {'enabled': v}),
-                    content: const Text('识别框'),
+                    content: Text(_msg(context, '游戏内识别框')),
                   ),
                 ],
               ),
@@ -382,7 +379,7 @@ extension Pages on _Shell {
     );
   }
 
-  Widget taskActions(Data task) {
+  Widget taskActions(Data task, {bool canStart = true}) {
     final s = state(task);
     final recording = task['id'] == 'DiagnosticRecordingTask';
     final enabled = s['enabled'] == true;
@@ -397,7 +394,7 @@ extension Pages on _Shell {
       return actionButton(
         WindowsIcons.play,
         recording ? '录制' : '开始',
-        busy || starting ? null : () => taskAction(task, 'start'),
+        busy || starting || !canStart ? null : () => taskAction(task, 'start'),
         primary: !recording,
       );
     return Row(
@@ -463,7 +460,8 @@ extension Pages on _Shell {
     final id = t['id'] as String;
     final expanded = expandedTasks.contains(id);
     void toggle() => expandTask(id, !expanded);
-    final expandable = rows(t['fields']).isNotEmpty;
+    final periods = resetPeriods(t['app']);
+    final expandable = rows(t['fields']).isNotEmpty || periods.isNotEmpty;
     final header = Row(
       children: [
         gap(6),
@@ -546,16 +544,6 @@ extension Pages on _Shell {
         )
       else
         Padding(padding: const EdgeInsets.all(8), child: header),
-      if (expanded &&
-          (model['dailyReset'] as Data? ?? {}).containsValue(t['app']))
-        Padding(
-          padding: const EdgeInsets.fromLTRB(18, 8, 18, 4),
-          child: line(
-            WindowsIcons.refresh,
-            _msg(context, '重置今日状态'),
-            end: resetSwitch(t['app'], t['name']),
-          ),
-        ),
       AnimatedSize(
         duration: const Duration(milliseconds: 150),
         curve: Curves.easeOutCubic,
@@ -567,6 +555,9 @@ extension Pages on _Shell {
                   key: ValueKey(id),
                   task: t,
                   scope: 'task',
+                  periods: periods,
+                  canReset: canResetRecords,
+                  onRecordChanged: update,
                   request: widget.request,
                   onDone: (result) {
                     if (result != null) update(result);
@@ -596,241 +587,6 @@ extension Pages on _Shell {
       (t) => !t['trigger'] && !t['debug'] && t != daily,
     );
     return layout('任务', [spacing(visible.map(taskCard))], pinned: true);
-  }
-
-  Widget resetSwitch(String app, String name) => _ResetToday(
-    key: ValueKey('reset-$app'),
-    name: name,
-    enabled:
-        !locked &&
-        (status['current'] ?? '') == '' &&
-        status['live'] != true &&
-        !tasks.any((t) => state(t)['enabled'] == true),
-    reset: () => command('resetToday', id: app, args: {'confirmed': true}),
-  );
-
-  Widget dailyPage() {
-    final items = rows(
-      field(daily, '启用应用')['choices'],
-    ).map((d) => d['value'] as String).toList();
-    final enabled = List<String>.from(
-      field(daily, '启用应用')['value'],
-    ).where(items.contains).toSet().toList();
-    final order = {
-      ...List<String>.from(field(daily, '执行顺序')['value']),
-      ...items,
-    }.where(items.contains).toList();
-    final resets = model['dailyReset'] as Data? ?? {};
-    final canEdit = !busy && state(daily)['enabled'] != true;
-    void move(int i, int j) {
-      final item = order.removeAt(i);
-      order.insert(j, item);
-      saveDaily(order, enabled);
-    }
-
-    Widget cell(double w, Widget child) => SizedBox(
-      width: w,
-      child: Center(child: child),
-    );
-    return LayoutBuilder(
-      builder: (context, box) {
-        final listHeight =
-            ((box.maxHeight - 200) / 42).floor().clamp(
-              box.maxHeight < 240 ? 2 : 3,
-              10,
-            ) *
-            42.0;
-        return layout(
-          '一条龙日常',
-          [
-            Panel([
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: muted(context).withValues(alpha: .2),
-                  ),
-                ),
-                child: Column(
-                  children: [
-                    SizedBox(
-                      height: 36,
-                      child: Row(
-                        children: [
-                          cell(56, const Text('排序')),
-                          cell(64, const Text('启用')),
-                          gap(8),
-                          const Expanded(child: Text('执行顺序')),
-                          if (resets.isNotEmpty)
-                            cell(
-                              116,
-                              Text(
-                                _english(context) ? 'Reset today' : '重置今日状态',
-                              ),
-                            ),
-                          cell(100, const Text('设置')),
-                        ],
-                      ),
-                    ),
-                    const Divider(),
-                    SizedBox(
-                      height: listHeight.clamp(
-                        42.0,
-                        42.0 * order.length.clamp(1, 10),
-                      ),
-                      child: ReorderableList(
-                        itemExtent: 42,
-                        primary: false,
-                        itemCount: order.length,
-                        onReorderItem: (i, j) {
-                          if (canEdit) move(i, j);
-                        },
-                        itemBuilder: (c, i) {
-                          final name = order[i],
-                              checked = enabled.contains(name);
-                          void toggle() {
-                            if (checked) {
-                              enabled.remove(name);
-                            } else {
-                              enabled.add(name);
-                            }
-                            saveDaily(
-                              order,
-                              order.where(enabled.contains).toList(),
-                            );
-                          }
-
-                          return Container(
-                            key: ValueKey(name),
-                            color: i.isEven
-                                ? muted(c).withValues(alpha: .045)
-                                : null,
-                            child: Row(
-                              children: [
-                                cell(
-                                  56,
-                                  ReorderableDragStartListener(
-                                    index: i,
-                                    enabled: canEdit,
-                                    child: MouseRegion(
-                                      cursor: SystemMouseCursors.grab,
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(9),
-                                        child: glyph(
-                                          WindowsIcons.list,
-                                          color: muted(c),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                cell(
-                                  64,
-                                  Semantics(
-                                    label: '启用' + name,
-                                    child: Checkbox(
-                                      checked: checked,
-                                      onChanged: canEdit
-                                          ? (_) => toggle()
-                                          : null,
-                                    ),
-                                  ),
-                                ),
-                                gap(8),
-                                Expanded(
-                                  child: GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
-                                    onTap: canEdit ? toggle : null,
-                                    child: Row(
-                                      children: [
-                                        SizedBox(
-                                          width: 30,
-                                          child: Text(
-                                            (i + 1).toString() + '.',
-                                            style: TextStyle(color: muted(c)),
-                                          ),
-                                        ),
-                                        Expanded(
-                                          child: Text(
-                                            name,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                                if (resets.isNotEmpty)
-                                  cell(
-                                    116,
-                                    resets[name] == null
-                                        ? const SizedBox.shrink()
-                                        : resetSwitch(resets[name], name),
-                                  ),
-                                cell(
-                                  100,
-                                  model['daily'][name] != null
-                                      ? actionButton(
-                                          WindowsIcons.edit,
-                                          '编辑',
-                                          canEdit
-                                              ? () => editDaily(name)
-                                              : null,
-                                        )
-                                      : const SizedBox.shrink(),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              gap(8),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: AbsorbPointer(
-                  absorbing: !canEdit,
-                  child: Editor(
-                    task: daily,
-                    scope: 'task',
-                    request: widget.request,
-                    onDone: (result) {
-                      if (result != null) update(result);
-                    },
-                  ),
-                ),
-              ),
-            ]),
-          ],
-          pinned: true,
-          commands: Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                '已启用 ${enabled.length} / ${order.length}',
-                style: TextStyle(color: muted(context)),
-              ),
-              commandButton(
-                enabled.length == order.length ? '取消全选' : '全选',
-                canEdit
-                    ? () => saveDaily(
-                        order,
-                        enabled.length == order.length ? [] : order,
-                      )
-                    : null,
-              ),
-              taskActions(daily),
-            ],
-          ),
-        );
-      },
-    );
   }
 
   Widget debug() {
@@ -1089,48 +845,4 @@ extension Pages on _Shell {
         ]),
       ),
   ]);
-}
-
-class _ResetToday extends StatefulWidget {
-  final String name;
-  final bool enabled;
-  final Future<void> Function() reset;
-  const _ResetToday({
-    super.key,
-    required this.name,
-    required this.enabled,
-    required this.reset,
-  });
-  @override
-  State<_ResetToday> createState() => _ResetTodayState();
-}
-
-class _ResetTodayState extends State<_ResetToday> {
-  bool pending = false;
-  Future<void> confirm(bool value) async {
-    if (!value || pending) return;
-    setState(() => pending = true);
-    try {
-      final name = _msg(context, widget.name);
-      final confirmed = await ask(
-        context,
-        _msg(context, '重置今日状态'),
-        _english(context)
-            ? "Reset today's local record for $name on the current account? This cannot be undone."
-            : '确认重置当前账号「$name」今天的本地记录？此操作无法撤销。',
-      );
-      if (mounted && confirmed && widget.enabled) await widget.reset();
-    } finally {
-      if (mounted) setState(() => pending = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-    label: '${_msg(context, widget.name)} · ${_msg(context, "重置今日状态")}',
-    child: ToggleSwitch(
-      checked: pending,
-      onChanged: widget.enabled && !pending ? confirm : null,
-    ),
-  );
 }

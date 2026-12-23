@@ -61,6 +61,34 @@ extension Preferences on _Shell {
           glyph(WindowsIcons.locale_language),
           _languages,
         ),
+        Card(
+          borderRadius: BorderRadius.circular(6),
+          padding: const EdgeInsets.fromLTRB(16, 8, 20, 8),
+          child: SizedBox(
+            height: _controlHeight,
+            child: Row(
+              children: [
+                glyph(WindowsIcons.shield),
+                gap(10),
+                Expanded(child: Text(_msg(context, '以管理员权限运行'))),
+                Tooltip(
+                  message: _msg(context, '下次启动时生效'),
+                  child: ToggleSwitch(
+                    key: const ValueKey('runAsAdmin'),
+                    checked: model['appearance']?['runAsAdmin'] == true,
+                    onChanged: busy
+                        ? null
+                        : (value) => command(
+                            'appearance',
+                            id: 'runAsAdmin',
+                            args: {'value': value},
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
         for (final group in settings) settingGroup(group),
       ]),
     ]);

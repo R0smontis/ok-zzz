@@ -1119,6 +1119,25 @@ def test_audio_template_initialization_does_not_queue_duplicates(monkeypatch):
     assert submit.call_count == 1
 
 
+def test_only_one_shot_apps_offer_after_done_actions(task_factory):
+    from src.desktop.forms import fields
+    from src.tasks.app_tasks import App_IntelBoard
+    from src.tasks.diagnostic_task import DiagnosticRecordingTask
+    from src.tasks.dialogue_task import AutoDialogueTriggerTask
+
+    for cls in (AutoCombatTask, DodgeAssistantTriggerTask, AutoDialogueTriggerTask, DiagnosticRecordingTask):
+        task = task_factory(cls)
+        task.config.update({'结束后': '关机', '关机延迟秒': 45})
+        keys = {field['key'] for field in fields(task, task.config)}
+        assert keys and keys.isdisjoint({'结束后', '关机延迟秒'}), cls
+        assert task.config['结束后'] == '关机' and task.config['关机延迟秒'] == 45
+
+    task = task_factory(App_IntelBoard)
+    options = {field['key']: field for field in fields(task, task.config)}
+    assert '关机延迟秒' in options
+    assert options['结束后']['conditions'] == [{'value': '关机', 'keys': ['关机延迟秒']}]
+
+
 def test_option_labels_and_dynamic_dropdown(task_factory):
     from src.tasks.app_tasks import App_IntelBoard
     from src.tasks.app_option_ui import OPTION_LABELS

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui show Image;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:fluent_ui/fluent_ui.dart';
@@ -21,11 +22,19 @@ import 'channel.dart';
 part 'controls.dart';
 part 'window_caption.dart';
 part 'pages.dart';
+part 'guide.dart';
+part 'daily.dart';
 part 'runtime_log.dart';
+part 'game_preview.dart';
 part 'activity_log.dart';
 part 'messages.dart';
 part 'editor.dart';
+part 'record_controls.dart';
 part 'settings.dart';
+
+const _dialogTheme = ContentDialogThemeData(
+  titleStyle: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+);
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -86,6 +95,7 @@ class _DesktopApp extends State<DesktopApp> {
       _ => ThemeMode.system,
     },
     theme: FluentThemeData(
+      dialogTheme: _dialogTheme,
       scaffoldBackgroundColor: const Color(0xfff6f6f6),
       navigationPaneTheme: const NavigationPaneThemeData(
         backgroundColor: Color(0xfff6f6f6),
@@ -97,6 +107,7 @@ class _DesktopApp extends State<DesktopApp> {
       fontFamily: 'Microsoft YaHei UI',
     ),
     darkTheme: FluentThemeData(
+      dialogTheme: _dialogTheme,
       scaffoldBackgroundColor: const Color(0xff282828),
       navigationPaneTheme: const NavigationPaneThemeData(
         backgroundColor: Color(0xff282828),
@@ -139,6 +150,7 @@ class _Shell extends State<Shell> {
   void selectUpdate(dynamic version) => setState(() => updateTarget = version);
   String error = '';
   bool busy = false, polling = false;
+  final preview = _PreviewLayout();
   final expandedTasks = <String>{};
   final menuRatio = ValueNotifier<int>(500);
   final activity = ActivityLog();
@@ -171,6 +183,9 @@ class _Shell extends State<Shell> {
 
   void update(Data response) {
     if (!mounted) return;
+    if (model.isEmpty && response['appearance']?['preview'] is Data) {
+      preview.restore(response['appearance']['preview']);
+    }
     if (model.isEmpty && response['appearance']?['menuRatio'] is int) {
       menuRatio.value = response['appearance']['menuRatio'];
     }
@@ -276,18 +291,46 @@ class _Shell extends State<Shell> {
   Future<void> edit(Data task, {String scope = 'task'}) async {
     final response = await _showPanel<Data>(
       context: context,
-      builder: (c) => Editor(task: task, scope: scope, request: widget.request),
+      builder: (c) => Editor(
+        task: task,
+        scope: scope,
+        request: widget.request,
+        periods: resetPeriods(task['app']),
+        onRecordChanged: update,
+        canReset: canResetRecords,
+      ),
     );
     if (response != null) update(response);
   }
 
-  Future<void> editDaily(String name) async {
+  Future<void> editDaily(String name, String app) async {
     try {
-      final data = await widget.request({
-        'action': 'editor',
-        'id': model['daily'][name],
-      });
-      if (mounted) await edit(data, scope: 'app');
+      if (model['daily']?[name] == null) {
+        final periods = resetPeriods(app);
+        if (!canResetRecords || periods.isEmpty) return;
+        if (periods.length > 1) {
+          await edit({
+            'id': app,
+            'name': name,
+            'app': app,
+            'fields': <Data>[],
+          }, scope: 'app');
+          return;
+        }
+        final period = periods.first;
+        if (await _confirmReset(context, name, period, direct: true) &&
+            mounted &&
+            canResetRecords) {
+          await command(
+            _resetAction(period),
+            id: app,
+            args: {'confirmed': true},
+          );
+        }
+        return;
+      }
+      final data = await widget.request({'action': 'editor', 'id': app});
+      if (mounted) await edit({...data, 'app': app}, scope: 'app');
     } catch (e) {
       if (mounted) setState(() => error = message(e));
     }

@@ -57,6 +57,7 @@ _lock = threading.RLock()
 _adjustment: Adjustment | None = None
 _guard_stop: threading.Event | None = None
 _check_standard_resolution = ContextVar('check_standard_resolution', default=True)
+_require_open_game = ContextVar('require_open_game', default=False)
 _NATIVE_RESOLUTION_APPS = frozenset(('auto_battle', 'dodge_assistant', 'commission_assistant'))
 
 
@@ -354,6 +355,23 @@ def install_window_resolution():
                 and getattr(task, 'app_id', None) not in _NATIVE_RESOLUTION_APPS)
 
     original_start = StartController._do_start
+    original_device = StartController.start_device
+
+    @functools.wraps(original_device)
+    def start_device(controller, initial_refresh_done=False):
+        if not _require_open_game.get():
+            return original_device(controller, initial_refresh_done=initial_refresh_done)
+        # _do_start 已刷新设备。只接管现有窗口，保留截图和分辨率检查。
+        from ok.core.events import communicate
+        from src.runtime.game_launch import GAME_REQUIRED
+        device = og.device_manager.get_preferred_device()
+        if not device or not device.get('connected'):
+            communicate.starting_emulator.emit(True, GAME_REQUIRED, 0)
+            return False
+        if not controller._wait_until_device_ready(refresh_first=not initial_refresh_done):
+            return False
+        communicate.starting_emulator.emit(True, None, 0)
+        return True
 
     @functools.wraps(original_start)
     def start(controller, task=None, exit_after=False):
@@ -369,9 +387,11 @@ def install_window_resolution():
             for candidate in executor.get_all_tasks()
         )
         token = _check_standard_resolution.set(needs_check)
+        guard = _require_open_game.set(getattr(requested, 'allow_game_launch', True) is False)
         try:
             return original_start(controller, task, exit_after)
         finally:
+            _require_open_game.reset(guard)
             _check_standard_resolution.reset(token)
 
     @functools.wraps(original_check)
@@ -391,4 +411,5 @@ def install_window_resolution():
 
     check_resolution._zzz_window_resolution = True
     StartController._do_start = start
+    StartController.start_device = start_device
     StartController.check_resolution = check_resolution

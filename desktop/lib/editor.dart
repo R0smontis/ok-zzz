@@ -8,10 +8,7 @@ Widget _dailyDialog({
   padding: const EdgeInsets.all(20),
   child: ContentDialog(
     constraints: const BoxConstraints.tightFor(width: 560, height: 480),
-    title: DefaultTextStyle.merge(
-      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-      child: title,
-    ),
+    title: title,
     content: _ScrollableForm(child: content),
     actions: [
       Wrap(
@@ -26,7 +23,7 @@ Widget _dailyDialog({
 
 class _ScrollableForm extends StatefulWidget {
   final Widget child;
-  const _ScrollableForm({required this.child});
+  const _ScrollableForm({required this.child, super.key});
   @override
   State<_ScrollableForm> createState() => _ScrollableFormState();
 }
@@ -54,8 +51,14 @@ class Editor extends StatefulWidget {
   final String scope;
   final Request request;
   final ValueChanged<Data?>? onDone;
+  final List<String> periods;
+  final bool canReset;
+  final ValueChanged<Data>? onRecordChanged;
   const Editor({
     this.onDone,
+    this.periods = const [],
+    this.canReset = false,
+    this.onRecordChanged,
     super.key,
     required this.task,
     required this.scope,
@@ -115,6 +118,45 @@ class _Editor extends State<Editor> {
   bool loadingChoices = false;
   String error = '';
   bool saving = false;
+  String? resetPeriod;
+  bool countsCleared = false;
+
+  void selectPlanPolicy(dynamic option) => setState(() {
+    values['reset_plan_times_each_run'] = option == '每次运行';
+    values['daily_reset_plan_times'] = option == '每日刷新';
+    resetPeriod = null;
+  });
+
+  Future<void> resetRecord(String period) async {
+    if (saving || !widget.canReset) return;
+    final confirmed = await _confirmReset(
+      context,
+      widget.task['name'],
+      period,
+      counts: countsOnly,
+    );
+    if (!mounted || !confirmed || !widget.canReset) return;
+    setState(() {
+      saving = true;
+      error = '';
+    });
+    try {
+      final result = await widget.request({
+        'action': _resetAction(period),
+        'id': widget.task['app'],
+        'confirmed': true,
+      });
+      if (!mounted) return;
+      countsCleared = values.containsKey('plan_list');
+      resetPeriod = period;
+      widget.onRecordChanged?.call(result);
+    } catch (e) {
+      if (mounted) error = e is FormatException ? e.message : e.toString();
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
   List<Data> get fields => rows(widget.task['fields']);
   @override
   void initState() {
@@ -163,6 +205,9 @@ class _Editor extends State<Editor> {
 
   bool visible(Data f) {
     if (['启用应用', '执行顺序'].contains(f['key'])) return false;
+    if (widget.scope == 'app' && ['结束后', '关机延迟秒'].contains(f['key']))
+      return false;
+    if (hasPlanPolicy && f['key'] == 'daily_reset_plan_times') return false;
     for (final item in fields) {
       final conditions = rows(item['conditions']);
       if (conditions.any((o) => o['keys'].contains(f['key'])) &&
@@ -200,7 +245,19 @@ class _Editor extends State<Editor> {
           }
           if (v == null) throw FormatException('请检查' + f['label']);
         }
-        if (v != f['value']) changes[k] = v;
+        if (v != f['value']) {
+          // Plan edits can predate the confirmed reset. Never re-save old counts.
+          if (countsCleared && k == 'plan_list' && v != '') {
+            final plans = jsonDecode(v) as List;
+            for (final plan in plans.whereType<Data>()) {
+              plan['run_times'] = 0;
+              if (plan.containsKey('fallback_single_runs'))
+                plan['fallback_single_runs'] = 0;
+            }
+            v = jsonEncode(plans);
+          }
+          changes[k] = v;
+        }
       }
       if (changes.isEmpty) {
         finish();
@@ -224,6 +281,7 @@ class _Editor extends State<Editor> {
 
   bool canReset(Data field) =>
       field['secret'] != true &&
+      !(widget.scope == 'app' && ['结束后', '关机延迟秒'].contains(field['key'])) &&
       field.containsKey('default') &&
       !['执行顺序', '启用应用'].contains(field['key']);
 
@@ -265,6 +323,7 @@ class _Editor extends State<Editor> {
 
   void reset() {
     setState(() {
+      resetPeriod = null;
       for (final f in fields) {
         final key = f['key'];
         if (!canReset(f)) continue;
@@ -539,6 +598,8 @@ class _Editor extends State<Editor> {
   }
 
   Widget option(Data f, double? menuWidth) {
+    if (hasPlanPolicy && f['key'] == 'reset_plan_times_each_run')
+      return planPolicy(menuWidth);
     if ([
       'charge_plans',
       'ordered_choices',
@@ -576,27 +637,42 @@ class _Editor extends State<Editor> {
               'charge_plans',
             ].contains(f['type']),
           )
-          .map((f) => rows(bagelChoices[f['key']] ?? f['choices'])),
+          .map(
+            (f) => hasPlanPolicy && f['key'] == 'reset_plan_times_each_run'
+                ? policyOptions
+                : rows(bagelChoices[f['key']] ?? f['choices']),
+          ),
     );
     final form = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (widget.task['app'] == 'bagel' &&
-            fields.any((f) => f['key'] == 'route_override' && visible(f)))
+        if (widget.task['app'] == 'bagel')
           Padding(
             padding: const EdgeInsets.only(bottom: 14),
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: commandButton(
-                '出生点路线',
-                saving || loadingChoices || values['route_override'] != ''
-                    ? null
-                    : routes,
-              ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (fields.any((f) => f['key'] == 'route_override' && visible(f)))
+                  Button(
+                    onPressed: saving || loadingChoices || values['route_override'] != ''
+                        ? null : routes,
+                    child: const Text('出生点路线'),
+                  ),
+                const SizedBox(width: 10),
+                Button(
+                  onPressed: saving ? null : () async {
+                    try {
+                      await widget.request({'action': 'bagelEditor'});
+                    } catch (e) {
+                      if (mounted) setState(() => error = e.toString());
+                    }
+                  },
+                  child: const Text('可视化路线编辑器'),
+                ),
+              ],
             ),
           ),
-
         for (final f in shown)
           Container(
             key: ValueKey(f['key']),
@@ -605,6 +681,7 @@ class _Editor extends State<Editor> {
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: option(f, menuWidth),
           ),
+        if (periods.isNotEmpty) recordButtons(),
         if (error.isNotEmpty)
           InfoBar(
             title: _errorLabel(context, error),
@@ -635,13 +712,14 @@ class _Editor extends State<Editor> {
       );
     }
     final actions = [
-      commandButton('恢复默认', saving ? null : reset),
+      if (shown.isNotEmpty) commandButton('恢复默认', saving ? null : reset),
       commandButton('取消', saving ? null : () => finish()),
-      commandButton(
-        saving ? '保存中' : '保存',
-        saving || loadingChoices ? null : save,
-        primary: true,
-      ),
+      if (shown.isNotEmpty)
+        commandButton(
+          saving ? '保存中' : '保存',
+          saving || loadingChoices ? null : save,
+          primary: true,
+        ),
     ];
     if (widget.onDone != null) {
       return Padding(
@@ -652,13 +730,14 @@ class _Editor extends State<Editor> {
             const Divider(),
             gap(8),
             form,
-            gap(12),
-            Wrap(
-              alignment: WrapAlignment.end,
-              spacing: 8,
-              runSpacing: 8,
-              children: actions,
-            ),
+            if (shown.isNotEmpty) gap(12),
+            if (shown.isNotEmpty)
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
+                children: actions,
+              ),
           ],
         ),
       );

@@ -212,7 +212,12 @@ class _PageListState extends State<_PageList> {
   );
 }
 
-Future<bool> ask(BuildContext c, String title, String body) async =>
+Future<bool> ask(
+  BuildContext c,
+  String title,
+  String body, {
+  String? confirmLabel,
+}) async =>
     await _showPanel<bool>(
       context: c,
       builder: (context) => ContentDialog(
@@ -225,7 +230,7 @@ Future<bool> ask(BuildContext c, String title, String body) async =>
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(_english(c) ? 'Confirm' : '确认'),
+            child: Text(confirmLabel ?? (_english(c) ? 'Confirm' : '确认')),
           ),
         ],
       ),

@@ -313,7 +313,8 @@ def test_daily_table_fits_expanded_card_and_counts_selection(desktop):
     daily = card.config_widget_by_key['启用应用']
     assert daily.rect().contains(daily.table.geometry())
     assert card.view.rect().contains(daily.geometry())
-    assert daily.geometry().bottom() < card.config_widget_by_key['结束后'].y()
+    assert '结束后' not in card.config_widget_by_key
+    assert daily.geometry().bottom() < card.config_widget_by_key['启动游戏'].y()
     daily.checks[0].toggle()
     daily.move(0, 1)
     count = len(card.task.config['启用应用'])

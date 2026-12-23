@@ -1,4 +1,5 @@
-"""Read progress without starting a context or changing the running task."""
+"""Desktop progress and explicit resets of local task records."""
+import json
 import logging
 
 from src.runtime.logging_bridge import append_runtime_log
@@ -61,42 +62,109 @@ def record_changes(previous, name, state, info):
     return state, info
 
 
-# Tasks whose persisted completion is daily. Weekly reward flags and redemption
-# histories must never be cleared through this action.
-RESETTABLE = frozenset({
-    'daily_signin', 'coffee', 'email', 'city_fund', 'engagement_reward', 'random_play',
-    'suibian_temple', 'lost_void', 'withered_domain', 'life_on_line', 'world_patrol', 'charge_plan',
-})
+# Only expose known record types. Ridu Weekly records a daily reward check.
+# Redemption history and Shiyu node history are not daily counters.
+RESET_PERIODS = {
+    **dict.fromkeys((
+        'daily_signin', 'coffee', 'email', 'city_fund', 'engagement_reward', 'random_play',
+        'suibian_temple', 'life_on_line', 'world_patrol', 'charge_plan', 'ridu_weekly',
+        'drive_disc_dismantle',
+    ), ('today',)),
+    **dict.fromkeys(('notorious_hunt', 'intel_board'), ('week',)),
+    **dict.fromkeys(('lost_void', 'withered_domain', 'bagel'), ('today', 'week')),
+}
+RESETTABLE = frozenset(key for key, periods in RESET_PERIODS.items() if 'today' in periods)
+
+
+def _active_record(context, app_id, period):
+    if not isinstance(app_id, str) or period not in RESET_PERIODS.get(app_id, ()):
+        raise ValueError('该任务不支持重置今日状态' if period == 'today' else '该任务不支持重置本周状态')
+    idx = context.current_instance_idx
+    run = context.run_context
+    if type(idx) is not int or idx < 1:
+        raise ValueError('找不到当前账号的任务记录')
+    if not run.is_context_stop:
+        raise ValueError('请先停止任务和监控')
+    record = run.get_run_record(app_id, instance_idx=idx)
+    if (record is None or context.current_instance_idx != idx or vars(record).get('instance_idx', idx) != idx
+            or vars(record).get('app_id', app_id) != app_id or getattr(record, '_load_failed', False) is True):
+        raise ValueError('找不到当前账号的任务记录')
+    return record, idx
+
+
+def _reset_plans(context, app_id, idx, tasks):
+    # Parse all desktop copies before changing the persisted plan or its record.
+    mirrors = []
+    for task in tasks:
+        if getattr(task, 'app_id', None) != app_id or not task.config.get('plan_list'):
+            continue
+        try:
+            plans = json.loads(task.config['plan_list'])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ValueError('计划列表格式错误') from exc
+        if not isinstance(plans, list) or not all(isinstance(plan, dict) for plan in plans):
+            raise ValueError('计划列表格式错误')
+        for plan in plans:
+            plan['run_times'] = 0
+            if app_id == 'charge_plan' and 'fallback_single_runs' in plan:
+                plan['fallback_single_runs'] = 0
+        mirrors.append((task, json.dumps(plans, ensure_ascii=False)))
+    config = context.run_context.get_config(app_id, instance_idx=idx)
+    if config is None or getattr(config, '_load_failed', False) is True or context.current_instance_idx != idx:
+        raise ValueError('找不到当前账号的任务记录')
+    if app_id == 'charge_plan':
+        config.reset_plan_times_for_run()
+    elif any(plan.run_times for plan in config.plan_list):
+        # NotoriousHuntConfig.reset_plans() only subtracts complete loops.
+        for plan in config.plan_list:
+            plan.run_times = 0
+        config.save()
+    for task, value in mirrors:
+        task.config['plan_list'] = value
 
 
 def reset_today(context, app_id, tasks):
-    """Reset only the active instance, with no automation or game input."""
-    if app_id not in RESETTABLE:
-        raise ValueError('该任务不支持重置今日状态')
-    idx = context.current_instance_idx
-    run = context.run_context
-    record = run.get_run_record(app_id, instance_idx=idx)
-    if record is None:
-        raise ValueError('找不到当前账号的任务记录')
+    """Reset only the active instance's daily progress, retaining weekly flags."""
+    record, idx = _active_record(context, app_id, 'today')
     if app_id == 'charge_plan':
-        import json
-        config = run.get_config(app_id, instance_idx=idx)
-        mirrors = []
-        for task in tasks:
-            if getattr(task, 'app_id', None) != app_id or not task.config.get('plan_list'):
-                continue
-            plans = json.loads(task.config['plan_list'])
-            for plan in plans:
-                plan['run_times'] = 0
-                if 'fallback_single_runs' in plan:
-                    plan['fallback_single_runs'] = 0
-            mirrors.append((task, json.dumps(plans, ensure_ascii=False)))
-        config.reset_plan_times_for_run()
-        for task, value in mirrors:
-            task.config['plan_list'] = value
+        _reset_plans(context, app_id, idx, tasks)
         # Preserve the energy reading when only resetting the run counter.
         record.update_status(record.STATUS_WAIT, only_status=True)
-    else:
-        if app_id in ('lost_void', 'withered_domain'):
-            record.daily_run_times = 0
-        record.reset_record()
+        return
+    if app_id in ('lost_void', 'withered_domain'):
+        record.daily_run_times = 0
+    elif app_id == 'bagel':
+        today = record.get_current_dt()
+        if record.auction_coin_claimed_dt == today:
+            record.update('auction_coin_claimed_dt', '', save=record.dt != today)
+        if record.dt != today:
+            return
+    record.reset_record()
+
+
+def reset_week(context, app_id, tasks):
+    """Reset local week counters only. A manual reset is not a day rollover."""
+    record, idx = _active_record(context, app_id, 'week')
+    if app_id == 'bagel':
+        week = record.current_week()
+        if week not in (record.auction_card_cap_week, record.auction_card_miss_week):
+            return
+        if record.auction_card_cap_week == week:
+            record.update('auction_card_cap_week', '', False)
+        if record.auction_card_miss_week == week:
+            record.update('auction_card_miss_week', '', False)
+            record.update('auction_card_miss_streak', 0, False)
+        record.save()
+        return
+    if app_id == 'notorious_hunt':
+        _reset_plans(context, app_id, idx, tasks)
+    elif app_id in ('lost_void', 'withered_domain'):
+        # Native reset_for_weekly() also erases today's runs. Stage just the
+        # weekly fields and persist them together with STATUS_WAIT below.
+        record.update('weekly_run_times', 0, False)
+        record.update('period_reward_complete', False, False)
+        flags = (('bounty_commission_complete', 'eval_point_complete', 'complete_task_force_with_up')
+                 if app_id == 'lost_void' else ('no_eval_point',))
+        for flag in flags:
+            record.update(flag, False, False)
+    record.reset_record()

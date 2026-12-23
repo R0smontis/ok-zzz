@@ -562,6 +562,12 @@ def install_frame_observer(executor):
 
     @wraps(original)
     def next_frame(*args, **kwargs):
+        try:
+            preview = vars(executor).get('_desktop_preview')
+            source = preview.source(executor) if preview is not None else None
+        except Exception:
+            # A device may detach during inspection. Never interrupt task capture.
+            source = None
         token = sensitive_capture.capture_token()
         try:
             frame = original(*args, **kwargs)
@@ -570,6 +576,11 @@ def install_frame_observer(executor):
             raise
         if not sensitive_capture.allows(frame, token):
             return frame
+        if source is not None:
+            try:
+                preview.observe(executor, source, frame, token)
+            except Exception:
+                pass
         try:
             collector.observe(frame, captured_at=getattr(executor, '_last_frame_time', None))
         except Exception:

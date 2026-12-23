@@ -14,6 +14,27 @@ from src.desktop.host import _serve
 from src.tasks.plan_model import parse_charge_plans
 
 
+def test_device_list_uses_json_booleans_for_native_window_flags():
+    devices = [dict(device='windows', connected=flag) for flag in (1, 0, None)]
+    desktop = object.__new__(Desktop)
+    desktop.manager = SimpleNamespace(config={}, get_preferred_device=lambda: devices[0],
+                                      get_devices=lambda: devices, get_preferred_capture=lambda: 'WGC')
+    desktop.engine = SimpleNamespace(config={'windows': {'capture_method': ['WGC']}},
+                                     headless_app=SimpleNamespace(overlay_state=lambda: {'boxes': False}))
+    desktop.executor = SimpleNamespace(current_task=None, paused=True)
+    desktop.start = SimpleNamespace(starting=False)
+    desktop.tasks = {}
+    desktop._status_sequence = 0
+    desktop.updates = SimpleNamespace(status=lambda: {})
+    desktop.live = None
+    desktop.exporting = False
+
+    status = desktop.status()
+    current, disconnected, missing = status['devices']
+    assert current['connected'] is status['connected'] is True
+    assert disconnected['connected'] is missing['connected'] is False
+
+
 def test_appearance_preserves_existing_qt_preferences(monkeypatch, tmp_path):
     from src.desktop import appearance
     path = tmp_path / 'ui_config.json'
@@ -44,6 +65,32 @@ def test_log_split_survives_restart_and_invalid_sizes_are_ignored(monkeypatch, t
         with pytest.raises(ValueError):
             appearance.save_appearance('menuRatio', bad)
     assert appearance.appearance() == {'menuRatio': 615, 'language': 'en_US', 'theme': 'Dark'}
+
+
+def test_game_preview_only_enables_boxes_on_explicit_request(monkeypatch):
+    from src.desktop import preview
+    desktop = object.__new__(Desktop)
+    desktop.executor = object()
+    capture = Mock(return_value='image')
+    monkeypatch.setattr(preview, 'thumbnail', capture)
+    for msg in ({}, {'boxes': 'false'}, {'boxes': False}, {'boxes': True}):
+        assert desktop.call(dict(action='thumbnail', **msg)) == {'frame': 'image'}
+        capture.assert_called_with(desktop.executor, msg.get('boxes') is True)
+
+
+def test_capture_logs_show_the_selected_backend_without_lifecycle_messages(monkeypatch):
+    from src.desktop import bridge
+    records = [
+        (0, logging.INFO, 'windows_graphics:start_or_stop start WGC capture'),
+        (1, logging.INFO, 'update:use WGC capture'),
+        (2, logging.INFO, 'windows_graphics:destroy windows capture'),
+        (3, logging.WARNING, 'windows_graphics:start_or_stop failed'),
+        (4, logging.INFO, 'update:use BitBlt_RenderFull capture render_full: True'),
+    ]
+    monkeypatch.setattr(bridge, 'take_runtime_logs', lambda: records)
+    assert [row['text'] for row in bridge.display_logs()] == [
+        '截图方式 · WGC', 'windows_graphics:start_or_stop failed', '截图方式 · BitBlt_RenderFull',
+    ]
 
 
 def test_status_log_is_redacted_and_sent_once(monkeypatch):
@@ -164,3 +211,48 @@ def test_error_is_logged_locally_without_a_notification_feed(monkeypatch, caplog
     assert '测试 · 连接失败' in caplog.text
     record.assert_called_once_with('连接失败', '测试', None)
     assert not hasattr(desktop, 'messages')
+
+
+def test_daily_details_read_current_account_without_creating_editors(monkeypatch, tmp_path):
+    from onedragon.utils import os_utils
+    from src.desktop import bridge
+
+    monkeypatch.setattr(os_utils, 'get_work_dir', lambda: str(tmp_path))
+    ready = Mock(return_value=None)
+    monkeypatch.setattr(bridge, 'og', SimpleNamespace(my_app=SimpleNamespace(context_if_ready=ready)))
+    monkeypatch.setattr(bridge, 'appearance', lambda: {})
+    desktop = object.__new__(Desktop)
+    desktop.engine = SimpleNamespace(config={'version': 'test', 'links': {'default': {}}})
+    desktop.tasks, desktop.options = {}, {}
+    desktop.updates = SimpleNamespace(installed=False)
+    desktop.status = lambda: {}
+    assert desktop.init()['dailyDetails'] == {}
+
+    sign = SimpleNamespace(selected_sign='scratch_card')
+    coffee = SimpleNamespace(transport_point='澄辉坪 - 汀曼咖啡', run_charge_plan_afterwards=False)
+    configs = {'daily_signin': sign, 'coffee': coffee}
+    read = Mock(side_effect=lambda app, instance_idx: configs[app])
+    ready.return_value = SimpleNamespace(current_instance_idx=3, run_context=SimpleNamespace(get_config=read))
+    assert desktop.init()['dailyDetails'] == {}
+    assert not list(tmp_path.iterdir())
+    folder = tmp_path / 'config' / '03' / 'one_dragon'
+    folder.mkdir(parents=True)
+    details = desktop.init()['dailyDetails']
+    read.assert_any_call('coffee', instance_idx=3)
+    target, = details['daily_signin']
+    assert target['value'] == 'scratch_card'
+    assert {'value': 'scratch_card', 'label': '刮刮卡'} in target['choices']
+    point, follow_up = details['coffee']
+    assert point['value'] == coffee.transport_point and point['label'] == '传送点'
+    assert {'value': coffee.transport_point, 'label': coffee.transport_point} in point['choices']
+    assert follow_up['key'] == 'run_charge_plan_afterwards' and follow_up['value'] is False
+
+    coffee.run_charge_plan_afterwards = True
+    del configs['daily_signin']
+    updated = desktop.init()['dailyDetails']
+    assert set(updated) == {'coffee'} and updated['coffee'][1]['value'] is True
+    assert not list(folder.iterdir())
+    (folder.parent / 'coffee.yml').touch()
+    read.reset_mock()
+    assert desktop.init()['dailyDetails'] == {}
+    read.assert_called_once_with('daily_signin', instance_idx=3)

@@ -1,12 +1,11 @@
 # -*- coding: utf-8 -*-
 """一条龙日常任务（ok-ww DailyTask 式组织）。
 
-单任务承载全部日常：从 UI 勾选要跑的应用（按一条龙默认优先级顺序
-执行），写回应用组配置后交给一条龙队列执行。已完成的一次性日常跳过，
+按用户编排的顺序将勾选项写回应用组配置，交给一条龙队列执行。
+启动游戏和关闭游戏只在整个队列的首尾各执行一次。已完成的一次性日常跳过，
 邮件、活跃度、城募和周纪每次复查新奖励，支持多账号实例循环（instance_run 配置）。
 
-与原版差异：应用启用状态从"组配置文件编辑"变为任务下拉多选，
-底层仍是同一份 config/{实例}/one_dragon/_group.yml，互通。
+与原版共用 config/{实例}/one_dragon/_group.yml。
 """
 from src.tasks.zzz_base_task import ZzzBaseTask
 from ok import BaseTask
@@ -28,8 +27,9 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
         self.default_config = {
             '启用应用': ['兑换码', '邮件', '每日签到', '录像店营业', '咖啡店',
                        '体力刷本', '活跃度奖励', '丽都城募', '丽都周纪 (领奖励)'],
-            '结束后': '无',
-            '关机延迟秒': 60,
+            '启动游戏': True,
+            '关闭游戏': False,
+            '结束后': '无',  # Keep this hidden key until post_init can migrate older profiles.
             '执行顺序': self._all_app_names(),
         }
         self.config_type.update({
@@ -38,7 +38,23 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
                 'options': self._all_app_names(),
             },
             '执行顺序': {'hidden': True},
+            '结束后': {'hidden': True},
         })
+
+    def post_init(self):
+        super().post_init()
+        if self.config.get('结束后') == '关闭游戏':
+            self.config['关闭游戏'] = True
+        if self.config.get('结束后') != '无':
+            self.config['结束后'] = '无'
+
+    @property
+    def allow_game_launch(self):
+        return self.live_application is not None or self.config.get('启动游戏', True) is True
+
+    @property
+    def close_after_daily(self):
+        return self.config.get('关闭游戏') is True
 
     @staticmethod
     def _all_app_names() -> list[str]:
@@ -91,9 +107,11 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
         self.queue_total = self.queue_completed = 0
         ctx = self.ctx
         self.stop_battle_triggers()
-        app_id, self.live_application = self.live_application, None
-        if app_id is not None:
-            return self.run_single_application(app_id)
+        if self.live_application is not None:
+            try:
+                return self.run_single_application(self.live_application)
+            finally:
+                self.live_application = None
         from zzz_od.application.app_options_data import APP_OPTIONS
         enabled_names = set(self.config.get('启用应用') or []) - {'通知'}
         enabled = {app['app_id'] for app in APP_OPTIONS if app.get('app_name') in enabled_names}
@@ -113,6 +131,11 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
             self.info['执行结果'] = '未选择运行账号'
             raise ValueError('一条龙未启动：未选择运行账号')
         self.queue_total = sum(self._sync_group_config(instance.idx) for instance in instances)
+        self.queue_total += int(self.allow_game_launch) + int(self.close_after_daily)
+        # The start controller has already connected or launched the selected game.
+        if self.allow_game_launch:
+            self.queue_completed = 1
+            self.log_info('启动游戏 · 游戏已连接')
         with application_inputs(self):
             return self._run_application()
 
@@ -121,8 +144,6 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
         ctx.init_for_application()
 
         # 节点轮次已经由引擎写入日志，进度监听只在每项结算时计数。
-        self.queue_completed = 0
-
         def progress(key, value):
             self.info[key] = value
             # One settlement per enabled item, including skips, after any retries.
@@ -148,14 +169,23 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
         detail = getattr(result, 'status', None) or str(run_result.finish_reason)
         if run_result.finish_reason == RunFinishReason.STOPPED:
             self.info['执行结果'] = '已停止，尚未完成一条龙'
-            self.log_info('一条龙已停止，尚未完成；不执行结束后操作')
+            self.log_info('一条龙已停止，尚未完成')
             return
         self.info['执行结果'] = detail
         if run_result.finish_reason in (RunFinishReason.FAILED, RunFinishReason.NOT_STARTED):
             self.log_error(f'一条龙运行失败：{detail}', notify=True)
             raise RuntimeError(f'一条龙运行失败：{detail}')
 
-        from onedragon.base.operation.one_dragon_finalizer import execute_after_done
-        from src.tasks.zzz_base_task import after_done_request
-        execute_after_done(ctx, run_result, after_done_request(self.config))
+        if run_result.finish_reason == RunFinishReason.COMPLETED and self.close_after_daily:
+            self._close_game()
+            self.queue_completed += 1
         self.log_info(f'一条龙运行结束：{detail}', notify=True)
+
+    def _close_game(self):
+        controller = self.ctx.controller
+        hwnd = controller.game_win.get_hwnd() if controller is not None else None
+        if not hwnd:
+            self.log_info('游戏窗口已关闭')
+            return
+        controller.close_game()
+        self.log_info('已请求关闭游戏')

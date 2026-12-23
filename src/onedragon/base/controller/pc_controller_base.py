@@ -35,7 +35,6 @@ from onedragon.base.controller.pc_screenshot.pc_screenshot_controller import (
 from onedragon.base.geometry.point import Point
 from onedragon.utils.log_utils import log
 from src.controls.window_input import WindowMessageInput
-from src.runtime.game_focus import isolated_window
 from onedragon.base.controller.input_guard import background_login, execution_input_allowed
 
 
@@ -208,9 +207,9 @@ class PcControllerBase(ControllerBase):
         self.btn_controller.press(key, press_time)
 
     def _press_login_button(self, key: str, press_time: float) -> bool:
-        """独立桌面直接接收手柄，首键仅切换设备时由登录流程重新识别。"""
+        """登录期间只对最初绑定的有效游戏窗口发送手柄确认。"""
         hwnd = self.window_input.target()
-        if not isolated_window(hwnd) or not execution_input_allowed():
+        if not hwnd or hwnd != background_login.get() or not execution_input_allowed():
             return False
         self.btn_controller.press(key, press_time)
         self._game_input_mode = 'gamepad'

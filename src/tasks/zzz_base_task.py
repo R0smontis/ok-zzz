@@ -29,6 +29,10 @@ class ZzzBaseTask(BaseTask):
             'type': 'drop_down', 'options': list(AFTER_DONE_OPTIONS),
             'sub_configs': {'关机': ['关机延迟秒']},
         }
+        if isinstance(self, TriggerTask):
+            # 常驻任务停止时不会执行收尾操作，保留旧配置但不在表单中提供。
+            self.config_type['结束后']['hidden'] = True
+            self.config_type['关机延迟秒'] = {'hidden': True}
         self.config_description.update({
             '结束后': '仅任务成功完成后执行；失败或手动停止时不执行',
             '关机延迟秒': '选择关机时生效，单位为秒',

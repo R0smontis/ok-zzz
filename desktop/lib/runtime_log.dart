@@ -66,62 +66,65 @@ extension Workspace on _Shell {
     return _WorkspaceSplit(
       menu: menu,
       ratio: menuRatio,
-      onSave: () async {
+      preview: preview,
+      request: widget.request,
+      source: connected ? (status['selected'], status['capture']) : null,
+      onSave: (id, value) async {
         try {
           await widget.request({
             'action': 'appearance',
-            'id': 'menuRatio',
-            'value': menuRatio.value,
+            'id': id,
+            'value': value,
           });
         } catch (e) {
           if (mounted) showError(e);
         }
       },
-      log: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(
-              height: 26,
-              child: Row(
-                children: [
-                  Text(
-                    _msg(context, '运行日志'),
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
+      log: (showPreview) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 26,
+            child: Row(
+              children: [
+                Text(
+                  _msg(context, '运行日志'),
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (showProgress) ...[
+                  gap(18),
+                  Expanded(
+                    child: _TaskProgress(
+                      activity.caption(
+                        activeTask['name'],
+                        paused:
+                            status['paused'] == true ||
+                            state(activeTask)['paused'] == true,
+                      ),
+                      progress,
                     ),
                   ),
-                  if (showProgress) ...[
-                    gap(18),
-                    Expanded(
-                      child: _TaskProgress(
-                        activity.caption(
-                          activeTask['name'],
-                          paused:
-                              status['paused'] == true ||
-                              state(activeTask)['paused'] == true,
-                        ),
-                        progress,
-                      ),
-                    ),
-                  ],
-                ],
+                ] else
+                  const Spacer(),
+                if (showPreview != null)
+                  tool(WindowsIcons.view, _msg(context, '展开游戏预览'), showPreview),
+              ],
+            ),
+          ),
+          gap(6),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, box) => ValueListenableBuilder<List<Data>>(
+                valueListenable: log,
+                builder: (context, entries, _) =>
+                    _LogTable(entries, box.maxHeight),
               ),
             ),
-            gap(6),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, box) => ValueListenableBuilder<List<Data>>(
-                  valueListenable: log,
-                  builder: (context, entries, _) =>
-                      _LogTable(entries, box.maxHeight),
-                ),
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -132,11 +135,18 @@ class _WorkspaceSplit extends StatefulWidget {
     required this.menu,
     required this.log,
     required this.ratio,
+    required this.preview,
+    required this.request,
+    required this.source,
     required this.onSave,
   });
-  final Widget menu, log;
+  final Widget menu;
+  final Widget Function(VoidCallback? showPreview) log;
+  final _PreviewLayout preview;
+  final Request request;
+  final (dynamic, dynamic)? source;
   final ValueNotifier<int> ratio;
-  final VoidCallback onSave;
+  final void Function(String, Object) onSave;
 
   @override
   State<_WorkspaceSplit> createState() => _WorkspaceSplitState();
@@ -144,7 +154,14 @@ class _WorkspaceSplit extends StatefulWidget {
 
 class _WorkspaceSplitState extends State<_WorkspaceSplit> {
   bool hover = false;
+  bool previewMoved = false;
   double? dragHeight;
+  void savePreview() => widget.onSave('preview', widget.preview.serialize());
+  void changePreview(VoidCallback fn) {
+    setState(fn);
+    savePreview();
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
@@ -160,65 +177,122 @@ class _WorkspaceSplitState extends State<_WorkspaceSplit> {
           );
           void finish() {
             setState(() => dragHeight = null);
-            widget.onSave();
+            widget.onSave('menuRatio', widget.ratio.value);
           }
 
-          return Column(
+          final preview = widget.preview;
+          final area = Rect.fromLTRB(
+            16,
+            8,
+            box.maxWidth - 16,
+            box.maxHeight - 16,
+          );
+          final logTop = height + 12;
+          final canShow = widget.source != null && preview.fits(area);
+          final rect = canShow && preview.open
+              ? preview.rect(area, logTop)
+              : null;
+          void open() => changePreview(() {
+            preview.open = true;
+            if (preview.rect(area, logTop) == null) preview.docked = false;
+          });
+          return Stack(
+            fit: StackFit.expand,
             children: [
-              SizedBox(height: height, child: widget.menu),
-              MouseRegion(
-                cursor: SystemMouseCursors.resizeUpDown,
-                onEnter: (_) => setState(() => hover = true),
-                onExit: (_) => setState(() => hover = false),
-                child: GestureDetector(
-                  key: const ValueKey('log-divider'),
-                  behavior: HitTestBehavior.opaque,
-                  onDoubleTap: () {
-                    widget.ratio.value = 500;
-                    widget.onSave();
-                  },
-                  onVerticalDragStart: (_) =>
-                      setState(() => dragHeight = height),
-                  onVerticalDragUpdate: (event) {
-                    if (available == 0) return;
-                    dragHeight = ((dragHeight ?? height) + event.delta.dy)
-                        .clamp(minHeight, available - minHeight);
-                    widget.ratio.value = (dragHeight! * 1000 / available)
-                        .round()
-                        .clamp(150, 850);
-                  },
-                  onVerticalDragEnd: (_) => finish(),
-                  onVerticalDragCancel: () {
-                    if (dragHeight != null) finish();
-                  },
-                  child: SizedBox(
-                    height: 12,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          Container(
-                            height: 1,
-                            color: muted(context).withValues(alpha: .16),
+              Column(
+                children: [
+                  SizedBox(height: height, child: widget.menu),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.resizeUpDown,
+                    onEnter: (_) => setState(() => hover = true),
+                    onExit: (_) => setState(() => hover = false),
+                    child: GestureDetector(
+                      key: const ValueKey('log-divider'),
+                      behavior: HitTestBehavior.opaque,
+                      onDoubleTap: () {
+                        widget.ratio.value = 500;
+                        widget.onSave('menuRatio', widget.ratio.value);
+                      },
+                      onVerticalDragStart: (_) =>
+                          setState(() => dragHeight = height),
+                      onVerticalDragUpdate: (event) {
+                        if (available == 0) return;
+                        dragHeight = ((dragHeight ?? height) + event.delta.dy)
+                            .clamp(minHeight, available - minHeight);
+                        widget.ratio.value = (dragHeight! * 1000 / available)
+                            .round()
+                            .clamp(150, 850);
+                      },
+                      onVerticalDragEnd: (_) => finish(),
+                      onVerticalDragCancel: () {
+                        if (dragHeight != null) finish();
+                      },
+                      child: SizedBox(
+                        height: 12,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Container(
+                                height: 1,
+                                color: muted(context).withValues(alpha: .16),
+                              ),
+                              Container(
+                                width: 36,
+                                height: 3,
+                                decoration: BoxDecoration(
+                                  color: active
+                                      ? ink(context)
+                                      : muted(context).withValues(alpha: .48),
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
+                              ),
+                            ],
                           ),
-                          Container(
-                            width: 36,
-                            height: 3,
-                            decoration: BoxDecoration(
-                              color: active
-                                  ? ink(context)
-                                  : muted(context).withValues(alpha: .48),
-                              borderRadius: BorderRadius.circular(2),
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
-                ),
+                  Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        16,
+                        0,
+                        16 +
+                            (rect != null && preview.docked
+                                ? rect.width + 14
+                                : 0),
+                        16,
+                      ),
+                      child: widget.log(canShow && rect == null ? open : null),
+                    ),
+                  ),
+                ],
               ),
-              Expanded(child: widget.log),
+              if (rect != null)
+                Positioned.fromRect(
+                  rect: rect,
+                  child: _PreviewPane(
+                    layout: preview,
+                    source: widget.source!,
+                    request: widget.request,
+                    onChange: changePreview,
+                    onDrag: (delta, resize) => setState(() {
+                      previewMoved = true;
+                      preview.drag(
+                        area,
+                        preview.rect(area, logTop) ?? rect,
+                        delta,
+                        resize,
+                      );
+                    }),
+                    onEnd: () {
+                      if (previewMoved) savePreview();
+                      previewMoved = false;
+                    },
+                  ),
+                ),
             ],
           );
         },

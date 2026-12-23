@@ -97,8 +97,8 @@ def test_update_confirm_posts_to_verified_window_without_moving_cursor(backend, 
 
 
 @pytest.mark.parametrize('pad,key', [('xbox', 'xbox_a'), ('ds4', 'ds4_cross')])
-@pytest.mark.parametrize('case', ['isolated', 'shared', 'replaced', 'aborted'])
-def test_title_login_only_uses_pad_on_isolated_desktop(backend, monkeypatch, pad, key, case):
+@pytest.mark.parametrize('case', ['ready', 'invalid', 'replaced', 'aborted'])
+def test_title_login_only_uses_pad_with_valid_bound_window(backend, monkeypatch, pad, key, case):
     import win32gui
     from onedragon.base.controller.pc_controller_base import PcControllerBase
     from zzz_od.operation.enter_game.enter_game import EnterGame, ZOperation
@@ -106,8 +106,7 @@ def test_title_login_only_uses_pad_on_isolated_desktop(backend, monkeypatch, pad
     from test_charge_plan_empty_targets import operation
 
     device, posts, selected = backend
-    for module in ('onedragon.base.controller.pc_controller_base', 'zzz_od.operation.enter_game.enter_game'):
-        monkeypatch.setattr(module + '.isolated_window', lambda h: h == 101 and case != 'shared')
+    device.window.is_win_valid = case != 'invalid'
 
     def press(button, seconds):
         assert (button, seconds) == (key, .12)
@@ -136,18 +135,19 @@ def test_title_login_only_uses_pad_on_isolated_desktop(backend, monkeypatch, pad
     elif case == 'replaced':
         assert login.execute().result == R.RETRY
         assert not login.after_first_enter_click
-    elif case == 'shared':
+    elif case == 'invalid':
         result = login.execute()
-        assert not result.success and '当前桌面' in result.status
+        assert not result.success and '游戏窗口已失效' in result.status
         controller.btn_controller.press.assert_not_called()
     else:
         assert login.execute().result == R.WAIT
-    if case != 'shared':
+    if case != 'invalid':
         controller.btn_controller.press.assert_called_once_with(key, .12)
     assert not posts
     device.window.active.assert_not_called()
     win32gui.SetForegroundWindow.assert_not_called()
     posts.clear()
+    device.window.is_win_valid = True
     assert controller.click(Point(30, 40), press_time=0)
     assert posts[0][1:3] == (win32con.WM_ACTIVATE, win32con.WA_ACTIVE)
 

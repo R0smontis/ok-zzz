@@ -11,12 +11,11 @@ from types import SimpleNamespace
 
 from ok import og
 from ok.core.events import communicate
-from src.desktop.activity import RESETTABLE, record_changes, reset_today, task_progress
+from src.desktop.activity import RESET_PERIODS, record_changes, reset_today, reset_week, task_progress
 from src.desktop.updates import Updates
 from src.desktop.appearance import appearance, save_appearance
 from src.desktop.forms import LABELS, RouteEditor, bagel_choices, fields, plan, save
 from src.live.runtime import GuiCalls, GameRuntime
-from src.runtime.game_focus import close_isolated_game, isolated_game
 from src.runtime.logging_bridge import take_runtime_logs
 from src.tasks.task_presentation import SUMMARY_KEYS
 
@@ -33,12 +32,13 @@ def display_logs():
         if level == logging.INFO:
             if text.startswith(('DeviceManager:update_pc_device ', 'DeviceManager:first start ',
                                 'DeviceManager:capture method ', 'DeviceManager:preferred device did change ',
-                                'globals:ZzzContext 已创建')):
+                                'windows_graphics:start_or_stop start WGC capture',
+                                'windows_graphics:destroy windows capture', 'globals:ZzzContext 已创建')):
                 continue
             if text == 'ok:do_init, end':
                 text = '初始化完成'
-            elif text.startswith('update:use ') and ' capture ' in text:
-                text = '截图方式 · ' + text.removeprefix('update:use ').partition(' capture ')[0]
+            elif match := re.fullmatch(r'update:use (.+?) capture(?: render_full: (?:True|False))?', text):
+                text = '截图方式 · ' + match[1]
             elif text.startswith('一条龙:ZzzContext 初始化完成'):
                 text = '一条龙已就绪'
             else:
@@ -46,6 +46,45 @@ def display_logs():
         result.append(dict(time=datetime.fromtimestamp(created).strftime('%H:%M:%S'), level=level,
                            text=' '.join(sanitize_text(text).splitlines())))
     return result
+
+
+def _daily_details():
+    """Read the two daily-only apps without creating a game context or opening their editors."""
+    ready = getattr(getattr(og, 'my_app', None), 'context_if_ready', None)
+    context = ready() if callable(ready) else None
+    if context is None:
+        return {}
+
+    from onedragon.base.operation.application.application_run_context import DEFAULT_GROUP_ID
+    from onedragon.utils.os_utils import get_work_dir
+    from src.tasks.app_option_ui import option_schema
+    from zzz_od.application.app_options_data import APP_OPTIONS
+
+    index = context.current_instance_idx
+    folder = Path(get_work_dir()) / 'config' / f'{index:02d}' / DEFAULT_GROUP_ID
+    if not folder.is_dir():
+        return {}
+    details = {}
+    for app, keys in (('daily_signin', ('selected_sign',)),
+                      ('coffee', ('transport_point', 'run_charge_plan_afterwards'))):
+        try:
+            # ApplicationConfig migrates legacy files when first opened. Leave this to the editor.
+            filename = f'{app}.yml'
+            if not (folder / filename).exists() and (folder.parent / filename).exists():
+                continue
+            config = context.run_context.get_config(app, instance_idx=index)
+            options = {o['key']: o for item in APP_OPTIONS if item.get('app_id') == app for o in item['options']}
+            defaults = {key: options[key]['default'] for key in keys}
+            schema = {key: option_schema(app, key) or {'options': options[key].get('choices', [])} for key in keys}
+            if app == 'daily_signin':
+                schema['selected_sign']['label'] = '签到地点'
+            values = {key: getattr(config, key) for key in keys}
+            if any(type(values[key]) is not type(defaults[key]) for key in keys):
+                continue
+            details[app] = fields(SimpleNamespace(default_config=defaults, config_type=schema), values)
+        except Exception:
+            logging.getLogger(__name__).debug('Unable to read daily options for %s', app, exc_info=True)
+    return details
 
 
 class Desktop:
@@ -103,8 +142,10 @@ class Desktop:
         from zzz_od.application.app_options_data import APP_OPTIONS
         from src.tasks.plan_model import app_has_settings
         return dict(appearance=appearance(), tasks=[self.task(k, t) for k, t in self.tasks.items()],
+                    dailyDetails=_daily_details(),
+                    resetPeriods=RESET_PERIODS,
                     dailyReset={o['app_name']: o['app_id'] for o in APP_OPTIONS
-                                if o.get('default_group') and o.get('app_id') in RESETTABLE},
+                                if o.get('default_group') and o.get('app_id') in RESET_PERIODS},
                     daily={o['app_name']: o['app_id'] for o in APP_OPTIONS if o.get('default_group')
                            and o.get('app_id') not in (None, 'notify') and app_has_settings(o['app_id'])},
                     settings=[dict(id=k, name=LABELS.get(k, k), fields=fields(*v))
@@ -113,6 +154,8 @@ class Desktop:
                     links=self.engine.config['links']['default'], status=self.status())
 
     def status(self, preview=False):
+        if cache := getattr(self.executor, '_desktop_preview', None):
+            cache.expire()
         m = self.manager
         current = m.get_preferred_device() or {}
         active = self.executor.current_task
@@ -146,11 +189,11 @@ class Desktop:
         result = dict(states=states, current=type(active).__name__ if active else '', progress=progress,
                       paused=self.executor.paused, starting=self.start.starting,
                       connected=bool(current.get('connected')), path=m.config.get('pc_full_path') or '',
-                      selected=current.get('imei'), isolated=bool(isolated_game()),
+                      selected=current.get('imei'),
                       boxes=self.engine.headless_app.overlay_state()['boxes'],
                       devices=[dict(name=d.get('nick') or d.get('exe') or '绝区零', id=d.get('imei'),
                                     detail='  ·  '.join(str(d[k]) for k in ('address', 'resolution') if d.get(k)),
-                                    connected=d.get('connected')) for d in m.get_devices() if d.get('device') == 'windows'],
+                                    connected=bool(d.get('connected'))) for d in m.get_devices() if d.get('device') == 'windows'],
                       capture=capture,
                       interaction=m.config.get('interaction') or 'BackgroundGamepad',
                       exporting=self.exporting, update=self.updates.status())
@@ -208,6 +251,8 @@ class Desktop:
         if action == 'start':
             if self.start.starting:
                 raise ValueError('游戏正在启动')
+            if type(t).__name__ == DAILY and not set(t.config.get('启用应用') or []).intersection(t._all_app_names()):
+                raise ValueError('请先勾选要执行的日常应用')
             if t.first_run_alert and not t.config.get('_first_run_alert'):
                 if not confirmed:
                     raise ValueError('请确认首次运行提示')
@@ -231,29 +276,41 @@ class Desktop:
         action, key = msg['action'], msg.get('id')
         if action == 'status':
             return dict(self.status(msg.get('preview')), logs=display_logs())
+        if action == 'thumbnail':
+            from src.desktop.preview import thumbnail
+            return {'frame': thumbnail(self.executor, msg.get('boxes') is True)}
         if action == 'init':
             return dict(self.init(), logs=display_logs())
         if action == 'appearance':
             save_appearance(key, msg['value'])
-            return {} if key == 'menuRatio' else self.init()
+            return {} if key in ('menuRatio', 'preview') else self.init()
         if action == 'plan':
             return plan(msg['hunt'], msg.get('row'), msg.get('changed'))
         if action == 'editor':
             return self.task(key, self.editor(key))
+        if action == 'bagelEditor':
+            from zzz_od.application.bagel.gui.route_web_editor import open_route_editor
+            open_route_editor(og.my_app.context, lambda: self.tasks['App_Bagel'].running)
+            return {}
         if action == 'bagelChoices':
             return bagel_choices(msg)
         if action == 'routes':
             self.routes = RouteEditor(og.my_app.context, msg['map'], msg['mode'])
             return dict(id='App_Bagel', name=f"{msg['map']} · 出生点路线", fields=self.routes.fields)
-        if action == 'resetToday':
+        if action in ('resetToday', 'resetWeek'):
             if (msg.get('confirmed') is not True or self.executor.current_task or self.start.starting
                     or not self.executor.paused or self.live and self.live.started
                     or any(t.running or t.enabled for t in self.tasks.values())):
                 raise ValueError('请先停止任务和监控')
             from zzz_od.application.app_options_data import APP_OPTIONS
-            reset_today(self.tasks[DAILY].ctx, key, self.tasks.values())
+            weekly = action == 'resetWeek'
+            reset = reset_week if weekly else reset_today
+            reset(self.tasks[DAILY].ctx, key, self.tasks.values())
             name = next(o['app_name'] for o in APP_OPTIONS if o.get('app_id') == key)
-            logging.getLogger('ok').info('%s · 已重置今日状态', name)
+            feedback = '已重置本周状态' if weekly else '已重置今日状态'
+            if key == 'charge_plan':
+                feedback = '已重置计划次数'
+            logging.getLogger('ok').info('%s · %s', name, feedback)
             return self.init()
         if action == 'save':
             scope = msg['scope']
@@ -291,9 +348,6 @@ class Desktop:
                 self.manager.set_preferred_device(imei=key)
             else:
                 raise ValueError('设备选项无效')
-        elif action == 'closeGame':
-            if not close_isolated_game(isolated_game()):
-                raise ValueError('后台游戏已经关闭')
         elif action == 'boxes':
             self.gui.call(lambda: self.engine.headless_app.set_overlay_setting('boxes', bool(msg['enabled'])))
         elif action == 'log':

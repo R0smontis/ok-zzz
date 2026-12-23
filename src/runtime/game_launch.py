@@ -6,13 +6,19 @@ import os
 import subprocess
 
 from src.runtime.game_discovery import GAME_EXE
-from src.runtime.game_focus import install_game_desktop, launch_isolated
 
 logger = logging.getLogger(__name__)
+GAME_REQUIRED = '未检测到游戏窗口，请先打开游戏或勾选“启动游戏”'
 _RENDER_FLAGS = {
     '-dx11', '-d3d11', '-force-d3d11', '-use-d3d11',
     '-dx12', '-d3d12', '-force-d3d12', '-use-d3d12',
 }
+
+
+def task_allows_game_launch():
+    from ok import og
+    task = getattr(getattr(og, 'executor', None), 'current_task', None)
+    return getattr(task, 'allow_game_launch', True) is not False
 
 
 def _split_arguments(arguments):
@@ -32,17 +38,14 @@ def _split_arguments(arguments):
         ctypes.windll.kernel32.LocalFree(argv)
 
 
-def launch_game(path, arguments='', *, background, creationflags=0):
+def launch_game(path, arguments='', *, creationflags=0):
     from ok import og
 
     options = og.global_config.get_config('Basic Options')
     # 直接运行游戏默认使用 DX11。米哈游启动器用 -use-d3d12 开启 DX12。
     renderer = '-force-d3d11' if options.get('Launch with DX11') is True else '-use-d3d12'
     extra = [arg for arg in _split_arguments(arguments) if arg.casefold() not in _RENDER_FLAGS]
-    logger.info('启动绝区零 %s，后台模式 %s', renderer, background)
-    if background:
-        launch_isolated(path, [renderer, *extra], creationflags)
-        return
+    logger.info('启动绝区零 %s', renderer)
     subprocess.Popen([path, renderer, *extra], cwd=os.path.dirname(path) or None,
                      creationflags=creationflags)
 
@@ -50,9 +53,7 @@ def launch_game(path, arguments='', *, background, creationflags=0):
 def install_game_launch():
     """只接管 ok-script 启动绝区零的调用，保留框架的设备检查和等待流程。"""
     from ok.core import start_controller
-    from src.controls.interaction import background_mode_selected
 
-    install_game_desktop()
     original = start_controller.execute
     if getattr(original, '_zzz_game_launch', False) is True:
         return
@@ -63,8 +64,7 @@ def install_game_launch():
         if '://' in path or os.path.basename(path).casefold() != GAME_EXE.casefold():
             return original(game_cmd, arguments, *args, **kwargs)
         try:
-            launch_game(path, arguments, background=background_mode_selected(),
-                        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+            launch_game(path, arguments, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
         except (OSError, ValueError):
             logger.exception('启动绝区零失败')
             return False

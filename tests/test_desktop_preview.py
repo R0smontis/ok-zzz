@@ -1,0 +1,312 @@
+"""Preview uses synthetic images only. No real window access or input."""
+import base64
+import threading
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import cv2
+import numpy as np
+import pytest
+from ok.device.capture_methods import bitblt_utils
+
+from src.desktop import preview
+from src.diagnostics import recorder
+from src.diagnostics.incident import sensitive_capture
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    window = SimpleNamespace(hwnd=17, width=960, height=540, window_width=980, window_height=580,
+                             real_x_offset=0, real_y_offset=0, real_width=0, real_height=0,
+                             capture_target_signature=(17, 960, 540))
+    image = np.full((540, 960, 4), 180, dtype=np.uint8)[:, :, :3]
+    method = SimpleNamespace(name='BitBlt', hwnd_window=window, get_frame=Mock(return_value=image),
+                             connected=Mock(return_value=True), capture_hwnd=17)
+    offscreen = Mock(return_value=np.full((540, 960, 4), 160, dtype=np.uint8))
+    offscreen._zzz_offscreen = True
+    cleanup = Mock()
+    monkeypatch.setattr(bitblt_utils, 'capture_by_bitblt', offscreen)
+    monkeypatch.setattr(bitblt_utils, 'clean_up_bitblt', cleanup)
+    executor = SimpleNamespace(method=method, current_task=object(), paused=False,
+                               get_all_tasks=lambda: [], next_frame=Mock(return_value=image),
+                               offscreen=offscreen, cleanup=cleanup)
+    monkeypatch.setattr(preview, 'og', SimpleNamespace(
+        ok=SimpleNamespace(screenshot=SimpleNamespace(ui_dict={})), app=SimpleNamespace(),
+        my_app=SimpleNamespace(window_hwnd=lambda: window.hwnd)))
+    for name in ('enable_matches', 'draw_matches'):
+        monkeypatch.setattr(preview, name, Mock())
+    monkeypatch.setattr(preview, '_window_shown', lambda hwnd: bool(hwnd))
+    monkeypatch.setattr(recorder, 'collector', Mock())
+    monkeypatch.setattr(recorder, 'recorder', Mock())
+    return executor
+
+
+def decode(value):
+    return cv2.imdecode(np.frombuffer(base64.b64decode(value), np.uint8), cv2.IMREAD_COLOR)
+
+
+def test_active_preview_is_passive_masks_uid_and_obeys_box_toggle(engine):
+    capture = engine.next_frame
+    assert preview.thumbnail(engine, False) is None
+    capture.assert_not_called()
+    source = engine.next_frame()
+    box = SimpleNamespace(x=80, y=110, width=150, height=170)
+    entries = preview.og.ok.screenshot.ui_dict
+    entries['hit'] = [[box], time.time(), (255, 32, 32, 255)]
+    plain = decode(preview.thumbnail(engine, False))
+    assert plain.shape == (270, 480, 3)
+    assert plain[-3:, -18:].max() < 15
+    assert plain[55, 75].min() > 175
+    preview.draw_matches.assert_not_called()
+    preview.enable_matches.assert_called_with(0)
+    marked = decode(preview.thumbnail(engine, True))
+    preview.enable_matches.assert_called_with(17)
+    assert preview.draw_matches.call_args.args[1] == 17
+    assert marked[55, 75, 2] > marked[55, 75, 1]
+    entries['hit'][1] -= 2
+    assert np.array_equal(decode(preview.thumbnail(engine, True)), plain)
+    assert np.all(source == 180)
+    engine.method.get_frame.assert_not_called()
+    assert not engine.paused
+
+
+def test_no_stale_images_after_login_or_window_change(engine):
+    capture = engine.next_frame
+    preview.thumbnail(engine, True)
+    engine.next_frame()
+    sensitive_capture.begin()
+    try:
+        assert preview.thumbnail(engine, True) is None
+        engine.next_frame()
+    finally:
+        sensitive_capture.end()
+    assert preview.thumbnail(engine, True) is None
+    capture.return_value = capture.return_value.copy()
+    engine.next_frame()
+    assert preview.thumbnail(engine, True)
+
+
+@pytest.mark.parametrize('change', ['resize', 'hwnd', 'time', 'unselected', 'foreground', 'disconnected', 'wgc'])
+def test_changed_or_unsafe_source_is_hidden(engine, change):
+    if change == 'wgc':
+        engine.method.name = 'Windows Graphics Capture'
+    preview.thumbnail(engine, False)
+    engine.next_frame()
+    if change == 'resize':
+        engine.method.hwnd_window.width += 1
+    elif change == 'hwnd':
+        engine.method.hwnd_window.hwnd += 1
+    elif change == 'unselected':
+        preview.og.my_app.window_hwnd = lambda: 0
+    elif change == 'foreground':
+        engine.method.name = 'ForegroundBitBlt'
+    elif change == 'disconnected':
+        engine.method.connected.return_value = False
+    elif change == 'wgc':
+        engine.method.capture_hwnd = 19
+    else:
+        cache = engine._desktop_preview
+        cache.latest = (*cache.latest[:3], time.monotonic() - 5)
+    assert preview.thumbnail(engine, False) is None
+    assert engine._desktop_preview.latest is None
+
+
+@pytest.mark.parametrize('hook', ['source', 'observe'])
+def test_preview_errors_never_interrupt_capture_or_diagnostics(engine, hook):
+    expected = engine.next_frame.return_value
+    preview.thumbnail(engine, True)
+    setattr(engine._desktop_preview, hook, Mock(side_effect=RuntimeError('device closed')))
+    assert engine.next_frame() is expected
+    recorder.collector.observe.assert_called_once()
+    recorder.recorder.observe.assert_called_once()
+
+
+def test_disconnected_source_does_not_break_polling_or_tasks(engine):
+    expected = engine.next_frame.return_value
+    preview.thumbnail(engine, True)
+    preview.og.my_app.window_hwnd = Mock(side_effect=RuntimeError('device closed'))
+    assert engine.next_frame() is expected
+    assert preview.thumbnail(engine, True) is None
+    preview.enable_matches.assert_called_with(0)
+
+
+def test_switch_while_encoding_drops_frame_and_unscoped_boxes(engine):
+    preview.thumbnail(engine, True)
+    engine.next_frame()
+    box = SimpleNamespace(x=80, y=110, width=150, height=170)
+    preview.og.ok.screenshot.ui_dict['hit'] = [[box], time.time() - .1, (255, 32, 32, 255)]
+    preview.draw_matches.side_effect = lambda *_: setattr(engine.method.hwnd_window, 'hwnd', 18)
+    assert preview.thumbnail(engine, True) is None
+    preview.draw_matches.side_effect = None
+    assert preview.thumbnail(engine, True) is None
+    engine.next_frame()
+    assert np.array_equal(decode(preview.thumbnail(engine, False)), decode(preview.thumbnail(engine, True)))
+
+
+def test_stopped_idle_capture_cannot_supply_next_task(engine):
+    engine.current_task = None
+    engine.method.name = 'Windows Graphics Capture'
+
+    def capture(*args):
+        engine.current_task = object()
+        return engine.offscreen.return_value
+
+    engine.offscreen.side_effect = capture
+    assert preview.thumbnail(engine, True) is None
+    engine._desktop_preview.worker.join(2)
+    engine.offscreen.assert_called_once()
+    engine.method.get_frame.assert_not_called()
+    assert engine._desktop_preview.latest is None
+    assert preview.thumbnail(engine, True) is None
+
+
+def test_inactive_preview_releases_reference_and_stops_observing(engine):
+    preview.thumbnail(engine, False)
+    engine.next_frame()
+    cache = engine._desktop_preview
+    assert cache.latest is not None
+    cache.until = time.monotonic() - 1
+    cache.expire()
+    assert cache.latest is None
+    engine.next_frame()
+    assert cache.latest is None
+
+
+@pytest.mark.parametrize('busy', ['starting', 'live', 'queued'])
+def test_idle_capture_never_competes_with_tasks(engine, busy):
+    engine.current_task = None
+    if busy == 'starting':
+        preview.og.app.start_controller = SimpleNamespace(starting=True)
+    elif busy == 'live':
+        engine._live_debug = SimpleNamespace(started=True)
+    elif busy == 'queued':
+        engine.get_all_tasks = lambda: [SimpleNamespace(enabled=True)]
+    assert preview.thumbnail(engine, False) is None
+    assert engine._desktop_preview.worker is None
+    engine.offscreen.assert_not_called()
+    engine.method.get_frame.assert_not_called()
+
+
+def test_paused_capture_is_nonblocking_and_bounded(engine):
+    next_frame = engine.next_frame
+    engine.paused = True
+    waiting = threading.Event()
+    release = threading.Event()
+
+    engine._zzz_capture_frame_lock = threading.Lock()
+
+    def capture(*args):
+        waiting.set()
+        release.wait(2)
+        return engine.offscreen.return_value
+
+    engine.offscreen.side_effect = capture
+    try:
+        assert preview.thumbnail(engine, False) is None
+        assert waiting.wait(1)
+        assert preview.thumbnail(engine, False) is None
+        engine.offscreen.assert_called_once()
+        engine.method.get_frame.assert_not_called()
+        assert engine._zzz_capture_frame_lock.acquire(blocking=False)
+        engine._zzz_capture_frame_lock.release()
+    finally:
+        release.set()
+        engine._desktop_preview.worker.join(2)
+    assert decode(preview.thumbnail(engine, False)).shape == (270, 480, 3)
+    engine._desktop_preview.worker.join(2)
+    engine.paused = False
+    assert preview.thumbnail(engine, False) is None
+    next_frame.assert_not_called()
+    assert not hasattr(engine, '_frame')
+
+
+@pytest.mark.parametrize('backend', ['BitBlt', 'Windows Graphics Capture'])
+def test_idle_capture_owns_context_and_preserves_selected_capture(engine, backend):
+    engine.current_task = None
+    engine.method.name = backend
+    window = engine.method.hwnd_window
+    if backend == 'BitBlt':
+        window.real_x_offset, window.real_y_offset = 14, 23
+        window.real_width, window.real_height = 800, 450
+        engine.offscreen.return_value = np.full((450, 800, 4), 160, dtype=np.uint8)
+    bounds = (800, 450, 14, 23) if backend == 'BitBlt' else (960, 540, 10, 30)
+    threads = []
+
+    def capture(*args):
+        threads.append(threading.current_thread())
+        return engine.offscreen.return_value
+
+    engine.offscreen.side_effect = capture
+    engine.cleanup.side_effect = lambda ctx: threads.append(threading.current_thread())
+    assert preview.thumbnail(engine, False) is None
+    worker = engine._desktop_preview.worker
+    worker.join(2)
+    context = engine.offscreen.call_args.args[0]
+    assert isinstance(context, bitblt_utils.BitBltCtxDummy)
+    engine.offscreen.assert_called_once_with(context, 17, *bounds, True)
+    engine.cleanup.assert_called_once_with(context)
+    assert threads == [worker, worker]
+    assert engine.method.name == backend
+    assert engine._desktop_preview.latest[1] is engine.offscreen.return_value
+    assert not hasattr(engine, '_zzz_capture_frame_lock')
+    engine.method.get_frame.assert_not_called()
+
+
+@pytest.mark.parametrize('failure', ['unsupported', 'error', 'empty', 'black', 'wrong_size'])
+def test_unavailable_offscreen_path_waits_for_normal_frames(engine, failure):
+    engine.current_task = None
+    if failure == 'unsupported':
+        engine.offscreen._zzz_offscreen = False
+    elif failure == 'error':
+        engine.offscreen.side_effect = RuntimeError('GDI failure')
+    elif failure == 'empty':
+        engine.offscreen.return_value = None
+    elif failure == 'black':
+        engine.offscreen.return_value[:, :, :3] = 0
+    else:
+        engine.offscreen.return_value = engine.offscreen.return_value[:-1]
+    assert preview.thumbnail(engine, False) is None
+    worker = engine._desktop_preview.worker
+    worker.join(2)
+    assert preview.thumbnail(engine, False) is None
+    assert engine._desktop_preview.worker is worker
+    if failure == 'unsupported':
+        engine.offscreen.assert_not_called()
+        engine.cleanup.assert_not_called()
+    else:
+        engine.cleanup.assert_called_once_with(engine.offscreen.call_args.args[0])
+    engine.current_task = object()
+    engine.next_frame()
+    assert decode(preview.thumbnail(engine, False))[0, 0, 0] == 180
+    engine.method.get_frame.assert_not_called()
+
+
+@pytest.mark.parametrize('change', ['window', 'crop', 'minimized', 'login', 'expired', 'task_frame'])
+def test_pending_offscreen_results_are_checked_again_after_cleanup(engine, monkeypatch, change):
+    engine.current_task = None
+
+    def cleanup(context):
+        if change == 'window':
+            engine.method.hwnd_window.hwnd = 18
+        elif change == 'crop':
+            engine.method.hwnd_window.capture_target_signature = (17, 980, 540)
+        elif change == 'minimized':
+            monkeypatch.setattr(preview, '_window_shown', lambda hwnd: False)
+        elif change == 'login':
+            sensitive_capture.begin()
+            sensitive_capture.end()
+        elif change == 'expired':
+            engine._desktop_preview.until = 0
+        else:
+            engine.next_frame()
+
+    engine.cleanup.side_effect = cleanup
+    assert preview.thumbnail(engine, False) is None
+    engine._desktop_preview.worker.join(2)
+    engine.cleanup.assert_called_once()
+    latest = engine._desktop_preview.latest
+    if change == 'task_frame':
+        assert latest[1] is engine.method.get_frame.return_value
+    else:
+        assert latest is None

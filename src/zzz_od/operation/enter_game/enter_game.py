@@ -12,7 +12,6 @@ from cv2.typing import MatLike
 from onedragon.base.config.basic_game_config import TypeInputWay
 from onedragon.base.config.game_account_config import GameRegionEnum
 from onedragon.base.controller.input_guard import background_login
-from src.runtime.game_focus import isolated_window
 from onedragon.base.controller.pc_clipboard import PcClipboard
 from onedragon.base.geometry.point import Point
 from onedragon.base.matcher.match_result import MatchResultList
@@ -79,8 +78,8 @@ class EnterGame(ZOperation):
         if not self.ctx.controller.is_background_input:
             return super().execute()
         hwnd = self.ctx.controller.window_input.target()
-        if not isolated_window(hwnd):
-            return self.op_fail('请先关闭当前桌面的绝区零，再通过助手后台启动游戏')
+        if not hwnd:
+            return self.op_fail('游戏窗口已失效，请重新连接')
         token = background_login.set(hwnd)
         try:
             return super().execute()

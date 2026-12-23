@@ -9,6 +9,31 @@ Data record(String message, {int level = 20}) => {
 };
 
 void main() {
+  test('Plan summaries reflect the reset menu and localize both schedules', () {
+    final entries = ActivityLog().format([
+      record('OneDragonDailyTask:启动游戏 · 游戏已连接'),
+      record('一条龙 · 已按游戏刷新日重置体力计划已运行次数 20261222'),
+      record('一条龙 · 一条龙应用结束 体力刷本：成功；今日计划已全部完成，等待每日重置，本次未刷本；剩余电量 50'),
+      record(
+        'App_ChargePlan:体力刷本：已完成：计划已全部完成（未开启每次执行重置、每日重置和循环），本次未刷本；剩余电量 25',
+      ),
+      record('OneDragonDailyTask:已请求关闭游戏'),
+    ]);
+    expect(entries.first['text'], '启动游戏 · 游戏已连接');
+    expect(entries[1]['text'], '体力刷本 · 每日刷新 · 已重置计划次数');
+    expect(entries[2]['text'], '体力刷本 · 计划已完成，等待每日刷新 · 本次未刷本 · 剩余电量 50');
+    expect(entries[3]['text'], '体力刷本 · 计划已完成，等待手动重置 · 本次未刷本 · 剩余电量 25');
+    expect(entries[2]['tag'], '跳过');
+    expect(entries[3]['tag'], '跳过');
+    expect(entries.last['text'], '已请求关闭游戏');
+    for (final entry in entries) {
+      expect(
+        runtimeMessage(entry['text'], english: true),
+        isNot(matches(RegExp('[一-鿿]'))),
+      );
+    }
+  });
+
   test(
     'Routine keeps useful results across polls and emits one honest summary',
     () {

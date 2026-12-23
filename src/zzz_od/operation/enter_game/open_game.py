@@ -12,7 +12,7 @@ from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_round_result import OperationRoundResult
 from onedragon.utils.i18_utils import gt
 from onedragon.utils.log_utils import log
-from src.runtime.game_launch import launch_game
+from src.runtime.game_launch import GAME_REQUIRED, launch_game, task_allows_game_launch
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.enter_game.auto_hdr import DisableAutoHDR, EnableAutoHDR
 
@@ -32,6 +32,8 @@ class OpenGame(Operation):
             # Reached from an app whose open window is still on the title screen: never start a second copy.
             self._already_open = True
             return self.round_success('游戏已打开')
+        if not task_allows_game_launch():
+            return self.round_fail(GAME_REQUIRED)
         if self.ctx.game_account_config.game_path == '':
             return self.round_fail('未配置游戏路径，请前往 [ 账户管理 ] -> [ 游戏路径 ] 手动设置')
         full_path = self.ctx.game_account_config.game_path
@@ -49,10 +51,9 @@ class OpenGame(Operation):
                          f' -screen-fullscreen {full_screen} {popup_window} -monitor {monitor}')
         # 保留原启动器退出后游戏继续运行的行为。
         flags = 0 if getattr(sys, 'frozen', False) else subprocess.CREATE_BREAKAWAY_FROM_JOB
-        background = self.ctx.controller is None or self.ctx.controller.is_background_input
         hdr = DisableAutoHDR(self.ctx).execute()
         try:
-            launch_game(full_path, arguments, background=background, creationflags=flags)
+            launch_game(full_path, arguments, creationflags=flags)
         except (OSError, ValueError) as error:
             if hdr.success:
                 EnableAutoHDR(self.ctx).enable_auto_hdr()

@@ -141,7 +141,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('一条龙日常').first);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('reset-email')).first);
+      await tester.tap(find.text('邮件').first);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 35));
       final dialog = find.byType(ContentDialog);
@@ -583,7 +583,7 @@ void main() {
   );
 
   testWidgets(
-    'Reset switch confirms once, returns to off and locks during a task',
+    'Rows without settings offer a confirmed reset only when opened and idle',
     (tester) async {
       tester.view.physicalSize = const Size(1200, 800);
       tester.view.devicePixelRatio = 1;
@@ -602,25 +602,26 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('一条龙日常').first);
       await tester.pumpAndSettle();
-      final control = find.descendant(
-        of: find.byKey(const ValueKey('reset-email')),
-        matching: find.byType(ToggleSwitch),
-      );
+      final control = find.text('邮件');
       for (final confirm in [false, true]) {
+        expect(find.text('重置今日'), findsNothing);
         await tester.tap(control.first);
         await tester.pumpAndSettle();
         expect(find.textContaining('当前账号「邮件」'), findsOneWidget);
-        await tester.tap(find.text(confirm ? '确认' : '取消').first);
+        await tester.tap(find.text(confirm ? '重置今日' : '取消').first);
         await tester.pumpAndSettle();
         expect(writes.length, confirm ? 1 : 0);
-        expect(tester.widget<ToggleSwitch>(control.first).checked, isFalse);
+        expect(find.text('重置今日'), findsNothing);
       }
       expect(writes.single['id'], 'email');
       expect(writes.single['confirmed'], isTrue);
       state['status']['current'] = daily;
       await tester.pump(const Duration(milliseconds: 800));
       await tester.pumpAndSettle();
-      expect(tester.widget<ToggleSwitch>(control.first).onChanged, isNull);
+      await tester.tap(control.first);
+      await tester.pumpAndSettle();
+      expect(find.text('重置今日'), findsNothing);
+      expect(writes, hasLength(1));
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -890,11 +891,9 @@ void main() {
     final saves = <Data>[];
     Future<Data> request(Data msg) async {
       if (msg['action'] == 'status') return state['status'];
-      if (msg['action'] == 'appearance')
-        state['appearance'] = <String, dynamic>{
-          'theme': msg['value'],
-          'language': 'Auto',
-        };
+      if (msg['action'] == 'appearance') {
+        state['appearance'][msg['id']] = msg['value'];
+      }
       if (msg['action'] == 'save') {
         saves.add(msg);
         field['value'] = msg['values'][field['key']];
@@ -909,7 +908,18 @@ void main() {
     expect(find.text('使用 DX11 启动').hitTestable(), findsOneWidget);
     expect(find.text('编辑').hitTestable(), findsNothing);
     expect(find.byType(ContentDialog), findsNothing);
-    await tester.tap(find.byType(ToggleSwitch).hitTestable().first);
+    final admin = find.byKey(const ValueKey('runAsAdmin'));
+    for (final value in [true, false]) {
+      await tester.tap(admin);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ToggleSwitch>(admin).checked, value);
+      expect(state['appearance']['runAsAdmin'], value);
+    }
+    final dx11 = find.descendant(
+      of: find.byType(Editor),
+      matching: find.byType(ToggleSwitch),
+    );
+    await tester.tap(dx11);
     await tester.pumpAndSettle();
     expect(saves.single['values'], {'Launch with DX11': true});
     expect(saves.single['scope'], 'settings');
@@ -918,12 +928,7 @@ void main() {
     await tester.tap(find.text('确认').hitTestable().first);
     await tester.pumpAndSettle();
     expect(saves.last['values'], {'Launch with DX11': false});
-    expect(
-      tester
-          .widget<ToggleSwitch>(find.byType(ToggleSwitch).hitTestable().first)
-          .checked,
-      isFalse,
-    );
+    expect(tester.widget<ToggleSwitch>(dx11).checked, isFalse);
     Finder menu(String id) => find.descendant(
       of: find.byKey(ValueKey(id)),
       matching: find.byType(ComboBox<int>),
@@ -950,7 +955,7 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.descendant(of: languageMenu, matching: find.text('使用系统设置')),
+      find.descendant(of: languageMenu, matching: find.text('简体中文')),
       findsOneWidget,
     );
     await tester.tap(find.text('基本设置'));
@@ -1045,7 +1050,7 @@ void main() {
       await tester.pumpAndSettle();
       final title = find.text('编辑邮件');
       final cancel = find.text('取消');
-      await tester.tap(find.text('编辑').first);
+      await tester.tap(find.text('邮件').first);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 38));
       final entering = tester.getTopLeft(title).dy;
@@ -1060,7 +1065,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(title, findsNothing);
       count = 24;
-      await tester.tap(find.text('编辑').first);
+      await tester.tap(find.byKey(const ValueKey('daily-edit-邮件')));
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(title), top);
       expect(tester.getBottomLeft(cancel), bottom);
