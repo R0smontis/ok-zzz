@@ -159,7 +159,9 @@ def complete_update(pid, restart):
         (root / 'update-error.txt').write_text(str(exc), encoding='utf8')
         result = 1
     if restart and (root / 'app' / EXE).is_file():
-        subprocess.Popen([str(root / 'app' / EXE)], cwd=root / 'app', env=child_env())
+        # Preserve the worker's current privilege level for this restart, including rollback.
+        env = dict(child_env(), OKZZZ_UPDATE_RESTART='1')
+        subprocess.Popen([str(root / 'app' / EXE)], cwd=root / 'app', env=env)
     return result
 
 

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from tools.check_release import check_order, release_info
@@ -45,3 +47,23 @@ def test_version_order_across_channels():
             else:
                 with pytest.raises(ValueError, match='未超过'):
                     check_order(tag, [previous])
+
+
+def test_installer_admin_option_is_exclusive_to_interactive_first_installs():
+    deploy = Path(__file__).resolve().parents[1] / 'deploy'
+    script = (deploy / 'ok-zzz.nsi').read_text(encoding='utf-8')
+    assert 'RequestExecutionLevel user' in script and 'runas' not in script.lower()
+    assert 'uac_admin=True' not in (deploy / 'ok-zzz.spec').read_text(encoding='utf-8').replace(' ', '')
+    assert '!define MUI_FINISHPAGE_RUN_NOTCHECKED' in script
+    assert 'ShowWindow $mui.FinishPage.Run ${SW_HIDE}' in script
+    init = script.split('Function .onInit')[1].split('FunctionEnd')[0]
+    assert init.index('"InstallLocation"') < init.index('${ElseIfNot} ${Silent}') < init.index('StrCpy $FirstInstall 1')
+    assert init.index('StrCpy $FirstInstall 1') < init.index('StrCpy $InstallMode "portable"')
+    before_swap = script.split('Section "ok-zzz"')[1].split('stage:')[0]
+    for previous in (r'app\ok-zzz-version.txt', 'uninstall.exe', r'\ok-zzz\configs\*.*', r'\ok-zzz\config\*.*'):
+        assert before_swap.index(previous) < before_swap.index('StrCpy $FirstInstall 0')
+    assert script.count('--first-install-admin') == 1
+    assert '!define MUI_FINISHPAGE_RUN_FUNCTION StartAsAdmin' in script
+    run = script.split('Function StartAsAdmin')[1].split('FunctionEnd')[0]
+    launch = r"""Exec '"$INSTDIR\app\ok-zzz.exe" --first-install-admin'"""
+    assert run.index('StrCmp $FirstInstall 1 0 done') < run.index(launch)

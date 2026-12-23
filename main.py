@@ -46,13 +46,18 @@ if __name__ == '__main__':
         from src.diagnostics.package_check import run_package_check
         raise SystemExit(run_package_check())
     else:
+        desktop = '--headless' not in sys.argv and '--task' not in sys.argv
+        if desktop:
+            from src.desktop.elevation import relaunch_if_requested
+            if relaunch_if_requested():
+                raise SystemExit(0)
         import ok
         from src.config import config
         from src.controls.interaction import migrate_saved_interaction
         migrate_saved_interaction(config['config_folder'])
         from src.runtime.gpu_ocr import install_gpu_ocr
         install_gpu_ocr()  # Before TaskExecutor starts its background OCR initialization.
-        if '--headless' not in sys.argv and '--task' not in sys.argv:
+        if desktop:
             from src.desktop.host import run
             raise SystemExit(run(config))
         application = ok.OK(config)

@@ -13,6 +13,7 @@
 !endif
 
 Var InstallMode
+Var FirstInstall
 Name "ok-zzz"
 OutFile "${ROOT}\dist\ok-zzz-windows-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\ok-zzz"
@@ -22,6 +23,11 @@ CRCCheck force
 !define MUI_ICON "${ROOT}\desktop\windows\runner\resources\app_icon.ico"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_NOTCHECKED
+!define MUI_FINISHPAGE_RUN_TEXT "立即以管理员权限运行 ok-zzz"
+!define MUI_FINISHPAGE_RUN_FUNCTION StartAsAdmin
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowFinishOptions
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -35,15 +41,44 @@ Function .onInit
   ${If} ${Errors}
     StrCpy $InstallMode "installed"
     ReadRegStr $2 HKCU "${UNINSTALL}" "InstallLocation"
-    StrCmp $2 "" +2
-    StrCpy $INSTDIR "$2"
+    ${If} $2 != ""
+      StrCpy $INSTDIR "$2"
+    ${ElseIfNot} ${Silent}
+      StrCpy $FirstInstall 1
+    ${EndIf}
   ${Else}
     StrCpy $InstallMode "portable"
   ${EndIf}
 FunctionEnd
 
+Function ShowFinishOptions
+  ${If} $FirstInstall == 1
+    ${NSD_SetText} $mui.FinishPage.Text "如果游戏以管理员权限运行，助手也可能需要相同权限。允许后，今后启动助手时 Windows 会请求确认。可在设置中关闭。"
+  ${Else}
+    ShowWindow $mui.FinishPage.Run ${SW_HIDE}
+    GetDlgItem $0 $HWNDPARENT 1
+    ${NSD_SetFocus} $0
+  ${EndIf}
+FunctionEnd
+
+Function StartAsAdmin
+  StrCmp $FirstInstall 1 0 done
+  ClearErrors
+  Exec '"$INSTDIR\app\ok-zzz.exe" --first-install-admin'
+  IfErrors 0 done
+  MessageBox MB_ICONEXCLAMATION|MB_OK "未能启动 ok-zzz。请从开始菜单打开助手。" /SD IDOK
+done:
+FunctionEnd
+
 Section "ok-zzz"
   SetOutPath "$INSTDIR"
+  ; Check the selected directory before the app swap, including repairs with no HKCU entry.
+  ${If} ${FileExists} "$INSTDIR\app\ok-zzz-version.txt"
+  ${OrIf} ${FileExists} "$INSTDIR\uninstall.exe"
+  ${OrIf} ${FileExists} "$LOCALAPPDATA\ok-zzz\configs\*.*"
+  ${OrIf} ${FileExists} "$LOCALAPPDATA\ok-zzz\config\*.*"
+    StrCpy $FirstInstall 0
+  ${EndIf}
   IfFileExists "$INSTDIR\app\*.*" 0 stage
   IfFileExists "$INSTDIR\app\ok-zzz-version.txt" stage
   MessageBox MB_OK|MB_ICONSTOP "请选择空目录或已有的独立版安装目录。" /SD IDOK
