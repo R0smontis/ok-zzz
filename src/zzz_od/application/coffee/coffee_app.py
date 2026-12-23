@@ -76,6 +76,7 @@ class CoffeeApp(ZApplication):
         self.had_coffee_list = set()
         self._pad_coffee_ordered = False
         self._pad_charge_confirmed = 0
+        self._encounter = None
 
     @node_from(from_name='等待咖啡店加载', success=False)
     @operation_node(name='传送', is_start_node=True)
@@ -317,7 +318,7 @@ class CoffeeApp(ZApplication):
     @node_from(from_name='点单后跳过')
     @node_from(from_name='对话选咖啡', status='已点单')
     @node_notify(when=NotifyTiming.CURRENT_SUCCESS)
-    @operation_node(name='电量确认', node_max_retry_times=10)
+    @operation_node(name='电量确认', node_max_retry_times=10, timeout_seconds=60)
     def charge_confirm(self) -> OperationRoundResult:
         if getattr(self.ctx.controller, 'background_mode', False):
             popup = self.round_by_find_area(self.last_screenshot, '咖啡店', '电量确认')
@@ -331,6 +332,7 @@ class CoffeeApp(ZApplication):
                 self.round_by_find_area(self.last_screenshot, '咖啡店', '点单').is_success
                 or self.check_and_update_current_screen(screen_name_list=['大世界-普通']) == '大世界-普通'
             ):
+                self._encounter = None
                 self.had_coffee_list.add(self.chosen_coffee.coffee_name)
                 if self.chosen_coffee.extra:
                     self._pad_coffee_ordered = False
@@ -338,6 +340,13 @@ class CoffeeApp(ZApplication):
                     self.chosen_coffee = None
                     return self.round_success(CoffeeApp.STATUS_EXTRA_COFFEE)
                 return self.round_success()
+            if self._pad_charge_confirmed:
+                if getattr(self, '_encounter', None) is None:
+                    self._encounter = BackToNormalWorld(self.ctx)
+                dialogue = self._encounter.agent_dialog_by_gamepad(self.last_screenshot)
+                if dialogue is not None:
+                    # 偶遇可能持续多轮。结束后仍要在新画面核验点单页或大世界。
+                    return dialogue if dialogue.is_fail else self.round_wait(dialogue.status)
             return self.round_retry('未核验电量奖励确认结果', wait=1)
         result = self.round_by_find_and_click_area(self.last_screenshot, '咖啡店', '电量确认')
 

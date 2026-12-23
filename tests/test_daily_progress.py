@@ -3,12 +3,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
+import pytest
 
 from onedragon.base.geometry.point import Point
 from onedragon.base.operation.operation import Operation
 from onedragon.base.operation.operation_base import OperationResult
 from onedragon.base.operation.operation_node import operation_node
 from src.tasks.daily_task import OneDragonDailyTask
+from zzz_od.application.zzz_application import ZApplication
 from test_one_dragon_daily import daily_context, drain_account, queue  # noqa: F401 (pytest fixture)
 from test_runtime_interactions import task_factory  # noqa: F401 (pytest fixture)
 
@@ -55,6 +57,36 @@ def test_failure_screen_belongs_to_the_failed_app_not_a_later_recovered_one(dail
     app.switch_instance()
     drain_account(app)
     assert shown['失败画面'] == '邮件：收件箱'
+
+
+@pytest.mark.parametrize('status', [ZApplication.STATUS_AT_TITLE, ZApplication.STATUS_STARTING])
+def test_game_startup_only_reports_a_failure_if_login_fails(ctx, status):
+    shown = {}
+    ctx.run_context.progress_listener = shown.__setitem__
+
+    class Login(ZApplication):
+        def check_game_window(self):
+            return self.round_fail(status)
+
+        @operation_node(name='开始任务', is_start_node=True)
+        def start_task(self):
+            return self.round_success()
+
+    waiting = []
+    enter = Mock()
+    enter.execute.side_effect = lambda: waiting.append(shown['步骤状态']) or OperationResult(False, '登录超时')
+    app = Login(ctx, app_id='test_login', op_name='一条龙', op_to_enter_game=enter)
+    app._log_failure_screen = Mock()
+    ctx.run_context.start_running()
+    try:
+        result = app.execute()
+    finally:
+        ctx.run_context.progress_listener = None
+        ctx.run_context.stop_running()
+    assert waiting == [status + '（等待）']
+    assert not result.success and result.status == '登录超时'
+    assert shown['步骤状态'] == '登录超时（失败）'
+    app._log_failure_screen.assert_called_once_with()
 
 
 def test_node_rounds_and_failure_screen_reach_the_task_info(ctx, monkeypatch):

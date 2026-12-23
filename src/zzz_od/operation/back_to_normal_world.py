@@ -47,6 +47,8 @@ class BackToNormalWorld(ZOperation):
         self.prefer_dialog_confirm: bool = False  # 第一次优先取消，后续确认/取消轮流点击
         self._background_menu_back = 0
         self._agent_dialog_steps = 0
+        self._agent_speaker = None
+        self._narration_sent = False
         self._normal_arrival_waits = 0
         for key in tuple(self.__dict__):
             if key.startswith(('_map_open_', '_quick_nav_')):
@@ -95,7 +97,7 @@ class BackToNormalWorld(ZOperation):
             return battle_result
 
         if getattr(self.ctx.controller, 'background_mode', False):
-            dialogue = self._agent_dialog_by_gamepad(self.last_screenshot)
+            dialogue = self.agent_dialog_by_gamepad(self.last_screenshot)
             if dialogue is not None:
                 return dialogue
             from src.navigation.menus import lost_void_gateway_visible
@@ -348,15 +350,31 @@ class BackToNormalWorld(ZOperation):
         op = MapTransport(self.ctx, '录像店', '房间')
         return self.round_by_op_result(op.execute())
 
-    def _agent_dialog_by_gamepad(self, screen: MatLike) -> OperationRoundResult | None:
+    def agent_dialog_by_gamepad(self, screen: MatLike) -> OperationRoundResult | None:
         """离开商店时可能触发代理人偶遇，B 无法推进这类对话。"""
+        if getattr(self, '_agent_speaker', None) and np.mean(screen[::12, ::12].max(axis=2) < 24) > .94:
+            # 偶遇旁白先显示文字，随后才出现居中的绿色 A。静止帧不能重复确认。
+            rows = ocr_rows(self, screen, Rect(280, 410, 1640, 710))
+            text = ''.join(norm_text(row.data) for row in rows)
+            if '偶遇' + self._agent_speaker in text:
+                if any(word in text for word in SENSITIVE_OPTIONS):
+                    return self.round_fail('代理人对话包含需人工确认的选项')
+                if bump(self, '_agent_dialog_steps', 20):
+                    return self.round_fail('代理人对话未结束')
+                hint = screen[590:645, 930:990].astype(np.int16)
+                r, g, b = hint[:, :, 0], hint[:, :, 1], hint[:, :, 2]
+                if not self._narration_sent and ((g > 80) & (g - r > 35) & (g - b > 20)).sum() >= 60:
+                    self._narration_sent = pad(self.ctx, 'a')
+                return self.round_retry('等待偶遇旁白结束', wait=.6)
         body = Rect(460, 860, 1460, 980)
         if not cv2_utils.is_in_gray_mask(screen, body, percent_rate=.85):
             return None
         rows = ocr_rows(self, screen, Rect(390, 780, 1540, 1050))
         speakers = {gt(agent.value.agent_name, 'game') for agent in AgentEnum} | {'小黑'}
         title = Rect(850, 790, 1070, 840)
-        if not any(norm_text(r.data) in speakers and in_rect(r.center, title) for r in rows):
+        speaker = next((norm_text(r.data) for r in rows
+                        if norm_text(r.data) in speakers and in_rect(r.center, title)), None)
+        if not speaker:
             return None
         if not any(has_cjk(r, 1) and in_rect(r.center, body) for r in rows):
             return None
@@ -390,6 +408,8 @@ class BackToNormalWorld(ZOperation):
             if green.sum() < 60 and (hint.min(axis=2) > 180).sum() < 25:
                 return self.round_retry('等待代理人对话继续提示', wait=.5)
         pad(self.ctx, 'a')
+        self._agent_speaker = speaker
+        self._narration_sent = False
         return self.round_retry('确认代理人对话选项' if options else '手柄继续代理人对话', wait=.8)
 
     def _check_agent_dialog(self, screen: MatLike) -> bool:

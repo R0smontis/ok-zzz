@@ -107,7 +107,7 @@ class RiduWeeklyApp(ZApplication):
                 if any(cv2.boundingRect(c)[2]>280 and cv2.boundingRect(c)[3]>205 for c in contours):
                     focus.append(i)
             if not candidates:
-                return self.round_fail('已核验无可领取积分')
+                return self.round_success('已核验无可领取积分')
             if len(focus)!=1:
                 return self.round_retry('未核验周纪格子焦点，未操作',wait=1)
             current,target=focus[0],candidates[0]
@@ -139,7 +139,8 @@ class RiduWeeklyApp(ZApplication):
 
         return self.round_retry(result.status, wait=0.5)
 
-    @node_from(from_name='领取积分', success=False)  # 没有100积分之后
+    @node_from(from_name='领取积分', status='已核验无可领取积分')
+    @node_from(from_name='领取积分', success=False)  # 前台模式通过连续未找到积分进入奖励页
     @node_notify(when=NotifyTiming.CURRENT_DONE)
     @operation_node(name='领取奖励')
     def confirm_schedule(self) -> OperationRoundResult:

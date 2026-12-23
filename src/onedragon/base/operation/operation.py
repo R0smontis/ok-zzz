@@ -96,6 +96,7 @@ class Operation(OperationBase):
 
     STATUS_TIMEOUT: ClassVar[str] = '执行超时'
     STATUS_SCREEN_UNKNOWN: ClassVar[str] = '未能识别当前画面'
+    LOGIN_REQUIRED_STATUSES: ClassVar[frozenset[str]] = frozenset()
 
     def __init__(
             self,
@@ -502,7 +503,7 @@ class Operation(OperationBase):
                             self.display_name, Operation.BACKGROUND_STALL_SECONDS, round_result.status)
                 round_result = self.round_fail(f'后台操作未生效，画面长时间未变化：{round_result.status}')
 
-            if round_result.result == OperationRoundResultEnum.FAIL:
+            if round_result.is_fail and not self._is_login_transition(round_result):
                 self._log_failure_screen()
 
             # 成功或者失败的 找下一个节点
@@ -647,6 +648,11 @@ class Operation(OperationBase):
             return False
         return now - stall[2] >= Operation.BACKGROUND_STALL_SECONDS
 
+    def _is_login_transition(self, result: OperationRoundResult) -> bool:
+        # 检测节点借用失败分支进入登录流程，实际登录失败仍需记录画面。
+        return (result.status in self.LOGIN_REQUIRED_STATUSES and self._current_node is not None
+                and self._current_node.cn == '检测游戏窗口' and self.op_to_enter_game is not None)
+
     def _round_kind_text(self, round_result: OperationRoundResult | None) -> str:
         """ok-zzz: 日志里标明本轮是重试、等待还是失败，以及重试到第几次。"""
         if round_result is None:
@@ -658,7 +664,7 @@ class Operation(OperationBase):
         if round_result.result == OperationRoundResultEnum.WAIT:
             return '（等待）'
         if round_result.result == OperationRoundResultEnum.FAIL:
-            return '（失败）'
+            return '（等待）' if self._is_login_transition(round_result) else '（失败）'
         return ''
 
     def _report_round_progress(self, node_name: str, status: str, round_result: OperationRoundResult | None) -> None:

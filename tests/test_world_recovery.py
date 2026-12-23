@@ -71,6 +71,45 @@ def test_agent_encounter_after_newsstand_advances_only_with_continue_hint():
     assert op.ctx.controller.btn_press.call_count == 1
 
 
+def test_encounter_narration_requires_prior_speaker_dark_screen_and_single_green_prompt():
+    op, add = agent_encounter()
+    add('偶遇妮可，闲聊了一会儿', 960, 510)
+    screen = op.last_screenshot
+    screen[605:620, 953:969] = (0, 160, 85)
+    # A title and a green A in isolation are not sufficient.
+    assert op.agent_dialog_by_gamepad(screen) is not None
+    op.ctx.controller.btn_press.assert_not_called()
+    screen[985:1000, 1475:1490] = (0, 180, 95)
+    assert op.agent_dialog_by_gamepad(screen).result == R.RETRY
+    assert op.ctx.controller.btn_press.call_count == 1
+    screen[:] = 0
+    assert op.agent_dialog_by_gamepad(screen).status == '等待偶遇旁白结束'
+    assert op.ctx.controller.btn_press.call_count == 1
+    screen[605:620, 953:969] = (0, 160, 85)
+    for _ in range(3):
+        assert op.agent_dialog_by_gamepad(screen).result == R.RETRY
+    assert [c.args[0] for c in op.ctx.controller.btn_press.call_args_list] == ['xbox_a', 'xbox_a']
+
+
+@pytest.mark.parametrize('text, dark, blocked', [
+    ('偶遇安比', True, False), ('偶遇妮可', False, False), ('偶遇妮可，确认消耗', True, True),
+])
+def test_encounter_narration_rejects_unrelated_or_sensitive_prompts(text, dark, blocked):
+    op = recovery()
+    op._agent_speaker = '妮可'
+    if not dark:
+        op.last_screenshot[:] = (25, 100, 180)
+    op.last_screenshot[605:620, 953:969] = (0, 160, 85)
+    row = SimpleNamespace(data=text, center=Rect(600, 480, 1320, 540).center)
+    op.ctx.ocr_service.get_ocr_result_list.return_value = [row]
+    result = op.agent_dialog_by_gamepad(op.last_screenshot)
+    if blocked:
+        assert result.is_fail
+    else:
+        assert result is None
+    op.ctx.controller.btn_press.assert_not_called()
+
+
 def test_agent_encounter_waits_for_unique_focus_and_rejects_sensitive_options():
     op, add = agent_encounter()
     add('听说了', 1515, 588)

@@ -107,6 +107,40 @@ def test_extra_coffee_and_daily_cup_need_separate_order_and_reward_evidence():
     assert op.ctx.controller.btn_press.call_count == 4
 
 
+def test_coffee_waits_for_world_after_agent_encounter_without_ordering_again(monkeypatch):
+    op = coffee()
+    assert op.choose_coffee().is_success and op.order_coffee().is_success
+    op._pad_charge_confirmed = 0
+    op.round_by_find_area = Mock(return_value=op.round_retry())
+    op.check_and_update_current_screen = Mock(return_value=None)
+    monkeypatch.setattr(BackToNormalWorld, '_after_round_wait', lambda *a, **kw: None)
+    rows = [SimpleNamespace(data='安比', center=Rect(915, 800, 1005, 830).center),
+            SimpleNamespace(data='聊聊电影吧', center=Rect(770, 880, 1150, 975).center)]
+    op.ctx.ocr_service.get_ocr_result_list = lambda image, rect: [
+        r for r in rows if rect.x1 <= r.center.x < rect.x2 and rect.y1 <= r.center.y < rect.y2]
+    screen = op.last_screenshot
+    screen[:] = 0
+    screen[985:1000, 1475:1490] = (0, 180, 95)
+    assert op.charge_confirm().result == R.RETRY
+    assert op.ctx.controller.btn_press.call_count == 1
+    op.round_by_find_area.return_value = op.round_success('电量确认')
+    assert op.skip_after_order().is_success
+    op.round_by_find_area.return_value = op.round_retry()
+    assert op.charge_confirm().result == R.WAIT
+    rows[:] = [SimpleNamespace(data='偶遇安比，和她闲聊了一会儿电影的话题', center=Rect(500, 480, 1420, 540).center)]
+    screen[:] = 0
+    screen[605:620, 953:969] = (0, 160, 85)
+    for _ in range(2):
+        assert op.charge_confirm().result == R.WAIT
+    assert not op.had_coffee_list and op._pad_coffee_ordered
+    fixture(op, 'coffee-order-menu')
+    assert op.order_coffee().is_fail
+    op.check_and_update_current_screen.return_value = '大世界-普通'
+    assert op.charge_confirm().is_success
+    assert op.had_coffee_list == {'汀曼特调'}
+    assert [c.args[0] for c in op.ctx.controller.btn_press.call_args_list] == ['xbox_a'] * 4
+
+
 def test_coffee_stuck_reward_popup_does_not_repeat_confirmation_forever():
     op = coffee()
     assert op.choose_coffee().is_success and op.order_coffee().is_success
@@ -743,6 +777,19 @@ def test_weekly_only_claims_actual_completed_highlighted_grid():
     assert op._pad_weekly_score==1
     assert op.confirm_schedule().is_success  # Disabled X hint must not trigger.
     assert op.ctx.controller.btn_press.call_count==1
+
+
+def test_weekly_no_more_points_continues_to_bonus_without_recording_a_failure():
+    op = operation(RiduWeeklyApp)
+    op.handle_init()
+    fixture(op, 'weekly-claim-focus')
+    op.last_screenshot[240:930, 120:1062] = 0
+    result = op.claim_score()
+    assert result.is_success and result.status == '已核验无可领取积分'
+    assert any(edge.node_from_name == '领取积分' and edge.success and edge.status == result.status
+               for edge in op.confirm_schedule.operation_edge_annotation)
+    assert op.confirm_schedule().is_success
+    op.ctx.controller.btn_press.assert_not_called()
 
 
 def test_weekly_scrolls_offscreen_entry_without_confirming_other_daily_card():
