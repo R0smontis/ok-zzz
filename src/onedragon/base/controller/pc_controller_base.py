@@ -84,7 +84,8 @@ class PcControllerBase(ControllerBase):
         """
         self.game_win.init_win()
         if self.is_game_window_ready:
-            self.screenshot_controller.init_screenshot(self.screenshot_method)
+            if getattr(self, 'independent_frame_provider', None) is None:
+                self.screenshot_controller.init_screenshot(self.screenshot_method)
             return True
         else:
             return False

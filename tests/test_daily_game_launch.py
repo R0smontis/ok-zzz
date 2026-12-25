@@ -15,8 +15,8 @@ from zzz_od.application.world_patrol.world_patrol_app import WorldPatrolApp
 from zzz_od.operation.enter_game import open_game
 
 
-@pytest.mark.parametrize('connected', [False, True])
-def test_launcher_uses_refreshed_device_and_preserves_manual_start(monkeypatch, connected):
+@pytest.fixture
+def launcher(monkeypatch):
     cls = start_controller.StartController
     for method in ('_do_start', 'check_resolution'):
         target = getattr(cls, method)
@@ -27,9 +27,8 @@ def test_launcher_uses_refreshed_device_and_preserves_manual_start(monkeypatch, 
     messages = Mock()
     monkeypatch.setattr(events, 'communicate', messages)
     monkeypatch.setattr(start_controller, 'communicate', messages)
-    device = {'connected': not connected, 'device': 'windows'}
-    manager = SimpleNamespace(get_preferred_device=lambda: device,
-                              do_refresh=lambda _: device.update(connected=connected))
+    device = {'connected': False, 'device': 'windows'}
+    manager = SimpleNamespace(get_preferred_device=lambda: device, do_refresh=Mock(), capture_method=None)
     task = SimpleNamespace(allow_game_launch=False, enabled=True, paused=False)
     executor = SimpleNamespace(onetime_tasks=[task], current_task=None,
                                get_all_tasks=lambda: [task], start=Mock())
@@ -41,6 +40,15 @@ def test_launcher_uses_refreshed_device_and_preserves_manual_start(monkeypatch, 
     controller.start_timeout = 1
     controller._wait_until_device_ready = Mock(return_value=True)
     controller.check_gpu_driver_post_processing = Mock()
+    return controller, manager, executor, original, messages
+
+
+@pytest.mark.parametrize('connected', [False, True])
+def test_launcher_uses_refreshed_device_and_preserves_manual_start(launcher, connected):
+    controller, manager, executor, original, messages = launcher
+    device = manager.get_preferred_device()
+    device['connected'] = not connected
+    manager.do_refresh.side_effect = lambda _: device.update(connected=connected)
     assert controller.do_start(0) is connected
     original.assert_not_called()
     assert controller.start_exe is True
@@ -52,6 +60,18 @@ def test_launcher_uses_refreshed_device_and_preserves_manual_start(monkeypatch, 
         executor.start.assert_not_called()
     assert controller.do_start() is True
     original.assert_called_once_with(controller, initial_refresh_done=True)
+
+
+@pytest.mark.parametrize('allow_launch', [False, True])
+def test_wait_for_capture_without_relaunching_an_existing_game(launcher, allow_launch):
+    controller, manager, executor, launch, _ = launcher
+    manager.get_preferred_device()['real_hwnd'] = 17
+    executor.onetime_tasks[0].allow_game_launch = allow_launch
+    controller._wait_until_device_ready.return_value = False
+    assert not controller.do_start(0)
+    launch.assert_not_called()
+    controller._wait_until_device_ready.assert_called_once_with(refresh_first=False)
+    executor.start.assert_not_called()
 
 
 def test_reentry_reuses_open_window_but_never_launches_or_changes_hdr(monkeypatch):

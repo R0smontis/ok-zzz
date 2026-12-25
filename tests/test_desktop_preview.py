@@ -12,7 +12,7 @@ from ok.device.capture_methods import bitblt_utils
 
 from src.desktop import preview
 from src.diagnostics import recorder
-from src.diagnostics.incident import sensitive_capture
+from src.diagnostics.incident import SensitiveCaptureGuard, sensitive_capture
 
 
 @pytest.fixture
@@ -85,6 +85,25 @@ def test_no_stale_images_after_login_or_window_change(engine):
     capture.return_value = capture.return_value.copy()
     engine.next_frame()
     assert preview.thumbnail(engine, True)
+
+
+def test_sensitive_frame_cleanup_can_reenter_the_capture_guard():
+    guard = SensitiveCaptureGuard()
+    finished = threading.Event()
+
+    def release_frame():
+        frame = np.zeros((1, 1, 3), np.uint8)
+        guard.begin()
+        assert not guard.allows(frame)
+        # Simulate a collection during the next allows() critical section.
+        with guard._lock:
+            del frame
+        guard.end()
+        finished.set()
+
+    threading.Thread(target=release_frame, daemon=True).start()
+    assert finished.wait(2)
+    assert not guard._frames
 
 
 def test_repeated_plain_thumbnail_reuses_jpeg_only_for_the_same_approved_frame(engine, monkeypatch):
@@ -167,7 +186,6 @@ def test_switch_while_encoding_drops_frame_and_unscoped_boxes(engine):
 
 def test_stopped_idle_capture_cannot_supply_next_task(engine):
     engine.current_task = None
-    engine.method.name = 'Windows Graphics Capture'
 
     def capture(*args):
         engine.current_task = object()
@@ -242,16 +260,15 @@ def test_paused_capture_is_nonblocking_and_bounded(engine):
     assert not hasattr(engine, '_frame')
 
 
-@pytest.mark.parametrize('backend', ['BitBlt', 'Windows Graphics Capture'])
-def test_idle_capture_owns_context_and_preserves_selected_capture(engine, backend):
+@pytest.mark.parametrize('offset', [True, False])
+def test_idle_bitblt_owns_context_and_preserves_selected_capture(engine, offset):
     engine.current_task = None
-    engine.method.name = backend
     window = engine.method.hwnd_window
-    if backend == 'BitBlt':
+    if offset:
         window.real_x_offset, window.real_y_offset = 14, 23
         window.real_width, window.real_height = 800, 450
         engine.offscreen.return_value = np.full((450, 800, 4), 160, dtype=np.uint8)
-    bounds = (800, 450, 14, 23) if backend == 'BitBlt' else (960, 540, 10, 30)
+    bounds = (800, 450, 14, 23) if offset else (960, 540, 10, 30)
     threads = []
 
     def capture(*args):
@@ -268,7 +285,7 @@ def test_idle_capture_owns_context_and_preserves_selected_capture(engine, backen
     engine.offscreen.assert_called_once_with(context, 17, *bounds, True)
     engine.cleanup.assert_called_once_with(context)
     assert threads == [worker, worker]
-    assert engine.method.name == backend
+    assert engine.method.name == 'BitBlt'
     assert engine._desktop_preview.latest[1] is engine.offscreen.return_value
     assert not hasattr(engine, '_zzz_capture_frame_lock')
     engine.method.get_frame.assert_not_called()
@@ -411,16 +428,24 @@ def test_metrics_reject_stale_window_and_sensitive_frames_before_the_next_thumbn
     assert cache.metrics(engine) is None
 
 
-@pytest.mark.parametrize('change', ['active', 'resize', 'login', 'hidden', 'valid'])
+def test_switch_to_wgc_drops_old_bitblt_before_device_thread_updates(engine):
+    engine.current_task = None
+    engine.method.hwnd_window.device_manager = SimpleNamespace(
+        windows_capture_config={'capture_method': ['WGC', 'BitBlt']}, get_preferred_capture=lambda: 'WGC')
+    assert preview.thumbnail(engine, False) is None
+    assert engine._desktop_preview.worker is None
+    engine.offscreen.assert_not_called()
+
+
+@pytest.mark.parametrize('change', ['active', 'resize', 'login', 'hidden', 'empty', 'valid'])
 def test_idle_wgc_owns_a_separate_session_and_rechecks_before_publication(engine, monkeypatch, change):
     from ok.device.capture_methods import windows_graphics
     engine.current_task = None
     engine.method.name = 'Windows Graphics Capture'
-    engine.offscreen.return_value = None
-    fallback = Mock(capture_hwnd=17)
-    fallback.connected.return_value = True
-    fallback.exit_event.wait.return_value = True
-    create = Mock(return_value=fallback)
+    wgc = Mock(capture_hwnd=17)
+    wgc.connected.return_value = True
+    wgc.exit_event.wait.return_value = True
+    create = Mock(return_value=wgc)
     monkeypatch.setattr(windows_graphics, 'WindowsGraphicsCaptureMethod', create)
     image = engine.method.get_frame.return_value
 
@@ -434,15 +459,19 @@ def test_idle_wgc_owns_a_separate_session_and_rechecks_before_publication(engine
             sensitive_capture.end()
         elif change == 'hidden':
             engine._desktop_preview.until = 0
+        elif change == 'empty':
+            return None
         return image
 
-    fallback.get_frame.side_effect = sample
+    wgc.get_frame.side_effect = sample
     assert preview.thumbnail(engine, False) is None
     cache = engine._desktop_preview
     cache.worker.join(2)
     create.assert_called_once_with(engine.method.hwnd_window)
-    fallback.get_frame.assert_called_once_with()
-    fallback.close.assert_called_once_with()
+    wgc.get_frame.assert_called_once_with()
+    wgc.close.assert_called_once_with()
+    engine.offscreen.assert_not_called()
+    engine.cleanup.assert_not_called()
     engine.method.get_frame.assert_not_called()
     if change == 'valid':
         assert cache.latest[1] is image and cache.latest[4]

@@ -26,11 +26,13 @@ class ZzzController(ZPcController):
                  screenshot_method: str = 'auto',
                  standard_width: int = 1920,
                  standard_height: int = 1080,
-                 frame_provider=None):
+                 frame_provider=None,
+                 independent_frame_provider=None):
         """
         Args:
             frame_provider: callable() -> (timestamp, frame)。设置后
                 screenshot() 优先使用（ok-script 捕获），否则走原版 capper。
+            independent_frame_provider: 在主任务之外从选中的截图会话取一帧 BGR 画面。
         """
         ZPcController.__init__(self,
                                game_config=game_config,
@@ -38,6 +40,7 @@ class ZzzController(ZPcController):
                                standard_width=standard_width,
                                standard_height=standard_height)
         self.frame_provider = frame_provider
+        self.independent_frame_provider = independent_frame_provider
         self.battle_input_guard = None
         self.battle_action_guard = None
 
@@ -160,8 +163,13 @@ class ZzzController(ZPcController):
             return timestamp, self.fill_uid_black(frame, new_image=False)
         return ZPcController.screenshot(self, independent=independent)
 
+    def get_screenshot(self, independent: bool = False) -> MatLike | None:
+        if self.independent_frame_provider is not None:
+            return normalize_bgr(self.independent_frame_provider(), self.standard_width, self.standard_height)
+        return super().get_screenshot(independent)
+
     def sync_frames(self) -> tuple[float, MatLike | None]:
-        """强制使用原版 capper 取帧（避免死循环调用 frame_provider）。"""
+        """独立取帧，避免递归调用主任务的 frame_provider。"""
         return ZPcController.screenshot(self)
 
     def wait_frame(self, timeout: float = 5) -> tuple[float, MatLike | None] | None:

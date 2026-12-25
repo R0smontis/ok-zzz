@@ -156,6 +156,30 @@ class Globals:
             raise RuntimeError('无法取得可用的游戏画面，已停止输入；请检查截图方式、游戏窗口或画面冻结状态')
         return executor._last_frame_time, frame
 
+    def _independent_frame(self):
+        """取转向等辅助线程需要的新帧，保留任务的帧缓存和时间戳。"""
+        from src.controls.capture_compat import _accept_captured_frame, _capture_frame_lock, capture_matches_selection
+        executor = og.executor
+        hwnd = self._window_provider()
+        if not hwnd or executor is None:
+            return None
+        lock = _capture_frame_lock(executor)
+        if not lock.acquire(blocking=False):
+            return None
+        try:
+            method = executor.method
+            if not capture_matches_selection(method, hwnd):
+                return None
+            signature = method.hwnd_window.capture_target_signature
+            frame = method.get_frame()
+            if (method is not executor.method or self._window_provider() != hwnd
+                    or signature != method.hwnd_window.capture_target_signature
+                    or not capture_matches_selection(method, hwnd)):
+                return None
+            return frame if _accept_captured_frame(executor, frame, method) else None
+        finally:
+            lock.release()
+
     def _window_provider(self):
         """Use the selected capture device; never rediscover a game by title."""
         manager = getattr(og, 'device_manager', None)
@@ -220,6 +244,7 @@ class Globals:
                     # 无界面模式先创建任务和上下文，再发布 executor。首次识别时才取 OCR 实例。
                     get_ocr_lib=self._get_ocr_lib,
                     frame_provider=self._frame_provider,
+                    independent_frame_provider=self._independent_frame,
                     window_provider=self._window_provider,
                     game_config_sync=self._sync_game_hotkeys,
                 )

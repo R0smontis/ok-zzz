@@ -149,7 +149,7 @@ def find_area_in_screen_binary(
             binary_threshold=binary_threshold,
         )
         find = mrl.max is not None
-        record_match(session, ctx, screen, mrl.max, area.rect)
+        record_match(session, ctx, screen, mrl.max, area.rect, area.area_name or area.template_id)
     return FindAreaResultEnum.TRUE if find else FindAreaResultEnum.FALSE
 
 
@@ -197,7 +197,7 @@ def find_area_in_screen(
         mrl = ctx.tm.crop_and_match_template(screen, rect, area.template_sub_dir, area.template_id,
                                              threshold=area.template_match_threshold)
         find = mrl.max is not None
-        record_match(session, ctx, screen, mrl.max, rect)
+        record_match(session, ctx, screen, mrl.max, rect, area.area_name or area.template_id)
     return FindAreaResultEnum.TRUE if find else FindAreaResultEnum.FALSE
 
 
@@ -237,7 +237,7 @@ def find_template_coord_in_area(
     if mrl.max is None:
         return None
 
-    record_match(session, ctx, screen, mrl.max, area.rect)
+    record_match(session, ctx, screen, mrl.max, area.rect, area.area_name or area.template_id)
     # 将相对坐标转换为绝对坐标
     result = MatchResult(
         mrl.max.confidence,
@@ -303,7 +303,7 @@ def find_and_click_area(
         if mrl.max is None:
             return OcrClickResultEnum.OCR_CLICK_NOT_FOUND
 
-        record_match(session, ctx, screen, mrl.max, rect)
+        record_match(session, ctx, screen, mrl.max, rect, area.area_name or area.template_id)
         matched_center = mrl.max.center + rect.left_top
         to_click = Point(ctx.controller.center_point.x, matched_center.y) if center_x else matched_center
 

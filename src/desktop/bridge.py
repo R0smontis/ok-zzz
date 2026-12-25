@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 from ok import og
 from ok.core.events import communicate
+from src.controls.capture_compat import selected_capture
 from src.controls.interaction import vigem_bus_status
 from src.desktop.activity import RESET_PERIODS, live_status, record_changes, reset_today, reset_week, task_progress
 from src.desktop.updates import Updates
@@ -186,11 +187,8 @@ class Desktop:
         current = m.get_preferred_device() or {}
         active = self.executor.current_task
         methods = self.engine.config['windows']['capture_method']
-        capture = m.get_preferred_capture()
-        # Match DeviceManager's default even while WGC is waiting for a game window.
-        if capture not in methods:
-            capture = methods[0] if methods else 'WGC'
-        # Keep the selection stable while reporting any fallback in the preview.
+        capture = selected_capture(m.get_preferred_capture(), methods)
+        # A change of backend may still be in progress on the device thread.
         backend = getattr(m, 'capture_method', None)
         active_capture = capture
         if current.get('connected') and backend is not None:
@@ -444,7 +442,13 @@ class Desktop:
             else:
                 raise ValueError('设备选项无效')
         elif action == 'boxes':
-            self.gui.call(lambda: self.engine.headless_app.set_overlay_setting('boxes', bool(msg['enabled'])))
+            def toggle_boxes():
+                enabled = msg['enabled'] is True
+                if enabled:
+                    from src.desktop.game_overlay import prepare_game_overlay
+                    prepare_game_overlay(self.engine)
+                self.engine.headless_app.set_overlay_setting('boxes', enabled)
+            self.gui.call(toggle_boxes)
         elif action == 'log':
             from src.diagnostics.error_report import sanitize_text
             path = Path('logs/ok-script.log')
@@ -460,7 +464,8 @@ class Desktop:
         elif action == 'ocr':
             if self.executor.paused or self.executor.current_task:
                 raise ValueError('请在游戏连接成功且没有任务运行时使用 OCR')
-            result = self.tasks[DAILY].ocr(log=True, screenshot=True)
+            from src.desktop.preview import manual_ocr
+            result = manual_ocr(self.executor, self.tasks[DAILY])
             self.notify(f'识别到 {len(result or [])} 项', '文字识别完成')
         elif action == 'folder':
             folder = Path(FOLDERS[key]).resolve()

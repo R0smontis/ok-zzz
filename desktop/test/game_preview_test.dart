@@ -24,6 +24,9 @@ void main() {
         frames.add(msg);
         return pending?.future ??
             Future.value(<String, dynamic>{'frame': thumbnail});
+      case 'boxes':
+        model['status']['boxes'] = msg['enabled'];
+        return {...model['status'] as Data};
       case 'appearance':
         model['appearance'][msg['id']] = msg['value'];
         saves.add(msg);
@@ -50,6 +53,31 @@ void main() {
     await tester.tap(find.byKey(ValueKey('preview-$action')));
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'Game and preview boxes can be switched independently',
+    (tester) async {
+      await open(tester);
+      final game = find.widgetWithText(ToggleSwitch, '游戏内识别框');
+      await tester.ensureVisible(game);
+      await tester.tap(game);
+      await tester.pumpAndSettle();
+      expect(model['status']['boxes'], isTrue);
+      expect(frames.last['boxes'], isFalse);
+      await tap(tester, 'boxes');
+      expect(frames.last['boxes'], isTrue);
+      expect(tester.widget<ToggleSwitch>(game).checked, isTrue);
+      await tester.tap(game);
+      await tester.pumpAndSettle();
+      expect(model['status']['boxes'], isFalse);
+      expect(frames.last['boxes'], isTrue);
+      await tap(tester, 'boxes');
+      expect(frames.last['boxes'], isFalse);
+      expect(tester.widget<ToggleSwitch>(game).checked, isFalse);
+      await tester.pumpWidget(const SizedBox());
+    },
+    skip: full,
+  );
 
   testWidgets(
     'Preview moves within the right pane, keeps 16:9, locks and restores across starts',

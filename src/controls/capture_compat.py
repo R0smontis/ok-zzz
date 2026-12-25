@@ -95,6 +95,7 @@ def install_capture_compat():
     install_device_path_compat()
     install_windows_graphics_compat()
     install_wgc_no_window_guard()
+    install_wgc_selection()
     install_wgc_blank_frame_guard()
     install_wgc_close_outside_lock()
     install_executor_frozen_capture_guard()
@@ -276,6 +277,10 @@ def install_windows_graphics_compat():
                 module.windows_graphics_available = available
 
 
+def _has_capture_window(window):
+    return bool(getattr(window, 'exists', False) and getattr(window, 'hwnd', 0))
+
+
 def install_wgc_no_window_guard():
     """Skip missing windows and allow cold starts to render their first non-black frame."""
     from ok.device.capture_methods import update as module
@@ -288,13 +293,85 @@ def install_wgc_no_window_guard():
 
     @functools.wraps(original)
     def get_win_graphics_capture(capture_method, hwnd_window, exit_event):
-        if (hwnd_window is None or not getattr(hwnd_window, 'exists', False)
-                or not getattr(hwnd_window, 'hwnd', 0)):
+        if not _has_capture_window(hwnd_window):
             return None
         return original(capture_method, hwnd_window, exit_event)
 
     get_win_graphics_capture._zzz_skip_invalid_window = True
     module.get_win_graphics_capture = get_win_graphics_capture
+
+
+def selected_capture(preferred, methods):
+    # ok-script stores "windows" until the first explicit choice.
+    return preferred if preferred in methods else (methods[0] if methods else 'WGC')
+
+
+def capture_matches_selection(method, hwnd):
+    """Reject a stale session while a backend or window change is pending."""
+    if getattr(method, 'name', None) not in ('BitBlt', 'Windows Graphics Capture'):
+        return False
+    window = method.hwnd_window
+    if not hwnd or window.hwnd != hwnd or not method.connected():
+        return False
+    wgc = method.name == 'Windows Graphics Capture'
+    if wgc and method.capture_hwnd != hwnd:
+        return False
+    manager = getattr(window, 'device_manager', None)
+    if manager is None:
+        return True
+    methods = manager.windows_capture_config['capture_method']
+    return wgc == (selected_capture(manager.get_preferred_capture(), methods) == 'WGC')
+
+
+def install_wgc_selection():
+    """Use WGC exclusively when selected, including during discovery and cold starts."""
+    from ok.device.DeviceManager import DeviceManager
+    from ok.device.capture_methods import update
+
+    original = DeviceManager.use_windows_capture
+    if getattr(original, '_zzz_wgc_selection', False) is True:
+        return
+    # Refresh and task startup can both probe the same capture session.
+    lock = threading.RLock()
+
+    def bind_wgc(manager):
+        window = manager.hwnd_window
+        previous = manager.capture_method
+        ready = _has_capture_window(window)
+        if previous is not None and (not ready or previous.name != 'Windows Graphics Capture'):
+            manager.capture_method = None
+            previous.close()
+            previous = None
+        if ready:
+            # ok-script treats the method list as fallbacks even with
+            # selected_method set. Keep the UI's full list intact.
+            config = dict(manager.windows_capture_config, capture_method=['WGC'])
+            manager.capture_method = update.update_capture_method(
+                config, previous, window, exit_event=manager.exit_event, selected_method='WGC')
+            if manager.capture_method is None:
+                if previous is not None and previous.frame_pool is not None:
+                    previous.close()
+                update.logger.warning('WGC 暂未取得游戏画面，请检查窗口后刷新或手动切换截图方式')
+        if manager.interaction is not None:
+            manager.interaction.capture = manager.capture_method
+
+    @functools.wraps(original)
+    def use_windows_capture(manager):
+        with lock:
+            methods = manager.windows_capture_config.get('capture_method', [])
+            while True:
+                choice = selected_capture(manager.get_preferred_capture(), methods)
+                if choice == 'WGC':
+                    bind_wgc(manager)
+                else:
+                    original(manager)
+                # set_capture() may have skipped posting another start while
+                # the first-frame probe was still running.
+                if choice == selected_capture(manager.get_preferred_capture(), methods) or manager.exit_event.is_set():
+                    break
+
+    use_windows_capture._zzz_wgc_selection = True
+    DeviceManager.use_windows_capture = use_windows_capture
 
 
 def _window_shown(hwnd):

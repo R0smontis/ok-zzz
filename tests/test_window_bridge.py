@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 from threading import Lock
 from unittest.mock import Mock
+import numpy as np
 import pytest
 
 from ok import og
@@ -37,6 +38,67 @@ def test_frame_bridge_returns_actual_new_frame_and_capture_time(monkeypatch):
     bridge = Globals.__new__(Globals)
     assert bridge._frame_provider() == (123.5, fresh)
     executor.next_frame.assert_called_once_with(time_out=12)
+
+
+@pytest.mark.parametrize('state', ['valid', 'busy', 'switched', 'stale', 'empty'])
+def test_independent_sample_uses_selected_wgc_without_changing_task_cache(monkeypatch, state):
+    from zzz_od.controller.zzz_controller import ZzzController
+
+    bridge = Globals.__new__(Globals)
+    manager = SimpleNamespace(get_preferred_device=lambda: {'device': 'windows', 'real_hwnd': 17},
+                              get_preferred_capture=lambda: 'WGC',
+                              windows_capture_config={'capture_method': ['WGC', 'BitBlt']})
+    window = manager.hwnd_window = SimpleNamespace(device_manager=manager, hwnd=17, capture_target_signature=(17,))
+    frame = np.full((36, 64, 3), (10, 20, 30), dtype=np.uint8)
+    method = SimpleNamespace(name='BitBlt' if state == 'stale' else 'Windows Graphics Capture',
+                             hwnd_window=window, capture_hwnd=17, connected=lambda: True,
+                             get_frame=Mock(return_value=None if state == 'empty' else frame))
+    cache = object()
+    executor = SimpleNamespace(method=method, _frame=cache, _last_frame_time=12, next_frame=Mock())
+    if state == 'busy':
+        executor._zzz_capture_frame_lock = Lock()
+        executor._zzz_capture_frame_lock.acquire()
+    elif state == 'switched':
+        method.get_frame.side_effect = lambda: setattr(window, 'hwnd', 18) or frame
+    monkeypatch.setattr(og, 'device_manager', manager)
+    monkeypatch.setattr(og, 'executor', executor)
+    controller = ZzzController.__new__(ZzzController)
+    controller.standard_width, controller.standard_height = 128, 72
+    controller.game_win = Mock(is_win_valid=True)
+    controller.screenshot_controller = Mock()
+    controller.independent_frame_provider = bridge._independent_frame
+    assert controller.init_game_win()
+    image = controller.get_screenshot(independent=True)
+    if state == 'valid':
+        assert image.shape == (72, 128, 3) and tuple(image[0, 0]) == (30, 20, 10)
+    else:
+        assert image is None
+    assert method.get_frame.call_count == (0 if state in ('busy', 'stale') else 1)
+    controller.screenshot_controller.init_screenshot.assert_not_called()
+    controller.screenshot_controller.get_screenshot.assert_not_called()
+    executor.next_frame.assert_not_called()
+    assert executor._frame is cache and executor._last_frame_time == 12
+
+
+def test_bilibili_login_and_account_switch_keep_framework_capture():
+    from onedragon.base.config.game_account_config import GameRegionEnum
+    from zzz_od.operation.enter_game.enter_game import EnterGame
+    from zzz_od.operation.enter_game.switch_account import SwitchAccount
+
+    controller = SimpleNamespace(frame_provider=Mock(), screenshot_controller=Mock())
+    ctx = SimpleNamespace(controller=controller, game_account_config=SimpleNamespace(
+        game_region=GameRegionEnum.CNB.value.value))
+    login = EnterGame.__new__(EnterGame)
+    login.ctx = ctx
+    login.interact_ignore_word_list = []
+    login.handle_init()
+    login.restore_screenshot_func(None)
+    switch = SwitchAccount.__new__(SwitchAccount)
+    switch.ctx = ctx
+    switch.round_success = Mock()
+    switch.modify_screenshot_func()
+    switch.restore_screenshot_func(None)
+    controller.screenshot_controller.init_screenshot.assert_not_called()
 
 
 def test_capture_timeout_never_returns_cached_frame_and_releases_input(monkeypatch):

@@ -35,6 +35,11 @@ from zzz_od.operation.enter_game import game_startup
 from zzz_od.operation.zzz_operation import ZOperation
 
 
+def use_legacy_bilibili_capture(ctx):
+    return (ctx.game_account_config.game_region == GameRegionEnum.CNB.value.value
+            and getattr(ctx.controller, 'frame_provider', None) is None)
+
+
 class EnterGame(ZOperation):
     STATUS_GAME_DATA_UPDATED: ClassVar[str] = '游戏数据已更新'
     STATUS_LOGIN_SUCCESS: ClassVar[str] = '登录成功'
@@ -98,8 +103,8 @@ class EnterGame(ZOperation):
         self._update_checks = self._update_presses = self._update_clicks = 0
         self._title_presses = 0
 
-        # B服登录时采用BitBlt截图
-        if self.ctx.game_account_config.game_region == GameRegionEnum.CNB.value.value:
+        # 仅独立运行的一条龙需要切换本地截图器。
+        if use_legacy_bilibili_capture(self.ctx):
             log.info('检测到B服登录, 使用Bitblt截图方式')
             self.ctx.controller.screenshot_controller.init_screenshot(ScreenshotMethodEnum.BITBLT.value.value)
 
@@ -798,7 +803,7 @@ class EnterGame(ZOperation):
     # B服登录后恢复原有截图方法
     # noinspection PyUnusedLocal
     def restore_screenshot_func(self, result: OperationResult) -> None:
-        if self.ctx.game_account_config.game_region == GameRegionEnum.CNB.value.value:
+        if use_legacy_bilibili_capture(self.ctx):
             log.info('B服登录结束, 恢复原来的截图方式: ' + self.screenshot_func)
             self.ctx.controller.screenshot_controller.init_screenshot(self.screenshot_func)
 

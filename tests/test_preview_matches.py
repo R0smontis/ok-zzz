@@ -94,7 +94,7 @@ def test_expiry_window_switch_and_consent_boundaries_discard_matches(ctx):
     preview.enable_matches(23)
     preview.record_match(old, ctx, frame, match)
     assert not thumbnail().any()
-    preview.monotonic.return_value = 12.2
+    preview.monotonic.return_value = 11.1 + preview.VIEW_TIMEOUT + .1
     assert preview.match_session() is None
     preview.enable_matches(23)
     preview.enable_matches(0)
@@ -121,13 +121,23 @@ def test_sensitive_frames_and_matches_in_flight_are_never_reused(ctx):
     assert thumbnail().any()
 
 
+def test_slow_ocr_can_finish_after_earlier_marks_expire(ctx):
+    frame = np.zeros((120, 200, 3), dtype=np.uint8)
+    session = preview.match_session()
+    preview.record_match(session, ctx, frame, MatchResult(1, 20, 20, 40, 20, data='旧'))
+    preview.monotonic.return_value += 1.6
+    assert not thumbnail().any()
+    preview.record_match(session, ctx, frame, MatchResult(.91, 20, 20, 40, 20, data='新结果'))
+    assert preview._preview.snapshot(23)[0][1] == '新结果 91%'
+
+
 def test_match_history_is_bounded_and_disabled_paths_do_not_inspect_windows(ctx):
     frame = np.zeros((120, 200, 3), dtype=np.uint8)
     match = MatchResult(1, 10, 10, 20, 20, data='目标')
     for x in range(60):
         match.x = x
         preview.record_match(preview.match_session(), ctx, frame, match)
-    assert len(preview._boxes) == 32
+    assert len(preview._preview.snapshot(23)) == 32
     preview.enable_matches(0)
     ctx.controller.game_win.window_provider.reset_mock()
     ctx.ocr_service.get_ocr_result_list.return_value = [match]

@@ -3,7 +3,6 @@
 # 来源: https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon
 # 路径: zzz_od/operation/enter_game/switch_account.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
-from onedragon.base.config.game_account_config import GameRegionEnum
 from onedragon.base.operation.operation_base import OperationResult
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
@@ -12,7 +11,7 @@ from onedragon.envs.env_config import ScreenshotMethodEnum
 from onedragon.utils.i18_utils import gt
 from onedragon.utils.log_utils import log
 from zzz_od.context.zzz_context import ZContext
-from zzz_od.operation.enter_game.enter_game import EnterGame
+from zzz_od.operation.enter_game.enter_game import EnterGame, use_legacy_bilibili_capture
 from zzz_od.operation.goto.goto_menu import GotoMenu
 from zzz_od.operation.zzz_operation import ZOperation
 
@@ -52,11 +51,10 @@ class SwitchAccount(ZOperation):
         return self.round_by_find_and_click_area(self.last_screenshot, '菜单', '更多登出确认',
                                                  success_wait=10, retry_wait=1)
 
-    # B服登录时采用BitBlt截图
     @node_from(from_name='更多登出确认')
     @operation_node(name='修改截图方法')
     def modify_screenshot_func(self) -> OperationRoundResult:
-        if self.ctx.game_account_config.game_region == GameRegionEnum.CNB.value.value:
+        if use_legacy_bilibili_capture(self.ctx):
             log.info('检测到B服登录, 使用Bitblt截图方式')
             self.ctx.controller.screenshot_controller.init_screenshot(ScreenshotMethodEnum.BITBLT.value.value)
         return self.round_success()
@@ -82,7 +80,7 @@ class SwitchAccount(ZOperation):
     # B服登录后恢复原有截图方法
     # noinspection PyUnusedLocal
     def restore_screenshot_func(self, result: OperationResult) -> None:
-        if self.ctx.game_account_config.game_region == GameRegionEnum.CNB.value.value:
+        if use_legacy_bilibili_capture(self.ctx):
             log.info('B服登录结束, 恢复原来的截图方式: ' + self.screenshot_func)
             self.ctx.controller.screenshot_controller.init_screenshot(self.screenshot_func)
 

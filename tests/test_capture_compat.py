@@ -1,3 +1,4 @@
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -55,6 +56,99 @@ def test_wgc_selection_keeps_valid_window_path(monkeypatch):
     assert update.WGC_FIRST_FRAME_TIMEOUT == 5.0
     window = SimpleNamespace(exists=True, hwnd=7)
     assert update.get_win_graphics_capture(None, window, None) is expected
+
+
+@pytest.fixture
+def windows_manager(monkeypatch):
+    from ok.device.DeviceManager import DeviceManager
+    from ok.device.capture_methods import bitblt, update
+    from src.controls.capture_compat import install_wgc_selection
+
+    class Capture:
+        def __init__(self, window):
+            self.close = Mock()
+
+    class BitBlt(Capture):
+        name = 'BitBlt'
+
+    class Wgc(Capture):
+        name = 'Windows Graphics Capture'
+        start_or_stop = Mock(return_value=True)
+        get_capture_hwnd = Mock(return_value=17)
+        frame_pool = None
+
+    monkeypatch.setattr(update, 'WindowsGraphicsCaptureMethod', Wgc)
+    monkeypatch.setattr(update, 'BitBltCaptureMethod', BitBlt)
+    monkeypatch.setattr(bitblt, 'render_full', False)
+    monkeypatch.setattr(update, 'windows_graphics_available', Mock(return_value=True))
+    monkeypatch.setattr(update, '_capture_can_produce_frame', Mock(return_value=True))
+    monkeypatch.setattr(update, 'get_capture', Mock(wraps=update.get_capture))
+    monkeypatch.setattr(update, 'logger', Mock())
+    monkeypatch.setattr(DeviceManager, 'use_windows_capture', DeviceManager.use_windows_capture)
+    install_wgc_selection()
+    manager = DeviceManager.__new__(DeviceManager)
+    manager.config = {'capture': 'WGC'}
+    manager.windows_capture_config = {'capture_method': ['WGC', 'BitBlt_RenderFull', 'BitBlt']}
+    manager.exit_event = threading.Event()
+    manager.hwnd_window = SimpleNamespace(exists=True, hwnd=17)
+    manager.capture_method = BitBlt(manager.hwnd_window)
+    manager.interaction = SimpleNamespace(capture=manager.capture_method)
+    return manager
+
+
+@pytest.mark.parametrize('preference', ['WGC', 'windows'])
+@pytest.mark.parametrize('failure', ['missing', 'unsupported', 'timeout'])
+def test_wgc_never_probes_bitblt_and_recovers_on_refresh(windows_manager, preference, failure):
+    from ok.device.capture_methods import update
+    manager = windows_manager
+    old = manager.capture_method
+    manager.config['capture'] = preference
+    manager.hwnd_window.exists = failure != 'missing'
+    update.windows_graphics_available.return_value = failure != 'unsupported'
+    update._capture_can_produce_frame.return_value = failure != 'timeout'
+    manager.use_windows_capture()
+    assert manager.capture_method is manager.interaction.capture is None
+    old.close.assert_called_once_with()
+    update.logger.info.assert_not_called()
+    if failure == 'timeout':
+        update.get_capture.assert_called_once()
+        update._capture_can_produce_frame.call_args.args[0].close.assert_called_once_with()
+    else:
+        update.get_capture.assert_not_called()
+
+    manager.hwnd_window.exists = True
+    update.windows_graphics_available.return_value = True
+    update._capture_can_produce_frame.return_value = True
+    manager.use_windows_capture()
+    assert isinstance(manager.capture_method, update.WindowsGraphicsCaptureMethod)
+    assert manager.interaction.capture is manager.capture_method
+    assert all(call.args[1] is update.WindowsGraphicsCaptureMethod for call in update.get_capture.call_args_list)
+    update.logger.info.assert_called_once_with('use WGC capture')
+    assert manager.config['capture'] == preference
+    assert manager.available_capture_methods({'device': 'windows'}) == ['WGC', 'BitBlt_RenderFull', 'BitBlt']
+    active = manager.capture_method
+    manager.hwnd_window.hwnd = 0
+    manager.use_windows_capture()
+    active.close.assert_called_once_with()
+    assert manager.capture_method is manager.interaction.capture is None
+    update.logger.info.assert_called_once_with('use WGC capture')
+
+
+@pytest.mark.parametrize('choice', ['BitBlt', 'BitBlt_RenderFull'])
+def test_explicit_switch_during_wgc_probe_takes_effect(windows_manager, choice):
+    from ok.device.capture_methods import bitblt, update
+    manager = windows_manager
+
+    def switch(session, timeout):
+        manager.config['capture'] = choice
+        return True
+
+    update._capture_can_produce_frame.side_effect = switch
+    manager.use_windows_capture()
+    assert manager.capture_method.name == 'BitBlt'
+    assert manager.interaction.capture is manager.capture_method
+    assert bitblt.render_full == (choice == 'BitBlt_RenderFull')
+    update._capture_can_produce_frame.call_args.args[0].close.assert_called_once_with()
 
 
 def test_device_path_guard_preserves_valid_configured_executable(monkeypatch, tmp_path):

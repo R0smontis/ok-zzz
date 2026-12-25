@@ -60,7 +60,7 @@ class ActivityLog {
     if (!connected) _capture = '';
     final output = <Data>[];
     for (final row in batch) {
-      // Without a game window the engine creates a temporary BitBlt backend.
+      // Only announce an active capture method for a connected window.
       if (!connected &&
           (row['level'] as int) < 30 &&
           (row['text'] as String).startsWith('截图方式 · ')) {

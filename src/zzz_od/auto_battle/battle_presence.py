@@ -10,6 +10,9 @@ import numpy as np
 from functools import lru_cache
 import os
 
+from onedragon.base.matcher.match_result import MatchResult
+from src.desktop.preview_matches import match_session, record_match
+
 _KERNEL_1X3 = np.ones((1, 3), np.uint8)
 _KERNEL_1X7 = np.ones((1, 7), np.uint8)
 _KERNEL_1X13 = np.ones((1, 13), np.uint8)
@@ -430,13 +433,19 @@ def detect_battle_presence(screen, battle_ctx, attack_hud_visible: bool | None =
     if attack_hud_visible is None:
         attack_hud_visible = battle_ctx.is_normal_attack_btn_available(screen)
     if attack_hud_visible:
+        session = match_session()
         panel = find_enemy_health_bar(screen)
         if panel:
+            if session and panel.get('rect'):
+                record_match(session, battle_ctx.ctx, screen, MatchResult(panel.get('confidence', -1), *panel['rect']),
+                             label='敌人血条', anchor=(1919, 0) if panel.get('panel_kind') == 'boss' else None)
             from src.diagnostics.recorder import record_event
             record_event('enemy_panel', **panel, throttle='enemy_panel')
             return '敌人血条'
         arrow = find_enemy_direction_arrow(screen)
         if arrow:
+            if session and arrow.get('rect'):
+                record_match(session, battle_ctx.ctx, screen, MatchResult(-1, *arrow['rect']), label='敌人方向箭头')
             from src.diagnostics.recorder import record_event
             record_event('enemy_direction_arrow', **arrow, throttle='enemy_direction_arrow')
             return '敌人方向箭头'

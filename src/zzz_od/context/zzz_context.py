@@ -25,6 +25,7 @@ from onedragon.base.screen.template_loader import TemplateLoader
 from onedragon.envs.env_config import EnvConfig
 from onedragon.envs.repo_config import RepoConfig
 from onedragon.utils.log_utils import log
+from src.desktop.preview_matches import match_session, record_matches
 from zzz_od.config.game_config import GameConfig
 from zzz_od.config.model_config import ModelConfig
 from zzz_od.controller.zzz_controller import ZzzController
@@ -40,6 +41,25 @@ _INSTANCE_CONFIG_PROPS = (
 )
 
 
+class _GameOcrService(OcrService):
+    """Navigation and dialogue also read OCR rows directly, outside screen_utils."""
+
+    def __init__(self, ctx, matcher):
+        super().__init__(ocr_matcher=matcher)
+        self.ctx = ctx
+
+    def get_ocr_result_list(self, image, *args, **kwargs):
+        session = match_session()
+        rows = super().get_ocr_result_list(image, *args, **kwargs)
+        if session and rows:
+            # The service already applied its own crop offset. Callers may
+            # additionally pass enlarged cutouts without a known screen origin.
+            cfg = self.ctx.project_config
+            if image.shape[:2] == (cfg.screen_standard_height, cfg.screen_standard_width):
+                record_matches(session, self.ctx, image, rows)
+        return rows
+
+
 class ZContext(ContextEventBus):
     """全功能总上下文。
 
@@ -51,11 +71,12 @@ class ZContext(ContextEventBus):
     """
 
     def __init__(self, get_ocr_lib=None, frame_provider=None, window_provider=None,
-                 game_config_sync=None):
+                 game_config_sync=None, independent_frame_provider=None):
         """
         Args:
             get_ocr_lib: 返回 ok-script OCR 实例的 callable；None 时 OCR 不可用
             frame_provider: 控制器帧源 callable() -> (time, frame)
+            independent_frame_provider: 使用选中截图方式独立取样 callable() -> frame
             window_provider: 截图层当前选择的游戏窗口句柄 callable() -> hwnd
             game_config_sync: 在任务启动时同步界面键位 callable(game_config)
         """
@@ -86,6 +107,7 @@ class ZContext(ContextEventBus):
         # 控制器（惰性创建，见 init_controller）
         self.controller: ZzzController | None = None
         self._frame_provider = frame_provider
+        self._independent_frame_provider = independent_frame_provider
         self._window_provider = window_provider
         self._game_config_sync = game_config_sync
 
@@ -216,7 +238,7 @@ class ZContext(ContextEventBus):
     def ocr(self) -> OkOcrMatcher | None:
         if self._ocr is None and self._get_ocr_lib is not None:
             self._ocr = OkOcrMatcher(self._get_ocr_lib, use_gpu=self.model_config.ocr_use_gpu)
-            self._ocr_service = OcrService(ocr_matcher=self._ocr)
+            self._ocr_service = _GameOcrService(self, self._ocr)
         return self._ocr
 
     @property
@@ -242,6 +264,7 @@ class ZContext(ContextEventBus):
                 self.game_config,
                 screenshot_method=self.env_config.screenshot_method,
                 frame_provider=self._frame_provider,
+                independent_frame_provider=getattr(self, '_independent_frame_provider', None),
             )
             self.controller.game_win.window_provider = self._window_provider
         if sync_input:

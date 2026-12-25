@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 from cv2.typing import MatLike
+from src.desktop.preview_matches import match_session, record_match
 from src.diagnostics.recorder import record_battle_start, record_event
 
 from onedragon.base.conditional_operation.state_recorder import StateRecord
@@ -1194,9 +1195,12 @@ class AutoBattleContext:
         :param screen:
         :return:
         """
+        session = match_session()
         part = cv2_utils.crop_image_only(screen, self.area_btn_normal.rect)
         mrl = self.ctx.tm.match_template(part, 'battle', 'btn_normal_attack',
                                          threshold=0.9)
+        record_match(session, self.ctx, screen, mrl.max, self.area_btn_normal.rect, '普通攻击',
+                     anchor=(1919, 1079))
         return mrl.max is not None
 
     def match_boss_blocked_buttons(self, screen: MatLike, screenshot_time: float) -> tuple[bool, bool]:

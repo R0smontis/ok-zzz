@@ -359,13 +359,17 @@ def install_window_resolution():
 
     @functools.wraps(original_device)
     def start_device(controller, initial_refresh_done=False):
-        if not _require_open_game.get():
+        device = og.device_manager.get_preferred_device()
+        # A failed first-frame probe marks the device disconnected even
+        # though discovery found the game. Retry capture without relaunching it.
+        waiting_for_capture = (device and device.get('device') == 'windows' and not device.get('connected')
+                               and device.get('real_hwnd') and og.device_manager.capture_method is None)
+        if not _require_open_game.get() and not waiting_for_capture:
             return original_device(controller, initial_refresh_done=initial_refresh_done)
         # _do_start 已刷新设备。只接管现有窗口，保留截图和分辨率检查。
         from ok.core.events import communicate
         from src.runtime.game_launch import GAME_REQUIRED
-        device = og.device_manager.get_preferred_device()
-        if not device or not device.get('connected'):
+        if not waiting_for_capture and (not device or not device.get('connected')):
             communicate.starting_emulator.emit(True, GAME_REQUIRED, 0)
             return False
         if not controller._wait_until_device_ready(refresh_first=not initial_refresh_done):

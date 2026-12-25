@@ -19,7 +19,8 @@ class SensitiveCaptureGuard:
     """Suppress diagnostic copies, not recognition, across overlapping login/capture threads."""
 
     def __init__(self):
-        self._lock = threading.Lock()
+        # GC inside allows() can run an older frame's discard callback on this same thread.
+        self._lock = threading.RLock()
         self._depth = 0
         self._generation = 0
         self._frames = {}

@@ -56,8 +56,10 @@ def _serve(server, token, bridge, process, done):
 
 def create_engine(config):
     from ok import OK
-    from PySide6.QtCore import QCoreApplication
-    app = QCoreApplication.instance() or QCoreApplication(['ok-zzz'])
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication(['ok-zzz'])
+    # Closing the transparent game layer must not quit the Flutter host.
+    app.setQuitOnLastWindowClosed(False)
     from src.desktop.appearance import appearance
     from PySide6.QtCore import QLocale
     config.pop('gui', None)
@@ -66,6 +68,9 @@ def create_engine(config):
     engine = OK(config)
     # Keep local diagnostics on the framework signal without dispatching to external channels.
     headless = engine.headless_app
+    if headless.overlay_state()['boxes']:
+        from src.desktop.game_overlay import prepare_game_overlay
+        prepare_game_overlay(engine)
     if headless.notification_manager is not None:
         headless.notification_manager.stop()
         headless.notification_manager = None

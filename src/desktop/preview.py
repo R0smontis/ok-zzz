@@ -7,15 +7,14 @@ import time
 import cv2
 from ok import og
 
-from src.controls.capture_compat import _window_shown, blank_frame
-from src.desktop.preview_matches import draw_matches, enable_matches
+from src.controls.capture_compat import _window_shown, blank_frame, capture_matches_selection
+from src.desktop.preview_matches import VIEW_TIMEOUT as _VIEW_TIMEOUT, draw_matches, enable_matches, result_label
 from src.diagnostics.incident import sensitive_capture
 from src.diagnostics.recorder import install_frame_observer, recorder
 from src.runtime.frame_geometry import bgra_view, mask_uid
 
 # A visible pane can keep a validated frame across slow dialogue / map polling.
 # Closing the pane and timing out a PrintWindow call are independent of task FPS.
-_VIEW_TIMEOUT = 2.5
 _FRAME_MAX_AGE = 4.
 _IDLE_TIMEOUT = 1.5
 _IDLE_INTERVAL = .3
@@ -24,14 +23,10 @@ _IDLE_INTERVAL = .3
 def _source(executor):
     try:
         method = executor.method
-        if getattr(method, 'name', None) not in ('BitBlt', 'Windows Graphics Capture'):
+        hwnd = og.my_app.window_hwnd()
+        if not capture_matches_selection(method, hwnd):
             return None
-        window = getattr(method, 'hwnd_window', None)
-        hwnd = getattr(window, 'hwnd', 0)
-        if not hwnd or og.my_app.window_hwnd() != hwnd or not method.connected():
-            return None
-        if method.name == 'Windows Graphics Capture' and method.capture_hwnd != hwnd:
-            return None
+        window = method.hwnd_window
         return method, hwnd, window.width, window.height
     except Exception:
         # The selected device can be torn down during either frame acquisition or polling.
@@ -105,6 +100,8 @@ class _Preview:
         now = time.monotonic()
         latest = self.latest
         if now >= self.until:
+            if self.session is not None:
+                enable_matches(0)
             self.latest = self.session = self.encoded = None
         elif latest is not None and now - latest[3] > _FRAME_MAX_AGE:
             self.latest = self.encoded = None
@@ -122,7 +119,7 @@ class _Preview:
                 return
             now = time.monotonic()
             previous = self.latest
-            # Only count newly accepted frames. Idle PrintWindow has a separate rate.
+            # Only count newly accepted frames. Idle capture has a separate rate.
             idle = idle_revision is not None
             if previous is None or previous[4] != idle:
                 self._rate_start, self._rate_count, self._rate = now, 0, None
@@ -146,7 +143,7 @@ class _Preview:
             self.worker.start()
 
     def _capture(self, executor, session):
-        fallback = None
+        wgc = None
         try:
             source, token = session
             method, hwnd, _, _ = source
@@ -162,27 +159,26 @@ class _Preview:
 
             if not current():
                 return
-            started = time.monotonic()
-            frame = _offscreen(source)
-            if not current(frame):
-                return
-            if frame is None and method.name == 'Windows Graphics Capture':
-                # A normal desktop process can receive WGC but no PrintWindow image from
-                # an elevated game. Keep the task's frame queue and locks entirely separate.
+            if method.name == 'Windows Graphics Capture':
+                # Keep the task's frame queue and locks entirely separate.
                 from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
-                fallback = WindowsGraphicsCaptureMethod(window)
-                while current() and fallback.connected() and fallback.capture_hwnd == hwnd:
+                wgc = WindowsGraphicsCaptureMethod(window)
+                while current() and wgc.connected() and wgc.capture_hwnd == hwnd:
                     started = time.monotonic()
-                    frame = fallback.get_frame()
-                    if not current(frame) or fallback.capture_hwnd != hwnd:
+                    frame = wgc.get_frame()
+                    if not current(frame) or wgc.capture_hwnd != hwnd:
                         return
                     if frame is None or blank_frame(frame) or time.monotonic() - started > _IDLE_TIMEOUT:
                         break
                     self.observe(executor, source, frame, token, idle_revision=revision)
-                    if fallback.exit_event.wait(_IDLE_INTERVAL):
+                    if wgc.exit_event.wait(_IDLE_INTERVAL):
                         return
                 if self.session is session:
                     self._idle_retry_at = time.monotonic() + _IDLE_TIMEOUT
+                return
+            started = time.monotonic()
+            frame = _offscreen(source)
+            if not current(frame):
                 return
             if frame is None or time.monotonic() - started > _IDLE_TIMEOUT:
                 # Transient blank frames can occur during loading. Back off, then recover.
@@ -194,22 +190,55 @@ class _Preview:
                 self._idle_retry_at = time.monotonic() + _IDLE_TIMEOUT
             logging.getLogger(__name__).debug('Game thumbnail unavailable', exc_info=True)
         finally:
-            if fallback is not None:
-                fallback.close()
+            if wgc is not None:
+                wgc.close()
 
 
-def _draw_boxes(image, source_size, since):
+def _ocr_source(source, token):
+    method, hwnd, width, height = source
+    return id(method), hwnd, width, height, token
+
+
+def manual_ocr(executor, task):
+    # Flutter requests (including thumbnail polls) are serialized. A full-screen
+    # OCR call can outlast the preview lease. Bind its result to the capture
+    # source so either view can still display it when polling resumes.
+    source = _source(executor)
+    token = sensitive_capture.capture_token()
+    started = time.time()
+    executor._desktop_ocr = None
+    result = task.ocr(log=True, screenshot=True)
+    if result and source and source == _source(executor) and sensitive_capture.allows(token=token):
+        executor._desktop_ocr = _ocr_source(source, token), started
+    return result
+
+
+def framework_matches(executor, source, since, source_size=None):
     screenshot = getattr(og.ok, 'screenshot', None)
-    sx, sy = image.shape[1] / source_size[1], image.shape[0] / source_size[0]
+    h, w = source_size[:2] if source_size is not None else (source[3], source[2])
+    if min(h, w) <= 0:
+        return ()
     now = time.time()
+    matches = []
     # ok-script stores colors in RGBA and rectangles in capture coordinates.
-    for boxes, stamp, color in getattr(screenshot, 'ui_dict', {}).copy().values():
-        if stamp < since or not 0 <= now - stamp <= .8:
+    for name, (boxes, stamp, color) in getattr(screenshot, 'ui_dict', {}).copy().items():
+        if name == 'ocr' and '_desktop_ocr' in vars(executor):
+            manual = executor._desktop_ocr
+            if (not manual or manual[0] != _ocr_source(source, sensitive_capture.capture_token())
+                    or stamp < manual[1] or not 0 <= now - stamp <= 4.):
+                continue
+        elif stamp < since or not 0 <= now - stamp <= .8 or name == 'ocr_zone':
             continue
         for box in boxes:
-            p1 = round(box.x * sx), round(box.y * sy)
-            p2 = round((box.x + box.width) * sx), round((box.y + box.height) * sy)
-            cv2.rectangle(image, p1, p2, color[2::-1], 1, cv2.LINE_AA)
+            confidence = getattr(box, 'confidence', None)
+            if confidence is not None and confidence < 0:
+                continue  # ok-script also publishes input markers here.
+            rect = (box.x / w, box.y / h, (box.x + box.width) / w, (box.y + box.height) / h)
+            if rect[2] > 1814 / 1920 and rect[3] > 1059 / 1080:
+                continue
+            label = result_label(getattr(box, 'name', None) or name, confidence)
+            matches.append((rect, label, color[:3]))
+    return tuple(matches)
 
 
 def thumbnail(executor, show_boxes: bool) -> str | None:
@@ -224,15 +253,16 @@ def thumbnail(executor, show_boxes: bool) -> str | None:
         preview.latest = preview.session = preview.encoded = None
         return None
     hwnd = source[1]
-    enable_matches(hwnd if show_boxes else 0)
     preview.expire()
     preview.until = time.monotonic() + _VIEW_TIMEOUT
     session = source, sensitive_capture.capture_token()
     if preview.session != session:
+        enable_matches(0)
         preview.latest = preview.encoded = None
         preview.session = session
         preview.boxes_since = time.time()
         preview._idle_retry_at = 0.
+    enable_matches(hwnd if show_boxes else 0)
     latest = preview.latest
     idle = _idle(executor)
     if idle:
@@ -255,7 +285,8 @@ def thumbnail(executor, show_boxes: bool) -> str | None:
     if image.shape[2] == 4:
         image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
     if show_boxes:
-        _draw_boxes(image, frame.shape, preview.boxes_since)
+        from src.desktop.match_painter import paint_image
+        paint_image(image, framework_matches(executor, source, preview.boxes_since, frame.shape))
         draw_matches(image, hwnd)
     mask_uid(image)
     ok, data = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 82])
