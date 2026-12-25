@@ -50,7 +50,8 @@ if __name__ == '__main__':
     else:
         desktop = '--headless' not in sys.argv and '--task' not in sys.argv
         if desktop:
-            from src.desktop.elevation import relaunch_if_requested
+            from src.desktop.elevation import initial_setup, relaunch_if_requested
+            setup = initial_setup()
             if relaunch_if_requested():
                 raise SystemExit(0)
         import ok
@@ -61,7 +62,7 @@ if __name__ == '__main__':
         install_gpu_ocr()  # Before TaskExecutor starts its background OCR initialization.
         if desktop:
             from src.desktop.host import run
-            raise SystemExit(run(config))
+            raise SystemExit(run(config, first_setup=setup))
         application = ok.OK(config)
         try:
             application.start()

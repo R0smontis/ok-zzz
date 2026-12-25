@@ -143,3 +143,73 @@ def test_update_repair_and_rollback_skip_only_the_automatic_restart(prompt, monk
     assert 'OKZZZ_UPDATE_RESTART' not in os.environ
     assert elevation.relaunch_if_requested()
     prompt.assert_called_once()
+
+
+def test_first_setup_skips_restarts_existing_profiles_and_installer_consent(prompt, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert elevation.initial_setup() == 'admin'
+    for flag in ('--first-install-admin', '--admin-relaunch'):
+        monkeypatch.setattr(sys, 'argv', [sys.executable, flag])
+        assert elevation.initial_setup() == 'driver'
+    monkeypatch.setattr(sys, 'argv', [sys.executable, '--verify-update'])
+    assert elevation.initial_setup() is None
+    monkeypatch.setattr(sys, 'argv', [sys.executable])
+    monkeypatch.setenv('OKZZZ_UPDATE_RESTART', '1')
+    assert elevation.initial_setup() is None
+    monkeypatch.delenv('OKZZZ_UPDATE_RESTART')
+    Path('configs').mkdir()
+    Path('configs/Basic Options.json').write_text('{}')
+    assert elevation.initial_setup() is None
+    prompt.assert_not_called()
+
+
+def test_first_launch_requires_explicit_consent_and_handles_cancel(prompt):
+    from types import SimpleNamespace
+    from src.desktop.bridge import Desktop
+    desktop = object.__new__(Desktop)
+    desktop.start = SimpleNamespace(starting=False)
+    desktop.executor = SimpleNamespace(current_task=None)
+    desktop.tasks = {}
+    action = dict(action='finishSetup', enableAdmin=True)
+    assert not desktop.call(action)['restarting']
+    desktop.first_setup = 'driver'
+    assert not desktop.call(action)['restarting']
+    desktop.first_setup = 'admin'
+    assert not desktop.call(dict(action='finishSetup'))['restarting']
+    prompt.assert_not_called()
+    desktop.first_setup = 'admin'
+    prompt.side_effect = elevation.win32api.error(1223, 'ShellExecute', 'cancelled')
+    with pytest.raises(ValueError, match='未取得管理员权限'):
+        desktop.call(action)
+    assert 'runAsAdmin' not in appearance.appearance()
+    prompt.side_effect = None
+    assert desktop.call(action)['restarting']
+    assert appearance.appearance()['runAsAdmin'] is True
+    desktop.call(action)
+    assert prompt.call_count == 2
+
+
+def test_elevated_child_waits_only_for_its_previous_engine(prompt, monkeypatch):
+    assert elevation.enable_on_first_launch(from_dialog=True)
+    assert prompt.call_args.args[3] == f'--admin-relaunch {os.getpid()}'
+    previous = Mock(pid=321)
+    previous.exe.return_value = sys.executable
+    monkeypatch.setattr(elevation.psutil, 'Process', Mock(return_value=previous))
+    sys.argv.extend(['--admin-relaunch', '321'])
+    assert elevation.initial_setup() is None
+    assert not elevation.relaunch_if_requested()
+    previous.wait.assert_called_once_with(timeout=60)
+    assert sys.argv == [sys.executable]
+    assert prompt.call_count == 1
+
+
+def test_source_handoff_matches_windows_venv_host(prompt, monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, 'frozen', False)
+    host = str(tmp_path / 'python' / 'pythonw.exe')
+    previous, current = Mock(pid=321), Mock()
+    previous.exe.return_value = current.exe.return_value = host
+    monkeypatch.setattr(elevation.psutil, 'Process', Mock(side_effect=[previous, current]))
+    sys.argv.extend(['--admin-relaunch', '321'])
+    assert not elevation.relaunch_if_requested()
+    previous.wait.assert_called_once_with(timeout=60)
+    prompt.assert_not_called()

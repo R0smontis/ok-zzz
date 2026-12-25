@@ -321,13 +321,6 @@ zzz_od/application/random_play/random_play_config.py
 zzz_od/application/random_play/random_play_const.py
 zzz_od/application/random_play/random_play_factory.py
 zzz_od/application/random_play/random_play_run_record.py
-zzz_od/application/redemption_code/__init__.py
-zzz_od/application/redemption_code/redemption_code_app.py
-zzz_od/application/redemption_code/redemption_code_app_setting.py
-zzz_od/application/redemption_code/redemption_code_config.py
-zzz_od/application/redemption_code/redemption_code_const.py
-zzz_od/application/redemption_code/redemption_code_factory.py
-zzz_od/application/redemption_code/redemption_code_run_record.py
 zzz_od/application/ridu_weekly/__init__.py
 zzz_od/application/ridu_weekly/ridu_weekly_app.py
 zzz_od/application/ridu_weekly/ridu_weekly_app_factory.py
@@ -399,7 +392,6 @@ zzz_od/gui/app_setting/life_on_line_setting_flyout.py
 zzz_od/gui/app_setting/lost_void_combined_setting_interface.py
 zzz_od/gui/app_setting/notorious_hunt_setting_interface.py
 zzz_od/gui/app_setting/random_play_setting_flyout.py
-zzz_od/gui/app_setting/redemption_code_setting_interface.py
 zzz_od/gui/app_setting/shiyu_defense_setting_interface.py
 zzz_od/gui/app_setting/suibian_temple_setting_interface.py
 zzz_od/gui/app_setting/withered_domain_combined_setting_interface.py

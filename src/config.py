@@ -86,6 +86,7 @@ config = {
             'github': 'https://github.com/R0smontis/ok-zzz',
             'download': 'https://github.com/R0smontis/ok-zzz/releases',
             'faq': 'https://github.com/R0smontis/ok-zzz/issues',
+            'vigembus': 'https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0',
             'ok-script': 'https://github.com/ok-oldking/ok-script',
         }
     },
@@ -119,7 +120,6 @@ config = {
         ["src.tasks.app_tasks", "App_RandomPlay"],            # 录像店营业
         ["src.tasks.app_tasks", "App_LifeOnLine"],            # 真拿命验收
         ["src.tasks.app_tasks", "App_DriveDiscDismantle"],    # 驱动盘拆解
-        ["src.tasks.app_tasks", "App_RedemptionCode"],        # 兑换码
         # —— 校准/开发工具 ——
         ["src.tasks.app_tasks", "App_MouseSensitivityChecker"],      # 鼠标灵敏度
         ["src.tasks.app_tasks", "App_PredefinedTeamChecker"],        # 预备编队识别

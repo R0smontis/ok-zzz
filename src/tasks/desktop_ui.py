@@ -17,7 +17,7 @@ _ICONS = {
     'withered_domain': Icon.GLOBE, 'lost_void': Icon.ASTERISK,
     'world_patrol': Icon.MOVE, 'bagel': Icon.MARKET, 'suibian_temple': Icon.HOME,
     'intel_board': Icon.QUICK_NOTE, 'commission_assistant': Icon.PEOPLE, 'random_play': Icon.MOVIE,
-    'life_on_line': Icon.GAME, 'drive_disc_dismantle': Icon.BROOM, 'redemption_code': Icon.TAG,
+    'life_on_line': Icon.GAME, 'drive_disc_dismantle': Icon.BROOM,
     'AutoCombatTask': Icon.GAME, 'DodgeAssistantTriggerTask': Icon.SPEED_HIGH,
     'AutoDialogueTriggerTask': Icon.CHAT, 'OneDragonDailyTask': Icon.CALENDAR,
     'DiagnosticRecordingTask': Icon.VIDEO, 'screenshot_helper': Icon.CAMERA,

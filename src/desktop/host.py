@@ -72,7 +72,7 @@ def create_engine(config):
     return app, engine
 
 
-def run(config):
+def run(config, *, first_setup=None):
     from PySide6.QtCore import QTimer
     from src.desktop.bridge import Desktop
     exe = executable()
@@ -81,6 +81,7 @@ def run(config):
     process = bridge = None
     try:
         bridge = Desktop(engine)
+        bridge.first_setup = first_setup
         with socket.socket() as server:
             server.bind(('127.0.0.1', 0))
             server.listen(1)
@@ -90,9 +91,13 @@ def run(config):
             threading.Thread(target=_serve, args=(server, token, bridge, process, done),
                              name='FlutterUI', daemon=True).start()
             engine.start_runtime()
+            bridge.poll_monitor(launch=True)
+            monitor_timer = QTimer()
+            monitor_timer.timeout.connect(bridge.poll_monitor)
+            monitor_timer.start(500)
             timer = QTimer()
             def tick():
-                if bridge.updates.restart or done.is_set() or engine.exit_event.is_set() or process.poll() is not None:
+                if bridge.restart_for_admin or bridge.updates.restart or done.is_set() or engine.exit_event.is_set() or process.poll() is not None:
                     app.quit()
                 else:
                     bridge.hotkey()
@@ -108,4 +113,7 @@ def run(config):
             except subprocess.TimeoutExpired:
                 process.terminate()
         if bridge is not None:
+            if bridge.restart_for_admin:
+                # Never swap the executable beneath an elevated process that is taking over.
+                bridge.updates.automatic = False
             bridge.updates.close()

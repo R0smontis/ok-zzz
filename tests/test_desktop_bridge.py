@@ -14,25 +14,133 @@ from src.desktop.host import _serve
 from src.tasks.plan_model import parse_charge_plans
 
 
-def test_device_list_uses_json_booleans_for_native_window_flags():
+@pytest.fixture
+def windows_desktop():
+    from src.config import config
+
     devices = [dict(device='windows', connected=flag) for flag in (1, 0, None)]
     desktop = object.__new__(Desktop)
     desktop.manager = SimpleNamespace(config={}, get_preferred_device=lambda: devices[0],
                                       get_devices=lambda: devices, get_preferred_capture=lambda: 'WGC')
-    desktop.engine = SimpleNamespace(config={'windows': {'capture_method': ['WGC']}},
+    desktop.engine = SimpleNamespace(config=config,
                                      headless_app=SimpleNamespace(overlay_state=lambda: {'boxes': False}))
     desktop.executor = SimpleNamespace(current_task=None, paused=True)
     desktop.start = SimpleNamespace(starting=False)
+    desktop.vigem_bus = 'running'
     desktop.tasks = {}
     desktop._status_sequence = 0
+    desktop._bagel_status = ''
     desktop.updates = SimpleNamespace(status=lambda: {})
     desktop.live = None
     desktop.exporting = False
+    return desktop
 
-    status = desktop.status()
+
+def test_live_bagel_estimates_replace_each_other_and_completion_remains(windows_desktop, monkeypatch):
+    from src.runtime import logging_bridge
+    from src.runtime.status_hub import status_hub
+    poll, append = Mock(), Mock()
+    monkeypatch.setattr(status_hub, 'current', poll)
+    monkeypatch.setattr(logging_bridge, 'append_runtime_log', append)
+    windows_desktop.executor.current_task = SimpleNamespace(app_id='bagel')
+    windows_desktop.executor.trigger_tasks = []
+    for i in (1, 2):
+        poll.return_value = SimpleNamespace(sequence=i, kind='bagel_value', message=f'估值 {i}')
+        assert windows_desktop.status()['liveStatus'] == {'bagel': f'估值 {i}'}
+    append.assert_not_called()
+    poll.return_value = SimpleNamespace(sequence=3, kind='bagel_target_done', message='目标已达成')
+    assert not windows_desktop.status()['liveStatus']
+    windows_desktop.status()
+    append.assert_called_once_with('目标已达成', logging.INFO)
+
+
+def test_device_list_uses_json_booleans_for_native_window_flags(windows_desktop):
+    status = windows_desktop.status()
     current, disconnected, missing = status['devices']
     assert current['connected'] is status['connected'] is True
     assert disconnected['connected'] is missing['connected'] is False
+
+
+@pytest.mark.parametrize('saved,expected', [
+    ('windows', 'WGC'), (None, 'WGC'), ('obsolete', 'WGC'),
+    ('WGC', 'WGC'), ('BitBlt_RenderFull', 'BitBlt_RenderFull'), ('BitBlt', 'BitBlt'),
+])
+def test_capture_selection_ignores_temporary_backend(windows_desktop, saved, expected):
+    manager = windows_desktop.manager
+    manager.get_preferred_capture = lambda: saved
+    for backend, actual in [('BitBlt_True', 'BitBlt_RenderFull'), ('BitBlt_False', 'BitBlt'),
+                            ('Windows Graphics Capture', 'WGC')]:
+        manager.capture_method = SimpleNamespace(get_name=lambda: backend)
+        status = windows_desktop.status()
+        assert status['capture'] == expected
+        assert status['activeCapture'] == actual
+    manager.get_preferred_device = lambda: {'connected': False}
+    assert windows_desktop.status()['activeCapture'] == expected
+
+
+@pytest.mark.parametrize('how', ['flag', 'env', 'request'])
+def test_desktop_monitor_only_starts_on_request(windows_desktop, monkeypatch, tmp_path, how):
+    from src.live import request
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr('sys.argv', ['ok-zzz'])
+    monkeypatch.delenv(request.ENV_FLAG, raising=False)
+    client = windows_desktop
+    client.monitor = Mock()
+    client.poll_monitor(launch=True)
+    client.monitor.assert_not_called()
+    if how == 'flag':
+        monkeypatch.setattr('sys.argv', ['ok-zzz', request.LAUNCH_FLAG])
+    elif how == 'env':
+        monkeypatch.setenv(request.ENV_FLAG, '1')
+    else:
+        request.write_request(tmp_path / 'debug/live')
+    client.poll_monitor(launch=how != 'request')
+    client.poll_monitor()
+    client.monitor.assert_called_once_with('monitor')
+    assert not request.request_path(tmp_path / 'debug/live').exists()
+
+
+def test_desktop_monitor_failed_start_can_be_retried(windows_desktop, monkeypatch, tmp_path, caplog):
+    from src.live.request import write_request
+    monkeypatch.chdir(tmp_path)
+    client = windows_desktop
+    client.monitor = Mock(side_effect=[OSError('busy'), None])
+    for _ in range(2):
+        write_request(tmp_path / 'debug/live')
+        client.poll_monitor()
+    assert '实时监控启动失败' in caplog.text
+    assert client.monitor.call_count == 2
+
+
+def test_driver_recheck_after_install_preserves_active_bus(monkeypatch, windows_desktop):
+    from onedragon.base.controller.pc_button import pc_button_utils
+    from src.desktop import bridge
+
+    probe = Mock(return_value='running')
+    monkeypatch.setattr(bridge, 'vigem_bus_status', probe)
+    monkeypatch.setattr(pc_button_utils, '_VGAMEPAD_INSTALLED', False)
+    windows_desktop.vigem_bus = 'missing'
+    windows_desktop.manager.refresh = Mock()
+    assert windows_desktop.status()['vigemBus'] == 'missing'
+    probe.assert_not_called()
+    assert windows_desktop.call({'action': 'checkVigemBus'})['vigemBus'] == 'running'
+    assert pc_button_utils._VGAMEPAD_INSTALLED is None
+    windows_desktop.manager.refresh.assert_not_called()
+    monkeypatch.setattr(pc_button_utils, '_VGAMEPAD_INSTALLED', True)
+    windows_desktop.call({'action': 'refresh'})
+    assert pc_button_utils._VGAMEPAD_INSTALLED is True
+    windows_desktop.manager.refresh.assert_called_once()
+    assert probe.call_count == 2
+
+
+def test_driver_link_opens_official_release_on_request_only(monkeypatch, windows_desktop):
+    opened = Mock()
+    monkeypatch.setattr('os.startfile', opened)
+    windows_desktop.vigem_bus = 'missing'
+    windows_desktop.status()
+    opened.assert_not_called()
+    windows_desktop.call({'action': 'link', 'id': 'vigembus'})
+    opened.assert_called_once_with('https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0')
 
 
 def test_appearance_preserves_existing_qt_preferences(monkeypatch, tmp_path):
@@ -179,7 +287,7 @@ def test_map_choices_have_default_routes():
 
 def test_local_channel_requires_token_and_survives_validation_errors():
     bridge = Mock()
-    bridge.call.side_effect = [ValueError('选项无效'), {'name': '一条龙日常'}]
+    bridge.call.side_effect = [ValueError('选项无效'), {'name': '序列任务'}]
     done = threading.Event()
     with socket.socket() as server:
         server.bind(('127.0.0.1', 0))
@@ -195,10 +303,25 @@ def test_local_channel_requires_token_and_survives_validation_errors():
         with socket.create_connection(address, timeout=3) as client, client.makefile('rb') as reader:
             client.sendall(b'token\n{"action":"save"}\n{"action":"init"}\n')
             assert json.loads(reader.readline()) == {'error': '选项无效'}
-            assert json.loads(reader.readline())['value']['name'] == '一条龙日常'
+            assert json.loads(reader.readline())['value']['name'] == '序列任务'
         assert done.wait(3)
         worker.join(3)
         assert not worker.is_alive()
+
+
+def test_normal_window_close_does_not_create_incident(monkeypatch, caplog):
+    from src.tasks import error_report_ui
+    record = Mock()
+    monkeypatch.setattr(error_report_ui, 'record_notification', record)
+    desktop = object.__new__(Desktop)
+    desktop.executor = Mock(current_task=None, paused=True)
+    with caplog.at_level(logging.INFO, logger='ok'):
+        desktop.notify('Game Exited', error=True)
+        assert caplog.records[-1].levelno == logging.INFO
+        desktop.executor = Mock(current_task=object(), paused=False)
+        desktop.notify('Game Exited', error=True)
+        assert caplog.records[-1].levelno == logging.WARNING
+    record.assert_not_called()
 
 
 def test_error_is_logged_locally_without_a_notification_feed(monkeypatch, caplog):
@@ -256,3 +379,41 @@ def test_daily_details_read_current_account_without_creating_editors(monkeypatch
     read.reset_mock()
     assert desktop.init()['dailyDetails'] == {}
     read.assert_called_once_with('daily_signin', instance_idx=3)
+
+
+def test_binding_a_shortcut_does_not_toggle_the_assistant(windows_desktop, monkeypatch):
+    import win32api
+    state = Mock(return_value=0)
+    monkeypatch.setattr(win32api, 'GetAsyncKeyState', state)
+    client = windows_desktop
+    client.down = False
+    client.options = {'Basic Options': (None, {'Start/Stop': 'F9'})}
+    client.toggle = Mock()
+    client.call(dict(action='keyBinding', active=True))
+    client.hotkey()
+    state.return_value = 0x8000
+    client.hotkey()
+    client.call(dict(action='keyBinding', active=False))
+    client.hotkey()
+    client.toggle.assert_not_called()
+    state.return_value = 0
+    client.hotkey()
+    state.return_value = 0x8000
+    client.hotkey()
+    client.toggle.assert_called_once()
+
+
+def test_inline_save_returns_only_the_shared_task_and_preserves_invalid_inputs(windows_desktop):
+    client = windows_desktop
+    task = SimpleNamespace(config={'number': 1}, default_config={'number': 1}, config_type={},
+                           name='数字', app_id='demo', first_run_alert=None, running=False)
+    client.tasks = {'SimpleNamespace': task}
+    client.executor.trigger_tasks = []
+    client.init = Mock(side_effect=AssertionError('no full model reload'))
+    request = dict(action='save', scope='task', id='SimpleNamespace', partial=True)
+    result = client.call(dict(request, values={'number': 5}))
+    assert list(result) == ['savedTask']
+    assert result['savedTask']['fields'][0]['value'] == 5
+    with pytest.raises(ValueError):
+        client.call(dict(request, values={'number': ''}))
+    assert task.config['number'] == 5

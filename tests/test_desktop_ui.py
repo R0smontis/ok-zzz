@@ -112,7 +112,7 @@ def test_start_controls_wrap_without_changing_device_selection(desktop, monkeypa
     assert page.view.width() == page.viewport().width()
     og.executor.connected = og.executor.can_capture = lambda: True
     og.executor.active_trigger_task_count = lambda: 0
-    og.executor.current_task = SimpleNamespace(enabled=True, name='一条龙日常' * 20)
+    og.executor.current_task = SimpleNamespace(enabled=True, name='序列任务' * 20)
     log_y = page.log_view.y()
     for _ in range(2):
         page.start_card.update_status()
@@ -172,7 +172,8 @@ def test_log_batch_follow_scroll_history_and_redaction(desktop):
         assert model.index(0, 0).data() == time.strftime('%H:%M:%S', time.localtime(1700000000))
         assert model.index(50, 1).data() == '警告' and model.index(51, 1).data() == '错误'
         assert 'PRIVATE_TOKEN' not in model.index(50, 2).data()
-        assert '123456789' not in model.index(50, 2).data(Qt.ToolTipRole)
+        assert '123456789' not in model.index(50, 2).data()
+        assert model.index(50, 2).data(Qt.ToolTipRole) is None
         assert bar.value() == bar.maximum() > 0
         emit('末尾')
         view.refresh()
@@ -307,7 +308,7 @@ def test_task_list_keeps_all_cards_and_stop_button_visible(desktop):
 
 
 def test_daily_table_fits_expanded_card_and_counts_selection(desktop):
-    page = desktop(OneDragonDailyTask, group='一条龙日常')
+    page = desktop(OneDragonDailyTask, group='序列任务')
     QTest.qWait(250)
     card, = page.card_widgets
     daily = card.config_widget_by_key['启用应用']

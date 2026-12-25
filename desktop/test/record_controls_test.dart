@@ -68,7 +68,7 @@ Future<void> tap(WidgetTester tester, String label) async {
 }
 
 Future<void> selectPolicy(WidgetTester tester, String label) async {
-  await tester.tap(find.byType(ComboBox<int>));
+  await tester.tap(find.byType(ChoiceMenu));
   await tester.pumpAndSettle();
   await tap(tester, label);
   expect(find.text(label).hitTestable(), findsOneWidget);
@@ -94,7 +94,11 @@ void main() {
     await tap(tester, '重置次数');
     expect(find.textContaining('「体力刷本」的计划次数'), findsOneWidget);
     await tap(tester, '取消');
-    expect(calls, isEmpty);
+    expect(calls.map((m) => m['values']), [
+      {daily: true, each: false},
+      {daily: false, each: false},
+    ]);
+    calls.clear();
     expect(find.text('已重置计划次数'), findsNothing);
     await tap(tester, '重置次数');
     await tap(tester, '确认');
@@ -104,13 +108,7 @@ void main() {
       'confirmed': true,
     });
     expect(find.text('已重置计划次数'), findsOneWidget);
-    await tap(tester, '保存');
-    expect(calls.last, {
-      'action': 'save',
-      'scope': 'task',
-      'id': 'App_ChargePlan',
-      'values': {daily: false, each: false},
-    });
+    expect(find.text('保存'), findsNothing);
   });
 
   testWidgets('Daily and per-run policies save complementary flags', (
@@ -118,13 +116,13 @@ void main() {
   ) async {
     final calls = await openEditor(tester, everyDay: false);
     await selectPolicy(tester, '每日刷新');
-    await tap(tester, '保存');
+    expect(find.text('保存'), findsNothing);
     expect(calls.single['values'], {daily: true, each: false});
     await tester.pumpWidget(const SizedBox());
     final reverse = await openEditor(tester, everyRun: false);
     await selectPolicy(tester, '每次运行');
     expect(find.text('重置今日'), findsNothing);
-    await tap(tester, '保存');
+    expect(find.text('保存'), findsNothing);
     expect(reverse.single['values'], {daily: false, each: true});
   });
 
@@ -146,11 +144,11 @@ void main() {
         plan,
       ],
     );
-    await tester.tap(find.byIcon(WindowsIcons.delete).first);
-    await tester.pumpAndSettle();
     await tap(tester, '重置次数');
     await tap(tester, '确认');
-    await tap(tester, '保存');
+    await tester.tap(find.byIcon(WindowsIcons.delete).first);
+    await tester.pumpAndSettle();
+    expect(calls.map((m) => m['action']), ['resetToday', 'save']);
     expect(jsonDecode(calls.last['values']['plan_list']), [
       {...plan, 'run_times': 0, 'fallback_single_runs': 0},
     ]);

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""一条龙日常任务（ok-ww DailyTask 式组织）。
+"""序列任务（ok-ww DailyTask 式组织）。
 
 按用户编排的顺序将勾选项写回应用组配置，交给一条龙队列执行。
 启动游戏和关闭游戏只在整个队列的首尾各执行一次。已完成的一次性日常跳过，
@@ -18,19 +18,21 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = "一条龙日常"
+        self.name = "序列任务"
         from qfluentwidgets import FluentIcon
-        self.group_name = '一条龙日常'
+        self.group_name = '序列任务'
         self.group_icon = FluentIcon.CALENDAR
         self.default_expanded = True
+        self._pending_run = None
         self.description = '按下方编排顺序执行已勾选应用；可编辑各应用设置，已完成日常自动跳过，领奖项目每次检查'
         self.default_config = {
-            '启用应用': ['兑换码', '邮件', '每日签到', '录像店营业', '咖啡店',
+            '启用应用': ['邮件', '每日签到', '录像店营业', '咖啡店',
                        '体力刷本', '活跃度奖励', '丽都城募', '丽都周纪 (领奖励)'],
             '启动游戏': True,
             '关闭游戏': False,
             '结束后': '无',  # Keep this hidden key until post_init can migrate older profiles.
             '执行顺序': self._all_app_names(),
+            '已移除应用': [],
         }
         self.config_type.update({
             '启用应用': {
@@ -38,11 +40,20 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
                 'options': self._all_app_names(),
             },
             '执行顺序': {'hidden': True},
+            '已移除应用': {'hidden': True},
             '结束后': {'hidden': True},
         })
 
     def post_init(self):
         super().post_init()
+        # Keep valid selections in older profiles even when a task was retired.
+        choices = self._all_app_names()
+        for key in ('启用应用', '执行顺序', '已移除应用'):
+            names = self.config.get(key)
+            if isinstance(names, list):
+                valid = list(dict.fromkeys(item for item in names if item in choices))
+                if valid != names:
+                    self.config[key] = valid
         if self.config.get('结束后') == '关闭游戏':
             self.config['关闭游戏'] = True
         if self.config.get('结束后') != '无':
@@ -66,11 +77,41 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
                                  a.get('priority') or 0, a['app_id']))
         return [a['app_name'] for a in apps]
 
+    def selected_names(self, mode=None, name=None):
+        """Resolve a one-off request from the saved order, never a client-supplied queue."""
+        choices = self._all_app_names()
+        visible = set(choices).difference(self.config.get('已移除应用') or [])
+        order = dict.fromkeys([*(self.config.get('执行顺序') or []), *choices])
+        names = [item for item in order if item in visible]
+        if mode is not None or name is not None:
+            if mode not in ('single', 'from') or name not in names:
+                raise ValueError('任务不存在或已移除')
+            if mode == 'single':
+                return [name]
+            names = names[names.index(name):]
+        enabled = set(self.config.get('启用应用') or [])
+        return [item for item in names if item in enabled]
+
+    def prepare_run(self, mode=None, name=None):
+        self._pending_run = None
+        names = self.selected_names(mode, name)
+        if not names:
+            raise ValueError('请先勾选要执行的任务')
+        if mode:
+            self._pending_run = mode, names
+
+    def cancel_pending_run(self):
+        self._pending_run = None
+
+    def disable(self):
+        self.cancel_pending_run()
+        super().disable()
+
     def _sync_group_config(self, instance_idx=None) -> int:
         """把 UI 勾选写回应用组配置（app_id↔中文名映射）。"""
         from zzz_od.application.app_options_data import APP_OPTIONS
         id2name = {a['app_id']: a['app_name'] for a in APP_OPTIONS if 'app_id' in a}
-        enabled_names = set(self.config.get('启用应用') or []) - {'通知'}
+        enabled_names = set(self.selected_names())
         ordered_names = list(dict.fromkeys([*(self.config.get('执行顺序') or []), *self._all_app_names()]))
         if instance_idx is None:
             instance_idx = self.ctx.current_instance_idx
@@ -92,18 +133,32 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
     """Set by live debug for one run: run this application id instead of the 一条龙 queue."""
 
     def run_single_application(self, app_id):
+        from onedragon.base.operation.application.application_run_context import RunFinishReason
         ctx = self.ctx
-        if app_id not in ctx.run_context.get_application_name_map():
+        names = ctx.run_context.get_application_name_map()
+        if app_id not in names:
             raise ValueError(f'未知应用：{app_id}')
+        name = names[app_id]
+        self.queue_total = 1
+        self.log_info(f'单独运行 {name}')
         with application_inputs(self):
             ctx.init_for_application()
             run_result = ctx.run_context.run_application(app_id, instance_idx=ctx.current_instance_idx)
         result = ctx.run_context.last_application_result
-        detail = getattr(result, 'status', None) or str(run_result.finish_reason)
-        self.info['执行结果'] = f'{app_id}：{detail}'
-        self.log_info(f'单独运行 {app_id}：{run_result.finish_reason} {detail}')
+        reason = run_result.finish_reason
+        if reason == RunFinishReason.STOPPED:
+            self.info['执行结果'] = f'{name}：已停止'
+            return
+        if reason != RunFinishReason.COMPLETED:
+            detail = '未能启动' if reason == RunFinishReason.NOT_STARTED else getattr(result, 'status', None) or '执行失败'
+            self.info['执行结果'] = f'失败：{name} · {detail}'
+            raise RuntimeError(f'{name}：{detail}')
+        self.queue_completed = 1
+        self.info['执行结果'] = f'{name}：{getattr(result, "status", None) or "已完成"}'
+        self.log_info(self.info['执行结果'])
 
     def run(self):
+        request, self._pending_run = self._pending_run, None
         self.queue_total = self.queue_completed = 0
         ctx = self.ctx
         self.stop_battle_triggers()
@@ -113,15 +168,18 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
             finally:
                 self.live_application = None
         from zzz_od.application.app_options_data import APP_OPTIONS
-        enabled_names = set(self.config.get('启用应用') or []) - {'通知'}
-        enabled = {app['app_id'] for app in APP_OPTIONS if app.get('app_name') in enabled_names}
+        mode, names = request if request else (None, self.selected_names())
+        ids = {app['app_name']: app['app_id'] for app in APP_OPTIONS if app.get('app_id')}
+        enabled = tuple(ids[name] for name in names)
         if not enabled:
             self.info['执行结果'] = '未启用任何日常应用'
-            self.log_error('一条龙未启动：请先勾选要执行的日常应用', notify=True)
+            self.log_error('一条龙未启动：请先勾选要执行的任务', notify=True)
             raise ValueError('未启用任何日常应用')
         for task in self.get_tasks():
             if task is not self and getattr(task, 'app_id', None) in enabled:
                 task.apply_options()
+        if mode == 'single':
+            return self.run_single_application(enabled[0])
         from onedragon.base.config.one_dragon_config import InstanceRun
         if ctx.one_dragon_config.instance_run == InstanceRun.CURRENT.value.value:
             instances = [ctx.one_dragon_config.current_active_instance]
@@ -130,14 +188,24 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
         if not instances or any(instance is None for instance in instances):
             self.info['执行结果'] = '未选择运行账号'
             raise ValueError('一条龙未启动：未选择运行账号')
-        self.queue_total = sum(self._sync_group_config(instance.idx) for instance in instances)
+        if mode == 'from':
+            self.queue_total = len(enabled) * len(instances)
+            for instance in instances:
+                self.log_info(f'账号 {instance.idx:02d} 一条龙执行顺序：' + ' → '.join(names))
+        else:
+            self.queue_total = sum(self._sync_group_config(instance.idx) for instance in instances)
         self.queue_total += int(self.allow_game_launch) + int(self.close_after_daily)
         # The start controller has already connected or launched the selected game.
         if self.allow_game_launch:
             self.queue_completed = 1
             self.log_info('启动游戏 · 游戏已连接')
         with application_inputs(self):
-            return self._run_application()
+            # Partial runs must not overwrite the saved group for any account.
+            ctx.run_context.daily_app_ids = enabled if mode == 'from' else None
+            try:
+                return self._run_application()
+            finally:
+                ctx.run_context.daily_app_ids = None
 
     def _run_application(self):
         ctx = self.ctx

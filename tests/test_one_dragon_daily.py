@@ -105,6 +105,22 @@ def test_daily_group_preserves_order_and_runs_each_saved_project_at_most_once(da
     factories['coffee'].create_application.return_value.execute.assert_not_called()
 
 
+@pytest.mark.parametrize('with_mail', [False, True])
+def test_empty_charge_plan_skips_only_that_item_and_preserves_record(daily_context, with_mail):
+    ctx, factories = daily_context
+    app = queue(ctx)
+    app._group_app_list = lambda: [('charge_plan', True), ('email', with_mail)]
+    charge = SimpleNamespace(op_name='体力刷本', config=SimpleNamespace(plan_list=[]), execute=Mock())
+    ctx.run_context.get_application = Mock(side_effect=[charge, factories['email'].create_application.return_value])
+    ctx.run_context.get_run_record = Mock(return_value=None)
+    drain_account(app)
+    result = app.finish()
+    assert result.is_success and '未配置体力计划' in result.status and '跳过 1 项' in result.status
+    assert app._executed_app_count == app._success_app_count == int(with_mail)
+    assert not charge.execute.called
+    assert all(call.args[0] != 'charge_plan' for call in ctx.run_context.get_run_record.call_args_list)
+
+
 def test_unselected_or_disabled_queue_is_not_success(daily_context):
     ctx,_=daily_context
     app=queue(ctx)
@@ -351,3 +367,123 @@ def test_daily_launch_and_close_wrap_the_whole_queue_once(
     closed = close and reason == RunFinishReason.COMPLETED
     assert task.queue_completed == 4 + start + closed
     assert ctx.controller.close_game.call_count == int(closed and hwnd is not None)
+
+
+@pytest.mark.parametrize('reason', [RunFinishReason.COMPLETED, RunFinishReason.STOPPED, RunFinishReason.FAILED])
+def test_from_here_is_one_run_only_on_every_account(daily_context, task_factory, monkeypatch, reason):
+    ctx, factories = daily_context
+    task = task_factory(OneDragonDailyTask, ctx)
+    task.config.update({'启用应用': ['邮件', '咖啡店'], '执行顺序': ['咖啡店', '每日签到', '邮件'],
+                        '关闭游戏': True, '启动游戏': False})
+    monkeypatch.setattr('src.tasks.daily_task.application_inputs', lambda _: nullcontext())
+    for idx in (1, 2):
+        task._sync_group_config(idx)
+    before = [ctx.run_context.get_group_app_ids(idx) for idx in (1, 2)]
+    assert before == [[('coffee', True), ('email', True)]] * 2
+
+    def run(app_id, instance_idx):
+        assert app_id == 'one_dragon'
+        app = queue(ctx)
+        for _ in range(2):
+            app.switch_instance()
+            assert app._group_app_list() == [('email', True)]
+            drain_account(app)
+        return SimpleNamespace(finish_reason=reason)
+
+    monkeypatch.setattr(ctx.run_context, 'run_application', run)
+    task.prepare_run('from', '每日签到')
+    with pytest.raises(RuntimeError, match='一条龙运行失败') if reason == RunFinishReason.FAILED else nullcontext():
+        task.run()
+    assert task.queue_total == 3
+    assert task.queue_completed == 2 + (reason == RunFinishReason.COMPLETED)
+    assert ctx.controller.close_game.call_count == int(reason == RunFinishReason.COMPLETED)
+    assert factories['email'].create_application.return_value.execute.call_count == 2
+    factories['coffee'].create_application.return_value.execute.assert_not_called()
+    assert ctx.run_context.daily_app_ids is None
+    assert before == [ctx.run_context.get_group_app_ids(idx) for idx in (1, 2)]
+    assert task.config['启用应用'] == ['邮件', '咖啡店']
+    assert task.config['执行顺序'] == ['咖啡店', '每日签到', '邮件']
+    monkeypatch.setattr(task, '_run_application', lambda: queue(ctx)._group_app_list())
+    assert task.run() == before[0]
+
+
+@pytest.mark.parametrize('reason', [RunFinishReason.COMPLETED, RunFinishReason.STOPPED, RunFinishReason.FAILED,
+                                    RunFinishReason.NOT_STARTED])
+def test_single_unchecked_daily_uses_current_account_without_closing(daily_context, task_factory, monkeypatch, reason):
+    ctx, _ = daily_context
+    ctx.current_instance_idx = 2
+    task = task_factory(OneDragonDailyTask, ctx)
+    task.config.update({'启用应用': [], '关闭游戏': True})
+    monkeypatch.setattr('src.tasks.daily_task.application_inputs', lambda _: nullcontext())
+    run = Mock(return_value=SimpleNamespace(finish_reason=reason))
+    monkeypatch.setattr(ctx.run_context, 'run_application', run)
+    task.prepare_run('single', '咖啡店')
+    failure = reason in (RunFinishReason.FAILED, RunFinishReason.NOT_STARTED)
+    with pytest.raises(RuntimeError, match='咖啡店') if failure else nullcontext():
+        task.run()
+    run.assert_called_once_with('coffee', instance_idx=2)
+    assert task.queue_total == 1 and task.queue_completed == int(reason == RunFinishReason.COMPLETED)
+    ctx.controller.close_game.assert_not_called()
+    assert task.config['启用应用'] == []
+    with pytest.raises(ValueError, match='请先勾选'):
+        task.prepare_run()
+
+
+def test_removed_daily_items_stay_out_of_full_and_partial_runs(task_factory, daily_context):
+    from src.desktop.forms import save
+    ctx, _ = daily_context
+    task = task_factory(OneDragonDailyTask, ctx)
+    task.config.update({'启用应用': ['邮件', '兑换码', '咖啡店', '邮件'],
+                        '执行顺序': ['兑换码', '邮件', '咖啡店', '已退役']})
+    task.post_init()
+    assert task.config['执行顺序'] == task.config['启用应用'] == ['邮件', '咖啡店']
+    for invalid in [['邮件', '邮件'], ['启动游戏'], ['未知'], [{}]]:
+        with pytest.raises(ValueError):
+            save(task, task.config, {'已移除应用': invalid})
+    save(task, task.config, {'已移除应用': ['咖啡店']})
+    assert task.selected_names() == ['邮件']
+    task._sync_group_config()
+    assert ctx.run_context.get_group_app_ids(1) == [('email', True), ('coffee', False)]
+    for mode, name in [('single', '咖啡店'), ('from', '咖啡店'), ('other', '邮件'), ('single', '关闭游戏'),
+                       ('from', '录像店营业'), (None, '邮件')]:
+        with pytest.raises(ValueError):
+            task.prepare_run(mode, name)
+    save(task, task.config, {'已移除应用': [], '启用应用': ['邮件']})
+    assert task.selected_names('single', '咖啡店') == ['咖啡店']
+    assert task.selected_names() == ['邮件']
+
+
+def test_desktop_row_start_is_scoped_and_cleared_on_errors(daily_context, task_factory):
+    from src.desktop.bridge import Desktop, DAILY
+    ctx, _ = daily_context
+    task = task_factory(OneDragonDailyTask, ctx)
+    task.config['启用应用'] = ['邮件']
+    bridge = object.__new__(Desktop)
+    bridge.tasks = {DAILY: task}
+    bridge.start = Mock(starting=False)
+    bridge.executor = Mock(trigger_tasks=[])
+    bridge.init = Mock(return_value={})
+    bridge.notify = Mock()
+    start = dict(action='start', id=DAILY, confirmed=True)
+    msg = dict(start, mode='single', name='咖啡店')
+    bridge.start.start.side_effect = RuntimeError('连接失败')
+    with pytest.raises(RuntimeError):
+        bridge.call(msg)
+    assert task._pending_run is None
+    bridge.start.start.side_effect = None
+    bridge.call(msg)
+    assert task._pending_run == ('single', ['咖啡店'])
+    bridge._start_result(True, '启动失败')
+    assert task._pending_run is None
+    bridge.call(dict(start, mode='from', name='邮件'))
+    assert task._pending_run == ('from', ['邮件'])
+    task._enabled = True
+    with pytest.raises(ValueError, match='排队'):
+        bridge.call(msg)
+    assert task._pending_run == ('from', ['邮件'])
+    task.disable()
+    assert task._pending_run is None
+    bridge.call(start)
+    assert task._pending_run is None
+    with pytest.raises(ValueError, match='仅序列任务'):
+        bridge.task_command(Mock(first_run_alert=None), 'start', True, mode='single', name='邮件')

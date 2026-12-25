@@ -30,7 +30,6 @@ Future<bool> _confirmReset(
   BuildContext context,
   String name,
   String period, {
-  bool direct = false,
   bool counts = false,
 }) {
   final weekly = period == 'week';
@@ -48,11 +47,10 @@ Future<bool> _confirmReset(
       : 'daily record';
   return ask(
     context,
-    direct ? title : label,
+    label,
     _english(context)
         ? 'Reset the local $enTarget for $title on the current account? This cannot be undone.'
         : '确认重置当前账号「$title」$target？此操作无法撤销。',
-    confirmLabel: direct ? label : null,
   );
 }
 
@@ -106,15 +104,17 @@ extension _RecordControls on _Editor {
           child: Text(
             _msg(
               context,
-              resetPeriod == null
+              draft.resetPeriod == null
                   ? '本地记录'
-                  : resetPeriod == 'week'
+                  : draft.resetPeriod == 'week'
                   ? '已重置本周状态'
                   : countsOnly
                   ? '已重置计划次数'
                   : '已重置今日状态',
             ),
-            style: TextStyle(color: resetPeriod == null ? null : ink(context)),
+            style: TextStyle(
+              color: draft.resetPeriod == null ? null : ink(context),
+            ),
           ),
         ),
         for (final period in periods)

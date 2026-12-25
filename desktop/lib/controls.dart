@@ -329,34 +329,167 @@ Widget choice(
             if (selected < 0) placeholder,
           ], maxWidth),
       height: _controlHeight,
-      child: ComboBox<int>(
-        isExpanded: true,
-        popupConstraints: const BoxConstraints(maxHeight: 340),
-        placeholder: Text(
-          placeholder,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        value: selected == -1 ? null : selected,
-        items: [
-          for (int i = 0; i < items.length; i++)
-            ComboBoxItem(
-              value: i,
-              child: Text(
-                labels[i],
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-        ],
+      child: ChoiceMenu(
+        labels: labels,
+        selected: selected,
+        placeholder: placeholder,
         onChanged: onChanged == null
             ? null
-            : (i) {
-                if (i != null) onChanged(items[i]['value']);
-              },
+            : (i) => onChanged(items[i]['value']),
       ),
     ),
   );
+}
+
+// A tap outside dismisses the old popup and reaches the next control in the
+// same gesture. A modal ComboBox barrier used to swallow that tap.
+class ChoiceMenu extends StatefulWidget {
+  const ChoiceMenu({
+    super.key,
+    required this.labels,
+    required this.selected,
+    required this.placeholder,
+    required this.onChanged,
+  });
+  final List<String> labels;
+  final int selected;
+  final String placeholder;
+  final ValueChanged<int>? onChanged;
+
+  @override
+  State<ChoiceMenu> createState() => _ChoiceMenuState();
+}
+
+class _ChoiceMenuState extends State<ChoiceMenu> {
+  final button = FocusNode();
+  final current = FocusNode();
+
+  @override
+  void dispose() {
+    button.dispose();
+    current.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = FluentTheme.of(context);
+    final enabled = widget.onChanged != null && widget.labels.isNotEmpty;
+    final label = widget.selected < 0
+        ? widget.placeholder
+        : widget.labels[widget.selected];
+    final width = _choiceWidth(context, widget.labels, 360);
+    final normal = material.MenuItemButton.styleFrom(
+      foregroundColor: theme.typography.body!.color,
+      textStyle: theme.typography.body,
+      padding: EdgeInsets.zero,
+      visualDensity: material.VisualDensity.standard,
+      minimumSize: const Size(0, 38),
+      tapTargetSize: material.MaterialTapTargetSize.shrinkWrap,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+    );
+    return LayoutBuilder(
+      builder: (context, box) => material.MenuAnchor(
+        childFocusNode: button,
+        consumeOutsideTap: false,
+        onOpen: () => WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || current.context == null) return;
+          current.requestFocus();
+          Scrollable.ensureVisible(current.context!, alignment: .5);
+        }),
+        style: material.MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(
+            theme.scaffoldBackgroundColor,
+          ),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          minimumSize: WidgetStatePropertyAll(Size(box.maxWidth, 0)),
+          maximumSize: WidgetStatePropertyAll(
+            Size(width < box.maxWidth ? box.maxWidth : width, 340),
+          ),
+          padding: const WidgetStatePropertyAll(EdgeInsets.all(4)),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
+          ),
+        ),
+        menuChildren: [
+          for (var i = 0; i < widget.labels.length; i++)
+            material.MenuItemButton(
+              focusNode: i == (widget.selected < 0 ? 0 : widget.selected)
+                  ? current
+                  : null,
+              style: widget.selected == i
+                  ? normal.copyWith(
+                      backgroundColor: WidgetStatePropertyAll(
+                        ink(context).withValues(alpha: .12),
+                      ),
+                    )
+                  : normal,
+              onPressed: enabled ? () => widget.onChanged!(i) : null,
+              child: SizedBox(
+                width: (box.maxWidth > width ? box.maxWidth : width) - 8,
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 14,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: widget.selected == i
+                            ? Container(
+                                key: const ValueKey('choice-selected-bar'),
+                                height: 18,
+                                width: 3,
+                                decoration: BoxDecoration(
+                                  color: ink(context),
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
+                              )
+                            : null,
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        widget.labels[i],
+                        textAlign: TextAlign.start,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    gap(12),
+                  ],
+                ),
+              ),
+            ),
+        ],
+        builder: (context, menu, _) => Semantics(
+          expanded: menu.isOpen,
+          child: Button(
+            focusNode: button,
+            onPressed: !enabled
+                ? null
+                : () => menu.isOpen ? menu.close() : menu.open(),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    label,
+                    textAlign: TextAlign.start,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                gap(6),
+                glyph(
+                  WindowsIcons.chevron_down,
+                  size: 10,
+                  color: muted(context),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 Data field(Data item, String key) =>
@@ -397,11 +530,12 @@ Future<T?> _showPanel<T>({
   required WidgetBuilder builder,
 }) {
   // The navigator also covers the sidebar. Inset only the panel, not its barrier.
-  final pane = context
-      .getInheritedWidgetOfExactType<_DesktopScope>()
-      ?.paneWidth;
+  final scope = context.getInheritedWidgetOfExactType<_DesktopScope>();
+  final pane = scope?.paneWidth;
+  final caption = scope?.showCaption == true ? _captionHeight : 0.0;
   return showDialog<T>(
     context: context,
+    barrierDismissible: true,
     builder: builder,
     transitionDuration: MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
@@ -423,7 +557,7 @@ Future<T?> _showPanel<T>({
         child: panel,
         builder: (c, inset, body) => Padding(
           key: const ValueKey('panel-inset'),
-          padding: EdgeInsets.only(left: inset),
+          padding: EdgeInsets.only(left: inset, top: caption),
           child: body,
         ),
       );

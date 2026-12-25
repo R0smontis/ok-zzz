@@ -18,7 +18,7 @@ def validate_hotkey(key, value):
                  or value.startswith('numpad_') and len(value) == 8 and value[-1].isdigit())
         if valid:
             return True, None
-    return False, '按键无效，请使用单个字符、shift、space、mouse_left 等按键名称'
+    return False, '按键无效，请重新选择键盘键或鼠标键'
 
 
 def sync_hotkeys(settings, game_config):

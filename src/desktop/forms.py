@@ -33,7 +33,7 @@ def fields(owner, values):
         schema = (owner.config_type or {}).get(key) or {}
         if not isinstance(schema, dict):
             schema = {}
-        if schema.get('hidden') and key != '执行顺序':
+        if schema.get('hidden') and key not in ('执行顺序', '已移除应用'):
             continue
         options = schema.get('options') or []
         labels = schema.get('option_labels') or {}
@@ -60,6 +60,9 @@ def save(owner, values, changes, *, apply=False):
         for key, choices in bagel_choices({**values, **changes}).items():
             if key in allowed:
                 allowed[key]['choices'] = choices
+                if (choices and ('map' in changes or 'mode' in changes) and key not in changes
+                        and not any(option['value'] == values.get(key) for option in choices)):
+                    changes[key] = choices[0]['value']
     for key, value in changes.items():
         field = allowed.get(key)
         if field is None:
@@ -70,6 +73,10 @@ def save(owner, values, changes, *, apply=False):
                 changes[key] = float(value)
             else:
                 raise ValueError(f"{field['label']} 的格式错误")
+        if key in ('启用应用', '执行顺序', '已移除应用') and allowed.get('启用应用', {}).get('type') == 'daily_plan':
+            options = [item['value'] for item in allowed['启用应用']['choices']]
+            if any(name not in options for name in value) or len(set(value)) != len(value):
+                raise ValueError('日常任务无效或重复')
         if field['choices'] and field['type'] == 'drop_down':
             if value not in [choice['value'] for choice in field['choices']]:
                 raise ValueError(f"{field['label']} 的选项无效")
@@ -173,5 +180,6 @@ class RouteEditor:
         chosen.update(changes)
         if any(v not in self.refs.get(k, {}) for k, v in chosen.items()):
             raise ValueError('请重新选择不可用的路线或关闭对应出生点')
-        self.store.save_map_routes(self.map_id, {k: self.refs[k][v] for k, v in chosen.items()},
-                                   previous=self.previous, require_extract=self.require_extract)
+        selected = {k: self.refs[k][v] for k, v in chosen.items()}
+        self.store.save_map_routes(self.map_id, selected, previous=self.previous, require_extract=self.require_extract)
+        self.previous = selected

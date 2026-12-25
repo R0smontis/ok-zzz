@@ -5,7 +5,22 @@ import 'dart:ui' as ui show Image;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:flutter/gestures.dart' show kDoubleTapTimeout, kPrimaryButton;
+import 'package:flutter/gestures.dart'
+    show
+        DragStartBehavior,
+        PointerDeviceKind,
+        PointerScrollEvent,
+        PointerSignalEvent,
+        kDoubleTapTimeout,
+        kPrimaryButton;
+import 'package:material_ui/material_ui.dart'
+    as material
+    show
+        MenuAnchor,
+        MenuItemButton,
+        MenuStyle,
+        MaterialTapTargetSize,
+        VisualDensity;
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart'
     show
@@ -20,6 +35,7 @@ import 'package:flutter/services.dart'
 import 'channel.dart';
 
 part 'controls.dart';
+part 'scroll_edge.dart';
 part 'window_caption.dart';
 part 'pages.dart';
 part 'guide.dart';
@@ -31,6 +47,8 @@ part 'messages.dart';
 part 'editor.dart';
 part 'record_controls.dart';
 part 'settings.dart';
+part 'first_setup.dart';
+part 'key_binding.dart';
 
 const _dialogTheme = ContentDialogThemeData(
   titleStyle: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
@@ -85,6 +103,7 @@ class _DesktopApp extends State<DesktopApp> {
   @override
   Widget build(BuildContext context) => FluentApp(
     debugShowCheckedModeBanner: false,
+    scrollBehavior: const _DesktopScrollBehavior(),
     title: 'ok-zzz',
     locale: language == 'Auto'
         ? null
@@ -122,16 +141,17 @@ class _DesktopApp extends State<DesktopApp> {
     builder: (context, child) => _DesktopScope(
       paneWidth,
       (language == 'Auto' ? Platform.localeName : language).startsWith('en'),
-      child: widget.showCaption
-          ? Column(
-              children: [
-                const _WindowCaption(),
-                Expanded(child: child!),
-              ],
-            )
-          : child!,
+      showCaption: widget.showCaption,
+      child: child!,
     ),
-    home: Shell(request: widget.request, onAppearance: setAppearance),
+    home: Column(
+      children: [
+        if (widget.showCaption) const _WindowCaption(),
+        Expanded(
+          child: Shell(request: widget.request, onAppearance: setAppearance),
+        ),
+      ],
+    ),
   );
 }
 
@@ -146,15 +166,23 @@ class Shell extends StatefulWidget {
 class _Shell extends State<Shell> {
   Data model = {}, status = {};
   int index = 0;
+  bool? paneExpanded;
   String? updateTarget;
   void selectUpdate(dynamic version) => setState(() => updateTarget = version);
   String error = '';
   bool busy = false, polling = false;
   final preview = _PreviewLayout();
   final expandedTasks = <String>{};
+  final dailyEditors = <String, ({FutureOr<Data> data, EditorDraft draft})>{};
+  final dailyMenu = FlyoutController();
+  final restoreMenu = FlyoutController();
   final menuRatio = ValueNotifier<int>(500);
+  final paneAnchor = GlobalKey();
+  final indicatorTop = ValueNotifier<double?>(null);
   final activity = ActivityLog();
   final log = ValueNotifier<List<Data>>([]);
+  final liveStatus = ValueNotifier<Data>({});
+  String lastLiveStatus = '{}';
   String? lastStatus;
   Timer? timer;
   List<Data> get tasks => rows(model['tasks']);
@@ -176,13 +204,46 @@ class _Shell extends State<Shell> {
   @override
   void dispose() {
     timer?.cancel();
+    dailyMenu.dispose();
+    restoreMenu.dispose();
     menuRatio.dispose();
+    indicatorTop.dispose();
     log.dispose();
+    liveStatus.dispose();
     super.dispose();
+  }
+
+  Future<Data> taskRequest(Data message) => widget.request(
+    message['action'] == 'save' && message['scope'] != 'routes'
+        ? {...message, 'partial': true}
+        : message,
+  );
+
+  void savedTask(Data? result) {
+    if (!mounted || result == null) return;
+    final saved = result['savedTask'] as Data?;
+    if (saved == null) {
+      if (result.containsKey('tasks')) update(result);
+      return;
+    }
+    setState(() {
+      final app = saved['app'];
+      for (final t in tasks) {
+        if (t['id'] == saved['id']) t['fields'] = saved['fields'];
+      }
+      if (app is String && app.isNotEmpty) {
+        (model['dailyDetails'] ??= <String, dynamic>{})[app] = saved['fields'];
+      }
+    });
   }
 
   void update(Data response) {
     if (!mounted) return;
+    if (model.isEmpty && response['firstSetup'] != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) firstSetup(response['firstSetup'] == 'admin');
+      });
+    }
     if (model.isEmpty && response['appearance']?['preview'] is Data) {
       preview.restore(response['appearance']['preview']);
     }
@@ -192,10 +253,19 @@ class _Shell extends State<Shell> {
     if (response['appearance'] != null)
       widget.onAppearance(response['appearance']);
     final next = response['status'] as Data? ?? response;
+    final live = next['liveStatus'] as Data? ?? const <String, dynamic>{};
+    final liveKey = jsonEncode(live);
+    if (liveKey != lastLiveStatus) {
+      lastLiveStatus = liveKey;
+      liveStatus.value = live;
+    }
     final prior = (activity.task, activity.step);
     final current = next['current'] as String? ?? '';
     if (current.isNotEmpty) activity.changeTask(current);
-    final added = activity.format(rows(response['logs']));
+    final added = activity.format(
+      rows(response['logs']),
+      connected: next['connected'] == true,
+    );
     // The final batch can carry the previous task's last result.
     if (current.isEmpty) activity.changeTask('');
     if (added.isNotEmpty) {
@@ -205,7 +275,11 @@ class _Shell extends State<Shell> {
     // Skip rebuilding all navigation and task widgets on idle status polls.
     final snapshot = next.containsKey('frame')
         ? null
-        : jsonEncode(Map.of(next)..remove('logs'));
+        : jsonEncode(
+            Map.of(next)
+              ..remove('logs')
+              ..remove('liveStatus'),
+          );
     if (!response.containsKey('tasks') &&
         snapshot != null &&
         lastStatus == snapshot &&
@@ -240,7 +314,10 @@ class _Shell extends State<Shell> {
   }
 
   String message(Object e) => e is FormatException ? e.message : e.toString();
-  void showError(Object e) => setState(() => error = message(e));
+  void showError(Object e) {
+    if (mounted) setState(() => error = message(e));
+  }
+
   Future<void> poll() async {
     if (!mounted || model.isEmpty || busy || polling) return;
     polling = true;
@@ -264,6 +341,14 @@ class _Shell extends State<Shell> {
     }
   });
 
+  void setDailyEditor(String name, FutureOr<Data>? options) => setState(() {
+    if (options == null) {
+      dailyEditors.remove(name);
+    } else {
+      dailyEditors[name] = (data: options, draft: EditorDraft());
+    }
+  });
+
   Future<void> load() => command('init');
   Future<void> command(String action, {String? id, Data? args}) async {
     if (busy) return;
@@ -280,12 +365,26 @@ class _Shell extends State<Shell> {
     }
   }
 
-  Future<void> taskAction(Data task, String action) async {
+  Future<void> taskAction(
+    Data task,
+    String action, {
+    String? mode,
+    String? name,
+  }) async {
     final alert = task['alert'];
     if (action == 'start' && alert != null && alert != '') {
       if (!await ask(context, task['name'], alert)) return;
     }
-    await command(action, id: task['id'], args: {'confirmed': true});
+    if (!mounted) return;
+    await command(
+      action,
+      id: task['id'],
+      args: {
+        'confirmed': true,
+        if (mode != null) 'mode': mode,
+        if (name != null) 'name': name,
+      },
+    );
   }
 
   Future<void> edit(Data task, {String scope = 'task'}) async {
@@ -303,45 +402,20 @@ class _Shell extends State<Shell> {
     if (response != null) update(response);
   }
 
-  Future<void> editDaily(String name, String app) async {
-    try {
-      if (model['daily']?[name] == null) {
-        final periods = resetPeriods(app);
-        if (!canResetRecords || periods.isEmpty) return;
-        if (periods.length > 1) {
-          await edit({
-            'id': app,
-            'name': name,
-            'app': app,
-            'fields': <Data>[],
-          }, scope: 'app');
-          return;
-        }
-        final period = periods.first;
-        if (await _confirmReset(context, name, period, direct: true) &&
-            mounted &&
-            canResetRecords) {
-          await command(
-            _resetAction(period),
-            id: app,
-            args: {'confirmed': true},
-          );
-        }
-        return;
-      }
-      final data = await widget.request({'action': 'editor', 'id': app});
-      if (mounted) await edit({...data, 'app': app}, scope: 'app');
-    } catch (e) {
-      if (mounted) setState(() => error = message(e));
-    }
-  }
-
-  void saveDaily(List<String> order, List<String> enabled) => command(
+  void saveDaily(
+    List<String> order,
+    List<String> enabled, {
+    List<String>? removed,
+  }) => command(
     'save',
     id: daily['id'],
     args: {
       'scope': 'task',
-      'values': {'启用应用': enabled, '执行顺序': order},
+      'values': {
+        '启用应用': enabled,
+        '执行顺序': order,
+        if (removed != null) '已移除应用': removed,
+      },
     },
   );
 
@@ -363,8 +437,8 @@ class _Shell extends State<Shell> {
                 ),
         ),
       );
-    final wide = MediaQuery.sizeOf(context).width >= 870;
-    final titles = ['游戏连接', '常驻助手', '任务', '一条龙日常', '调试', '设置', '关于'];
+    final wide = paneExpanded ?? MediaQuery.sizeOf(context).width >= 870;
+    final titles = ['游戏连接', '常驻助手', '任务', '序列任务', '调试', '设置', '关于'];
     const icons = [
       WindowsIcons.game,
       WindowsIcons.shield,
@@ -413,25 +487,110 @@ class _Shell extends State<Shell> {
                         ],
                       ),
                     ),
+                    if (i >= 4)
+                      ValueListenableBuilder<Data>(
+                        valueListenable: liveStatus,
+                        builder: (context, live, _) => _LiveStatusBar(live),
+                      ),
                   ],
                 ),
               )
             : const SizedBox.shrink(),
       ),
     );
-    return NavigationView(
+    WidgetsBinding.instance.addPostFrameCallback((_) => alignIndicator());
+    final view = NavigationView(
       contentShape: const RoundedRectangleBorder(),
       pane: NavigationPane(
+        indicator: _PaneAnchor(paneAnchor),
         selected: index,
         onChanged: (i) => setState(() {
+          if (i != index) dailyEditors.clear();
           index = i;
           error = '';
         }),
         size: const NavigationPaneSize(openWidth: 150),
         displayMode: wide ? PaneDisplayMode.expanded : PaneDisplayMode.compact,
-        items: [for (int i = 0; i < 5; i++) item(i)],
-        footerItems: [for (int i = 5; i < titles.length; i++) item(i)],
+        toggleButton: PaneToggleButton(
+          key: const ValueKey('pane-toggle'),
+          onPressed: () => setState(() => paneExpanded = !wide),
+        ),
+        items: [for (int i = 0; i < 4; i++) item(i)],
+        footerItems: [for (int i = 4; i < titles.length; i++) item(i)],
       ),
     );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        NotificationListener<ScrollNotification>(
+          onNotification: (event) {
+            if (event.depth == 0) alignIndicator();
+            return false;
+          },
+          child: view,
+        ),
+        ValueListenableBuilder<double?>(
+          valueListenable: indicatorTop,
+          builder: (context, top, child) => top == null
+              ? const SizedBox.shrink()
+              : Positioned(
+                  top: 0,
+                  left: 6,
+                  child: TweenAnimationBuilder<double>(
+                    tween: Tween(begin: top, end: top),
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic,
+                    builder: (context, y, bar) =>
+                        Transform.translate(offset: Offset(0, y), child: bar),
+                    child: child,
+                  ),
+                ),
+          child: IgnorePointer(
+            child: Container(
+              key: const ValueKey('pane-indicator'),
+              width: 3,
+              height: 16,
+              decoration: BoxDecoration(
+                color: FluentTheme.of(context).accentColor.defaultBrushFor(
+                  FluentTheme.of(context).brightness,
+                ),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
+
+  void alignIndicator() {
+    if (!mounted) return;
+    final icon = paneAnchor.currentContext?.findRenderObject() as RenderBox?;
+    if (icon == null || !icon.hasSize) {
+      indicatorTop.value = null;
+      return;
+    }
+    final center = icon.localToGlobal(
+      icon.size.center(Offset.zero),
+      ancestor: context.findRenderObject(),
+    );
+    indicatorTop.value = center.dy - 8;
+  }
+}
+
+class _PaneAnchor extends NavigationIndicator {
+  const _PaneAnchor(this.anchor);
+  final GlobalKey anchor;
+
+  @override
+  NavigationIndicatorState<_PaneAnchor> createState() => _PaneAnchorState();
+}
+
+class _PaneAnchorState extends NavigationIndicatorState<_PaneAnchor> {
+  @override
+  Widget build(BuildContext context) => isSelected
+      ? SizedBox.expand(key: widget.anchor)
+      : const SizedBox.shrink();
 }

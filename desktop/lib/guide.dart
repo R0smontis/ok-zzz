@@ -1,21 +1,30 @@
 part of 'main.dart';
 
+extension GuideAccess on _Shell {
+  void openGuide([String query = '']) => _showPanel<void>(
+    context: context,
+    builder: (_) => _Guide(
+      initialQuery: query,
+      openDriverPage: () => command('link', id: 'vigembus'),
+    ),
+  );
+}
+
 class _GuideButton extends StatelessWidget {
-  const _GuideButton();
+  final VoidCallback onPressed;
+  const _GuideButton({required this.onPressed});
 
   @override
   Widget build(BuildContext context) {
     final label = _msg(context, '使用说明');
-    void open() =>
-        _showPanel<void>(context: context, builder: (_) => const _Guide());
     return KeyedSubtree(
       key: const ValueKey('open-guide'),
       child: LayoutBuilder(
         builder: (context, box) =>
             box.maxWidth < _choiceWidth(context, [label], 220)
-            ? tool(WindowsIcons.reading_mode, label, open)
+            ? tool(WindowsIcons.reading_mode, label, onPressed)
             : HyperlinkButton(
-                onPressed: open,
+                onPressed: onPressed,
                 style: const ButtonStyle(
                   padding: WidgetStatePropertyAll(
                     EdgeInsets.symmetric(horizontal: 5),
@@ -73,17 +82,19 @@ class _Topic {
 }
 
 class _Guide extends StatefulWidget {
-  const _Guide();
+  final String initialQuery;
+  final VoidCallback openDriverPage;
+  const _Guide({required this.initialQuery, required this.openDriverPage});
   @override
   State<_Guide> createState() => _GuideState();
 }
 
 class _GuideState extends State<_Guide> {
-  final search = TextEditingController();
+  late final search = TextEditingController(text: widget.initialQuery);
   final navigation = _WheelController(keepScrollOffset: false);
   late final topics = _Topic.load(DefaultAssetBundle.of(context));
   _Topic? selected;
-  String query = '';
+  late String query = widget.initialQuery.toLowerCase();
 
   @override
   void dispose() {
@@ -176,6 +187,17 @@ class _GuideState extends State<_Guide> {
                             style: const TextStyle(
                               fontSize: 19,
                               fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          gap(12),
+                        ],
+                        if (current.title == 'ViGEmBus 安装与排查') ...[
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: actionButton(
+                              WindowsIcons.link,
+                              _msg(context, '打开官方发布页'),
+                              widget.openDriverPage,
                             ),
                           ),
                           gap(12),

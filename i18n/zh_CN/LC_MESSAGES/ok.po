@@ -98,7 +98,7 @@ msgid "agent_name_2"
 msgstr "录像店推荐角色二"
 
 msgid "dismantle_abandon"
-msgstr "拆解已标记弃置的驱动盘"
+msgstr "同时拆解全部弃置盘（含 S 级）"
 
 msgid "dismantle_level"
 msgstr "拆解等级"
@@ -188,10 +188,10 @@ msgid "boo_box_sell_price"
 msgstr "邦巢出售最低价格"
 
 msgid "boo_box_purchase_enabled"
-msgstr "邦巢购买"
+msgstr "邦巢刷新并聘用"
 
 msgid "good_goods_purchase_enabled"
-msgstr "好物铺购买"
+msgstr "好物铺按最大数量兑换能源插件"
 
 msgid "pawnshop_crest_enabled"
 msgstr "云纹徽兑换"

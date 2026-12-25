@@ -5,13 +5,29 @@ part of 'main.dart';
 class _DesktopScope extends InheritedWidget {
   final bool english;
   final ValueNotifier<double> paneWidth;
-  const _DesktopScope(this.paneWidth, this.english, {required super.child});
+  final bool showCaption;
+  const _DesktopScope(
+    this.paneWidth,
+    this.english, {
+    required this.showCaption,
+    required super.child,
+  });
   @override
-  bool updateShouldNotify(_DesktopScope old) => old.english != english;
+  bool updateShouldNotify(_DesktopScope old) =>
+      old.english != english || old.showCaption != showCaption;
 }
 
 const _messages = <String, String>{
   '使用说明': 'User guide',
+  '虚拟手柄': 'Virtual gamepad',
+  '已安装': 'Installed',
+  '未安装': 'Not installed',
+  '未运行': 'Not running',
+  '检测失败': 'Check failed',
+  '安装指引': 'Setup guide',
+  '排查指引': 'Troubleshoot',
+  '重新检测 ViGEmBus': 'Check ViGEmBus again',
+  '打开官方发布页': 'Open official releases',
   '查找说明': 'Search guide',
   '没有匹配的章节': 'No matching sections',
   '无法读取使用说明': 'Could not open the user guide',
@@ -101,6 +117,18 @@ const _messages = <String, String>{
   '复制所选文字': 'Copy selected text',
   '仅复制内容': 'Copy messages only',
   '全选': 'Select all',
+  '从此处运行': 'Run from here',
+  '单独运行': 'Run only this task',
+  '启用任务': 'Enable task',
+  '禁用任务': 'Disable task',
+  '展开选项': 'Expand options',
+  '收起选项': 'Collapse options',
+  '上移': 'Move up',
+  '下移': 'Move down',
+  '置顶': 'Move to top',
+  '置底': 'Move to bottom',
+  '删除任务': 'Delete task',
+  '添加任务': 'Add task',
   '取消选择': 'Clear selection',
   '已选择': 'Selected',
   '已复制': 'Copied',
@@ -154,6 +182,10 @@ const _messages = <String, String>{
   '正在启动': 'Starting',
   '已启动': 'Started',
   '已暂停': 'Paused',
+  '游戏已退出': 'Game closed',
+  '任务运行期间游戏窗口已关闭': 'Game window closed during the task',
+  '录制中': 'Recording',
+  '保存中': 'Saving',
   '已启用': 'Enabled',
   '已停止': 'Stopped',
   '已结束': 'Ended',
@@ -166,7 +198,7 @@ const _messages = <String, String>{
   '步骤状态': 'Step status',
   '失败画面': 'Failure screen',
   '进度': 'Progress',
-  '一条龙日常': 'Daily routine',
+  '序列任务': 'Task sequence',
   '一条龙': 'Daily routine',
   '常驻助手': 'Assistants',
   '体力刷本': 'Charge plan',
@@ -179,7 +211,6 @@ const _messages = <String, String>{
   '锄大地': 'World patrol',
   '随便观': 'Suibian Temple',
   '邮件': 'Mail',
-  '兑换码': 'Redemption codes',
   '录像店营业': 'Video store',
   '丽都城募': 'City Fund',
   '活跃度奖励': 'Engagement rewards',
@@ -192,7 +223,7 @@ const _messages = <String, String>{
   '驱动盘拆解': 'Dismantle discs',
   '应用注册完成': 'Applications registered',
   '已使用游戏路径': 'Game path',
-  '一条龙已就绪': 'Daily routine ready',
+  '序列任务已就绪': 'Task sequence ready',
   '初始化完成': 'Initialization complete',
   '截图方式': 'Capture method',
   '初始化失败': 'Initialization failed',
@@ -250,6 +281,19 @@ const _messages = <String, String>{
   '正在下载': 'Downloading',
   '已就绪，退出时安装': 'Ready to install on exit',
   '已就绪': 'Ready',
+  '自动检查更新': 'Check for updates automatically',
+  '源码版': 'Source build',
+  '下载修复包': 'Download repair package',
+  '下载当前版本的独立版压缩包？源码和配置会保留。':
+      'Download a standalone copy of this version? Your code and settings will be kept.',
+  '版本切换与降级': 'Switch version or downgrade',
+  '获取版本列表': 'List versions',
+  '重新选择版本': 'Select another version',
+  '放弃已下载的待安装版本？': 'Discard the pending installation?',
+  '打开目录': 'Open folder',
+  '已下载': 'Downloaded',
+  '未取得管理员权限': 'Administrator permission was not granted',
+  '请先停止任务再设置管理员权限': 'Stop tasks before enabling administrator access',
   '检查更新': 'Check for updates',
   '更新分支': 'Update branch',
   '正式版': 'Stable',
@@ -360,7 +404,10 @@ const _messages = <String, String>{
   '执行失败': 'Task failed',
   '一条龙执行顺序': 'Daily task order',
   '一条龙未启动': 'Daily routine did not start',
-  '请先勾选要执行的日常应用': 'Select at least one daily task',
+  '请先勾选要执行的任务': 'Select at least one task',
+  '任务不存在或已移除': 'Task not found or removed',
+  '序列任务已在运行或排队中': 'The task sequence is already running or queued',
+  '仅序列任务支持按行运行': 'Only task sequences support running from a row',
   '运行失败': 'Run failed',
   '已跳过': 'Skipped',
   '任务已停止': 'Task stopped',

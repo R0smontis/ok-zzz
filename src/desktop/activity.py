@@ -49,21 +49,37 @@ def task_progress(task, context):
     return _count(completed, len(names))
 
 
+_LIVE_VALUES = frozenset(('助手状态', '截图样本', '已录制秒', '录制时长秒', '视频帧数', '事件记录', '用户输入记录'))
+
+
+def live_status(output, name, active, info, record):
+    """Only counters and current activity belong in the pinned status strip."""
+    if record.get('state') in ('录制中', '已暂停', '保存中'):
+        output['recording'] = {key: record[key] for key in
+                               ('state', 'elapsed', 'duration', 'video_frames', 'images', 'events',
+                                'user_inputs', 'dropped') if key in record}
+        output['recording']['elapsed'] = int(record.get('elapsed', 0))
+    if active and info.get('助手状态'):
+        output.setdefault('assistants', {})[name] = info['助手状态']
+
+
 def record_changes(previous, name, state, info):
     """Only append new values. Node rounds are already logged by Operation."""
     old_state, old_info = previous or ('', {})
     if state != old_state and (state or old_state):
         append_runtime_log(f'{name} · {state or "已结束"}')
     for key, value in info.items():
-        if old_info.get(key) == value or key in ('当前步骤', '步骤状态') or key.endswith('执行计划'):
+        if (old_info.get(key) == value or key in _LIVE_VALUES or key in ('当前步骤', '步骤状态')
+                or key.endswith('执行计划') or (key == '错误' and value == '无')):
             continue
-        level = logging.ERROR if key == '失败画面' or value.startswith('失败') else logging.INFO
+        failed = key in ('错误', '失败画面') or value.startswith(('失败', '初始化失败')) or value == '保存失败'
+        level = logging.ERROR if failed else logging.INFO
         append_runtime_log(f'{name} · {key} · {value}', level)
     return state, info
 
 
 # Only expose known record types. Ridu Weekly records a daily reward check.
-# Redemption history and Shiyu node history are not daily counters.
+# Shiyu node history is not a daily counter.
 RESET_PERIODS = {
     **dict.fromkeys((
         'daily_signin', 'coffee', 'email', 'city_fund', 'engagement_reward', 'random_play',

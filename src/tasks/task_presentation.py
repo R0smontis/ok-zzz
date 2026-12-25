@@ -19,7 +19,6 @@ TASK_DESCRIPTIONS = {
     'random_play': '选择推荐角色并完成录像店营业，领取经营收益',
     'life_on_line': '按配置完成真拿命验收挑战，使用指定战斗模板',
     'drive_disc_dismantle': '按弃置标记、等级和品质筛选驱动盘并拆解',
-    'redemption_code': '逐个输入配置的兑换码，领取可用奖励',
     'email': '进入邮件页面，领取可领取的邮件附件',
     'coffee': '前往指定咖啡店，领取咖啡及体力奖励',
     'engagement_reward': '领取每日活跃度档位奖励',

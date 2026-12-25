@@ -229,7 +229,7 @@ def test_daily_editor_order_and_toggle_reach_group_yaml(editor,tmp_path,monkeypa
     task._sync_group_config()
     reloaded=ApplicationGroupConfig(0,'one_dragon')
     assert reloaded._all_apps[0].app_id=='charge_plan' and reloaded._all_apps[0].enabled
-    assert task.group_name=='一条龙日常'
+    assert task.group_name=='序列任务'
     card.close()
 
 
@@ -239,8 +239,8 @@ def test_daily_rows_offer_edit_only_for_apps_with_settings(editor):
     def edit_button(name):
         cell = widget.table.cellWidget(widget.order.index(name), 3)
         return None if cell is None else cell.findChild(PushButton)
-    assert '通知' not in widget.order
-    for name in ('邮件', '活跃度奖励', '丽都城募', '丽都周纪 (领奖励)', '兑换码'):
+    assert '通知' not in widget.order and '兑换码' not in widget.order
+    for name in ('邮件', '活跃度奖励', '丽都城募', '丽都周纪 (领奖励)'):
         assert edit_button(name) is None, name  # Nothing in the dialog would affect the daily.
     for name in ('每日签到', '录像店营业', '咖啡店', '体力刷本', '恶名狩猎', '迷失之地'):
         assert edit_button(name) is not None, name

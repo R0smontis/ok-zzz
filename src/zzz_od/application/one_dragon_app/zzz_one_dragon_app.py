@@ -49,6 +49,7 @@ class ZOneDragonApp(ZApplication):
         self._executed_app_count = 0
         self._success_app_count = 0
         self._skipped_done_count = 0
+        self._skipped_empty_count = 0
         self._recovered_app_idx: set[int] = set()
 
     def _progress(self, key: str, value: str) -> None:
@@ -58,7 +59,7 @@ class ZOneDragonApp(ZApplication):
         # 每个应用一行（键为「账号 01 邮件」），不必翻日志就能看到前面每项的结果。
         self._progress(f'账号 {self.ctx.current_instance_idx:02d} {app_name}', outcome)
         self._progress('进度', f'执行 {self._executed_app_count}，成功 {self._success_app_count}，'
-                             f'跳过 {self._skipped_done_count}，失败 {len(self._fail_app_list)}')
+                             f'跳过 {self._skipped_done_count + self._skipped_empty_count}，失败 {len(self._fail_app_list)}')
 
     def _instance_list(self):
         """本轮需要运行的实例列表（一条龙配置决定全部/当前）。"""
@@ -71,6 +72,8 @@ class ZOneDragonApp(ZApplication):
 
     def _group_app_list(self):
         """[(app_id, enabled)] 按组配置顺序。"""
+        if self.ctx.run_context.daily_app_ids is not None:
+            return [(app_id, True) for app_id in self.ctx.run_context.daily_app_ids]
         return self.ctx.run_context.get_group_app_ids(
             instance_idx=self.ctx.current_instance_idx)
 
@@ -117,6 +120,13 @@ class ZOneDragonApp(ZApplication):
             app = self.ctx.run_context.get_application(
                 app_id, instance_idx=self.ctx.current_instance_idx)
             app_name = app.op_name
+            if app_id == 'charge_plan' and not app.config.plan_list and not getattr(app.config, '_load_failed', False):
+                reason = '未配置体力计划，已跳过。请在「体力刷本」中添加计划'
+                self._skipped_empty_count += 1
+                self._notices.append(f'账号 {self.ctx.current_instance_idx:02d} {app_name}：{reason}')
+                log.info('一条龙应用跳过 %s：%s', app_name, reason)
+                self._record_result(app_name, reason)
+                return self.round_success(status=STATUS_NEXT)
             run_record = self.ctx.run_context.get_run_record(
                 app_id, instance_idx=self.ctx.current_instance_idx)
             if run_record is not None:
@@ -181,7 +191,7 @@ class ZOneDragonApp(ZApplication):
         else:
             self._fail_app_list.append(label)
             self._fail_details.append(f'{label}：{detail or "未返回具体原因"}')
-        log.info('一条龙应用结束 %s：%s；%s', app_name, '成功' if success else '失败', detail or '')
+        (log.info if success else log.error)('一条龙应用结束 %s：%s；%s', app_name, '成功' if success else '失败', detail or '')
         elapsed = int(time.monotonic() - started)
         outcome = '成功' if success else f'失败：{detail or "未返回具体原因"}'
         self._record_result(app_name, f'{outcome}（{elapsed // 60} 分 {elapsed % 60} 秒）')
@@ -193,14 +203,15 @@ class ZOneDragonApp(ZApplication):
     @node_from(from_name='切换到下一个实例', status=STATUS_INSTANCE_ALL_DONE)
     @operation_node(name='一条龙结束', screenshot_before_round=False)
     def finish(self) -> OperationRoundResult:
+        skipped = (f'跳过 {self._skipped_done_count + self._skipped_empty_count} 项' if self._skipped_empty_count
+                   else f'已完成跳过 {self._skipped_done_count} 项')
         summary = (f'执行 {self._executed_app_count} 项，成功 {self._success_app_count} 项，'
-                   f'已完成跳过 {self._skipped_done_count} 项，失败 {len(self._fail_app_list)} 项')
+                   f'{skipped}，失败 {len(self._fail_app_list)} 项')
         if len(self._fail_app_list) > 0:
-            log.error('失败的应用 %s', self._fail_details)
             return self.round_fail('；'.join([summary, *self._fail_details, *self._notices]))
-        if not self._executed_app_count and not self._skipped_done_count:
-            return self.round_fail('未启用任何日常应用，请先勾选要执行的项目')
-        if self._executed_app_count == 0:
+        if not self._executed_app_count and not self._skipped_empty_count:
+            if not self._skipped_done_count:
+                return self.round_fail('未启用任何日常应用，请先勾选要执行的项目')
             return self.round_success(f'所选 {self._skipped_done_count} 项均已完成，本次无需执行')
         return self.round_success('；'.join([summary, *self._notices]))
 

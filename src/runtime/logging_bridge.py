@@ -28,6 +28,19 @@ def take_runtime_logs():
 
 _event_times = {}
 _event_lock = threading.Lock()
+
+
+def _admit(cache, key, now, capacity):
+    """Caller holds the lock. Bound even a burst of all-unique messages."""
+    if now - cache.get(key, -10) < 1:
+        return False
+    cache.pop(key, None)
+    if len(cache) >= capacity:
+        del cache[next(iter(cache))]
+    cache[key] = now
+    return True
+
+
 _EVENT_TITLES = {
     'assistant_combat_start': '开始10秒战斗',
     'assistant_input_phase': '输入阶段',
@@ -98,7 +111,10 @@ class RuntimeStatusHandler(logging.Handler):
         try:
             message = record.getMessage()
             # 不保留 LogRecord、异常栈或帧引用，工作线程不访问 Qt。
-            append_runtime_log(message, record.levelno, record.created)
+            # Keep individual inputs in the file only. They otherwise displace
+            # user-facing events in the bounded queue before the next UI poll.
+            if record.levelno >= logging.WARNING or not message.startswith('输入:'):
+                append_runtime_log(message, record.levelno, record.created)
             if getattr(record, '_zzz_runtime_event', False):
                 return
             if message.startswith('输入:'):
@@ -122,13 +138,8 @@ def log_runtime_event(kind, details):
     message = f'{title}：{content}'
     now = time.monotonic()
     with _event_lock:
-        if now-_event_times.get(message, -10) < 1:
+        if not _admit(_event_times, message, now, 128):
             return
-        _event_times[message] = now
-        if len(_event_times) > 128:
-            for key in list(_event_times):
-                if now-_event_times[key] > 10:
-                    del _event_times[key]
     logging.getLogger('ok').info('执行状态:%s', message, extra={'_zzz_runtime_event': True})
 
 
@@ -148,11 +159,8 @@ class FrameworkLogBridge(logging.Handler):
         now = time.monotonic()
         with self._lock:
             key = (record.levelno, message)
-            if now-self._recent.get(key, -10) < 1:
+            if not _admit(self._recent, key, now, 512):
                 return
-            self._recent[key] = now
-            if len(self._recent) > 512:
-                self._recent = {k: v for k, v in self._recent.items() if now-v < 10}
         logging.getLogger('ok').log(record.levelno, '一条龙:%s', message)
 
 

@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 from ok import og
 from ok.core.events import communicate
-from src.desktop.activity import RESET_PERIODS, record_changes, reset_today, reset_week, task_progress
+from src.controls.interaction import vigem_bus_status
+from src.desktop.activity import RESET_PERIODS, live_status, record_changes, reset_today, reset_week, task_progress
 from src.desktop.updates import Updates
 from src.desktop.appearance import appearance, save_appearance
 from src.desktop.forms import LABELS, RouteEditor, bagel_choices, fields, plan, save
@@ -21,7 +22,7 @@ from src.tasks.task_presentation import SUMMARY_KEYS
 
 DAILY = 'OneDragonDailyTask'
 FOLDERS = {'logs': 'logs', 'config': 'config', 'screenshots': 'screenshots',
-           'reports': 'debug/reports', 'debug': 'debug', 'root': '.'}
+           'reports': 'debug/reports', 'releases': 'debug/releases', 'debug': 'debug', 'root': '.'}
 
 
 def display_logs():
@@ -29,6 +30,8 @@ def display_logs():
     from src.diagnostics.error_report import sanitize_text
     result = []
     for created, level, text in take_runtime_logs():
+        if match := re.fullmatch(r'update:(.+?) did not produce a frame within ([\d.]+)s', text):
+            text = f'{match[1]} 在 {match[2]} 秒内未收到游戏画面'
         if level == logging.INFO:
             if text.startswith(('DeviceManager:update_pc_device ', 'DeviceManager:first start ',
                                 'DeviceManager:capture method ', 'DeviceManager:preferred device did change ',
@@ -40,7 +43,7 @@ def display_logs():
             elif match := re.fullmatch(r'update:use (.+?) capture(?: render_full: (?:True|False))?', text):
                 text = '截图方式 · ' + match[1]
             elif text.startswith('一条龙:ZzzContext 初始化完成'):
-                text = '一条龙已就绪'
+                text = '序列任务已就绪'
             else:
                 text = text.removeprefix('globals:').replace('一条龙:', '一条龙 · ', 1)
         result.append(dict(time=datetime.fromtimestamp(created).strftime('%H:%M:%S'), level=level,
@@ -88,29 +91,47 @@ def _daily_details():
 
 
 class Desktop:
+    first_setup = None
+    restart_for_admin = False
+    binding_key = False
+
     def __init__(self, engine):
         self.engine = engine
         self.executor = engine.task_executor
         self.start = engine.headless_app.start_controller
         self.manager = engine.device_manager
+        self.vigem_bus = vigem_bus_status()
         self.tasks = {type(t).__name__: t for t in self.executor.get_all_tasks()}
         self.options = {name: (owner, values) for name, values, owner in
                         engine.global_config.get_all_visible_configs() if owner and name not in ('Notification', 'App Launcher')}
         self.editors = {}
         self._activity = {}
         self._status_sequence = 0
+        self._bagel_status = ''
         self.routes = None
         self.updates = Updates(engine.config['version'], engine.exit_event)
         self.exporting = False
         self.gui = GuiCalls()
         self.live = None
+        self._monitor_lock = threading.Lock()
         self.down = False
         communicate.notification.connect(self.notify)
         communicate.config_validation.connect(lambda m: self.notify(m, '配置错误', True))
-        communicate.starting_emulator.connect(
-            lambda finished, error, *_: self.notify(error, '启动失败', True) if finished and error else None)
+        communicate.starting_emulator.connect(self._start_result)
+
+    def _start_result(self, finished, error, *_):
+        if finished and error:
+            daily = self.tasks.get(DAILY)
+            if daily is not None and not daily.enabled and not daily.running:
+                daily.cancel_pending_run()
+            self.notify(error, '启动失败', True)
 
     def notify(self, message, title=None, error=False, tray=False, show_tab=None, params=None, images=None):
+        if message == 'Game Exited':
+            running = self.executor.current_task is not None and not self.executor.paused
+            logging.getLogger('ok').log(logging.WARNING if running else logging.INFO,
+                                        '任务运行期间游戏窗口已关闭' if running else '游戏已退出')
+            return
         logging.getLogger('ok').log(logging.ERROR if error else logging.INFO,
                                     '%s%s', f'{title} · ' if title else '', message)
         if error:
@@ -121,7 +142,7 @@ class Desktop:
         import win32api
         key = self.options['Basic Options'][1].get('Start/Stop')
         down = key in ('F9', 'F10', 'F11', 'F12') and bool(win32api.GetAsyncKeyState(111 + int(key[1:])) & 0x8000)
-        if down and not self.down and not self.start.starting:
+        if down and not self.down and not self.start.starting and not self.binding_key:
             self.toggle()
         self.down = down
 
@@ -153,24 +174,39 @@ class Desktop:
                     version=self.engine.config['version'], updates=self.updates.installed,
                     links=self.engine.config['links']['default'], status=self.status())
 
+    def check_vigem_bus(self):
+        from onedragon.base.controller.pc_button import pc_button_utils
+        self.vigem_bus = vigem_bus_status()
+        pc_button_utils.retry_failed_vgamepad_import()
+
     def status(self, preview=False):
         if cache := getattr(self.executor, '_desktop_preview', None):
             cache.expire()
         m = self.manager
         current = m.get_preferred_device() or {}
         active = self.executor.current_task
+        methods = self.engine.config['windows']['capture_method']
         capture = m.get_preferred_capture()
-        if capture not in self.engine.config['windows']['capture_method']:
-            name = getattr(getattr(m, 'capture_method', None), 'get_name', lambda: '')()
-            capture = {'BitBlt_True': 'BitBlt_RenderFull', 'BitBlt_False': 'BitBlt'}.get(name, 'WGC')
+        # Match DeviceManager's default even while WGC is waiting for a game window.
+        if capture not in methods:
+            capture = methods[0] if methods else 'WGC'
+        # Keep the selection stable while reporting any fallback in the preview.
+        backend = getattr(m, 'capture_method', None)
+        active_capture = capture
+        if current.get('connected') and backend is not None:
+            name = backend.get_name()
+            active_capture = {'Windows Graphics Capture': 'WGC', 'BitBlt_True': 'BitBlt_RenderFull',
+                              'BitBlt_False': 'BitBlt'}.get(name, name if name in methods else capture)
         states = {}
+        live = {}
         for k, t in self.tasks.items():
             record = getattr(t, 'recording_status', {})
             paused = bool(record.get('paused') if record else t.paused)
             states[k] = dict(enabled=bool(t.enabled), running=bool(t.running), paused=paused)
             phase = ('已暂停' if paused or (t is active and self.executor.paused) else
                      '运行中' if t.running else '已启用' if t in self.executor.trigger_tasks else '排队中')
-            info = {str(n): str(v) for n, v in dict(t.info).items() if v != ''}
+            info = {str(n): str(v) for n, v in dict(t.info).items() if v is not None and v != ''}
+            live_status(live, t.name, t.enabled or t.running, info, record)
             self._activity[k] = record_changes(self._activity.get(k), t.name, phase if t.enabled or t.running else '', info)
         progress = None
         if active is not None and active not in self.executor.trigger_tasks:
@@ -181,12 +217,24 @@ class Desktop:
                 progress = {}
         from src.runtime.status_hub import status_hub
         event = status_hub.current()
+        bagel = getattr(active, 'app_id', None) == 'bagel'
+        if not bagel:
+            self._bagel_status = ''
         if event and event.sequence != self._status_sequence:
             self._status_sequence = event.sequence
             if event.kind.startswith('bagel'):
-                from src.runtime.logging_bridge import append_runtime_log
-                append_runtime_log(event.message)
-        result = dict(states=states, current=type(active).__name__ if active else '', progress=progress,
+                if event.kind.endswith('_done') or any(word in event.message for word in ('中止', '失败', '异常')):
+                    from src.runtime.logging_bridge import append_runtime_log
+                    append_runtime_log(event.message, logging.INFO if event.kind.endswith('_done') else logging.WARNING)
+                    self._bagel_status = ''
+                elif bagel:
+                    from src.diagnostics.error_report import sanitize_text
+                    self._bagel_status = sanitize_text(event.message)
+        if self._bagel_status:
+            live['bagel'] = self._bagel_status
+        if cache and current.get('connected') and (metrics := cache.metrics(self.executor)):
+            live['capture'] = metrics
+        result = dict(states=states, current=type(active).__name__ if active else '', progress=progress, liveStatus=live,
                       paused=self.executor.paused, starting=self.start.starting,
                       connected=bool(current.get('connected')), path=m.config.get('pc_full_path') or '',
                       selected=current.get('imei'),
@@ -194,7 +242,7 @@ class Desktop:
                       devices=[dict(name=d.get('nick') or d.get('exe') or '绝区零', id=d.get('imei'),
                                     detail='  ·  '.join(str(d[k]) for k in ('address', 'resolution') if d.get(k)),
                                     connected=bool(d.get('connected'))) for d in m.get_devices() if d.get('device') == 'windows'],
-                      capture=capture,
+                      capture=capture, activeCapture=active_capture, vigemBus=self.vigem_bus,
                       interaction=m.config.get('interaction') or 'BackgroundGamepad',
                       exporting=self.exporting, update=self.updates.status())
         if self.live and self.live.started:
@@ -224,7 +272,21 @@ class Desktop:
         finally:
             self.exporting = False
 
+    def poll_monitor(self, *, launch=False):
+        """Handle the same explicit opt-in requests as the Qt debug panel."""
+        from src.live.request import requested_at_launch, take_request
+        if take_request(Path.cwd() / 'debug/live') or (launch and requested_at_launch()):
+            try:
+                self.monitor('monitor')
+            except Exception:
+                logging.getLogger('ok').exception('实时监控启动失败')
+
     def monitor(self, op):
+        # The Qt timer and the Flutter connection can both request a session.
+        with self._monitor_lock:
+            self._monitor(op)
+
+    def _monitor(self, op):
         if op == 'monitor':
             if self.live and self.live.started:
                 return
@@ -247,20 +309,31 @@ class Desktop:
             self.editors[app] = app_task_for_editor(app, self.tasks[DAILY])
         return self.editors[app]
 
-    def task_command(self, t, action, confirmed):
+    def task_command(self, t, action, confirmed, *, mode=None, name=None):
         if action == 'start':
             if self.start.starting:
                 raise ValueError('游戏正在启动')
-            if type(t).__name__ == DAILY and not set(t.config.get('启用应用') or []).intersection(t._all_app_names()):
-                raise ValueError('请先勾选要执行的日常应用')
-            if t.first_run_alert and not t.config.get('_first_run_alert'):
-                if not confirmed:
-                    raise ValueError('请确认首次运行提示')
-                t.config['_first_run_alert'] = t.first_run_alert
-            if t in self.executor.trigger_tasks:
-                t.enable()
-            else:
-                self.start.start(t)
+            daily = type(t).__name__ == DAILY
+            alert = t.first_run_alert and not t.config.get('_first_run_alert')
+            if alert and not confirmed:
+                raise ValueError('请确认首次运行提示')
+            if daily:
+                if t.running or t.enabled:
+                    raise ValueError('序列任务已在运行或排队中')
+                t.prepare_run(mode, name)
+            elif mode is not None or name is not None:
+                raise ValueError('仅序列任务支持按行运行')
+            try:
+                if alert:
+                    t.config['_first_run_alert'] = t.first_run_alert
+                if t in self.executor.trigger_tasks:
+                    t.enable()
+                else:
+                    self.start.start(t)
+            except Exception:
+                if daily:
+                    t.cancel_pending_run()
+                raise
         elif action == 'pause':
             t.pause()
         elif action == 'resume':
@@ -280,7 +353,23 @@ class Desktop:
             from src.desktop.preview import thumbnail
             return {'frame': thumbnail(self.executor, msg.get('boxes') is True)}
         if action == 'init':
-            return dict(self.init(), logs=display_logs())
+            result = dict(self.init(), logs=display_logs())
+            if self.first_setup == 'admin' or (self.first_setup == 'driver' and self.vigem_bus != 'running'):
+                result['firstSetup'] = self.first_setup
+            return result
+        if action == 'finishSetup':
+            if self.first_setup == 'admin' and msg.get('enableAdmin') is True:
+                if self.start.starting or self.executor.current_task or any(t.enabled for t in self.tasks.values()):
+                    raise ValueError('请先停止任务再设置管理员权限')
+                from src.desktop.elevation import enable_on_first_launch
+                self.restart_for_admin = enable_on_first_launch(from_dialog=True)
+            self.first_setup = None
+            return {'restarting': self.restart_for_admin}
+        if action == 'keyBinding':
+            # A bound F9-F12 must not toggle the executor when held past capture.
+            self.down = True
+            self.binding_key = msg.get('active') is True
+            return {}
         if action == 'appearance':
             save_appearance(key, msg['value'])
             return {} if key in ('menuRatio', 'preview') else self.init()
@@ -318,16 +407,18 @@ class Desktop:
                 if self.routes is None or self.tasks['App_Bagel'].running:
                     raise ValueError('请先停止贝果计划，再打开路线设置')
                 self.routes.save(msg['values'])
-                self.routes = None
                 return {}
             elif scope == 'settings':
                 save(*self.options[key], msg['values'])
             else:
                 task = self.editor(key) if scope == 'app' else self.tasks[key]
                 save(task, task.config, msg['values'], apply=scope == 'app')
+                if msg.get('partial') is True:
+                    return dict(savedTask=self.task(type(task).__name__, task))
             return self.init()
         if action in ('start', 'pause', 'stop', 'resume'):
-            self.task_command(self.tasks[key], action, msg.get('confirmed'))
+            self.task_command(self.tasks[key], action, msg.get('confirmed'),
+                              mode=msg.get('mode'), name=msg.get('name'))
             if action == 'start':
                 return self.init()
         elif action == 'toggle':
@@ -335,14 +426,18 @@ class Desktop:
         elif action == 'connect':
             if not self.start.starting:
                 self.start.start()
-        elif action == 'refresh':
-            self.manager.refresh()
+        elif action in ('refresh', 'checkVigemBus'):
+            self.check_vigem_bus()
+            if action == 'refresh':
+                self.manager.refresh()
         elif action in ('capture', 'interaction', 'device'):
             if self.start.starting or not self.executor.paused:
                 raise ValueError('请先暂停运行')
             if action == 'capture' and key in self.engine.config['windows']['capture_method']:
                 self.manager.set_capture(key)
             elif action == 'interaction' and key in ('Pynput', 'BackgroundGamepad'):
+                if key == 'BackgroundGamepad':
+                    self.check_vigem_bus()
                 self.manager.set_interaction(key)
             elif action == 'device' and key in [d.get('imei') for d in self.manager.get_devices()]:
                 self.manager.set_preferred_device(imei=key)
@@ -351,12 +446,13 @@ class Desktop:
         elif action == 'boxes':
             self.gui.call(lambda: self.engine.headless_app.set_overlay_setting('boxes', bool(msg['enabled'])))
         elif action == 'log':
+            from src.diagnostics.error_report import sanitize_text
             path = Path('logs/ok-script.log')
             if not path.exists():
                 return dict(text='暂无日志')
             with path.open('rb') as log:
                 log.seek(max(0, path.stat().st_size - 65536))
-                return dict(text='\n'.join(log.read().decode('utf-8', errors='replace').splitlines()[-250:]))
+                return dict(text=sanitize_text('\n'.join(log.read().decode('utf-8', errors='replace').splitlines()[-250:])))
         elif action == 'exportLogs':
             if not self.exporting:
                 self.exporting = True
@@ -372,7 +468,7 @@ class Desktop:
             os.startfile(folder)
         elif action == 'link':
             os.startfile(self.engine.config['links']['default'][key])
-        elif action == 'updates' and self.updates.installed:
+        elif action == 'updates':
             if key == 'enabled':
                 self.updates.configure(msg['value'], self.updates.channel)
             elif key == 'channel':
@@ -382,6 +478,8 @@ class Desktop:
                         or any(task.enabled for task in self.tasks.values()) or self.live and self.live.started):
                     raise ValueError('请先停止任务和监控')
                 self.updates.apply(True)
+            elif key == 'discard':
+                self.updates.discard()
             elif key == 'repair':
                 self.updates.start(self.updates.current)
             elif key == 'download':

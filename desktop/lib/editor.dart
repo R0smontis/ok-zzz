@@ -46,16 +46,33 @@ class _ScrollableFormState extends State<_ScrollableForm> {
   );
 }
 
+// A reordered row can be rebuilt at a new list index or outside the viewport.
+class EditorDraft {
+  final values = <String, dynamic>{};
+  final text = <String, String>{};
+  String? resetPeriod;
+  final accepted = <String, dynamic>{};
+  final revisions = <String, int>{};
+}
+
 class Editor extends StatefulWidget {
+  final EditorDraft? draft;
+  final double inlineStart;
   final Data task;
   final String scope;
   final Request request;
   final ValueChanged<Data?>? onDone;
+  final ValueChanged<Object>? onSaveError;
+  final ValueChanged<bool>? onCapture;
   final List<String> periods;
   final bool canReset;
   final ValueChanged<Data>? onRecordChanged;
   const Editor({
+    this.draft,
+    this.inlineStart = 10,
     this.onDone,
+    this.onSaveError,
+    this.onCapture,
     this.periods = const [],
     this.canReset = false,
     this.onRecordChanged,
@@ -69,11 +86,14 @@ class Editor extends StatefulWidget {
 }
 
 class _Editor extends State<Editor> {
-  final values = <String, dynamic>{};
+  // EditableText must not restore the surrounding list's vertical offset
+  // as its own horizontal scroll position when a row is expanded.
+  final fieldStorage = PageStorageBucket();
+  late final draft = widget.draft ?? EditorDraft();
+  Data get values => draft.values;
   final controllers = <String, TextEditingController>{};
-  bool get instant =>
-      widget.onDone != null &&
-      (widget.scope == 'settings' || widget.task['id'] == 'OneDragonDailyTask');
+  bool get settings => widget.scope == 'settings';
+  bool get instant => widget.onDone != null || !settings;
   Data bagelChoices = {};
 
   void finish([Data? result]) {
@@ -84,11 +104,25 @@ class _Editor extends State<Editor> {
     }
   }
 
-  Future<void> applySetting(Data f, dynamic value) async {
-    final key = f['key'];
-    if (value == null || value == values[key]) return;
+  Future<void> applyChanges(Data changes, {bool restore = false}) async {
+    if (changes.isEmpty ||
+        changes.entries.every((e) => values[e.key] == e.value))
+      return;
+    final done = widget.onDone;
+    final report = widget.onSaveError;
+    final ids = {
+      for (final key in changes.keys)
+        key: draft.revisions.update(key, (i) => i + 1, ifAbsent: () => 1),
+    };
     setState(() {
-      values[key] = value;
+      values.addAll(changes);
+      if (restore || changes.containsKey('reset_plan_times_each_run'))
+        draft.resetPeriod = null;
+      if (restore) {
+        for (final key in changes.keys) {
+          controllers[key]?.text = stringify(changes[key]);
+        }
+      }
       error = '';
     });
     try {
@@ -96,35 +130,61 @@ class _Editor extends State<Editor> {
         'action': 'save',
         'scope': widget.scope,
         'id': widget.task['id'],
-        'values': {key: value},
+        'values': changes,
       });
+      // Engine replies arrive in order. Older confirmations must never replace newer input.
+      draft.accepted.addAll(changes);
       if (mounted) {
-        if (f['secret'] == true) {
-          values[key] = '';
-          controllers[key]?.clear();
+        for (final f in fields) {
+          final key = f['key'];
+          if (f['secret'] == true &&
+              ids.containsKey(key) &&
+              ids[key] == draft.revisions[key]) {
+            values[key] = draft.accepted[key] = '';
+            controllers[key]?.clear();
+          }
         }
-        finish(result);
+        if (widget.task['app'] == 'bagel' &&
+            (changes.containsKey('map') || changes.containsKey('mode'))) {
+          unawaited(refreshChoices(changed: true));
+        }
       }
+      done?.call(result);
     } catch (e) {
-      if (mounted && values[key] == value)
-        setState(() {
-          values[key] = f['value'];
+      var reverted = false;
+      for (final key in changes.keys) {
+        if (ids[key] != draft.revisions[key]) continue;
+        reverted = true;
+        values[key] = draft.accepted[key];
+        draft.text.remove(key);
+        if (mounted && (restore || settings))
           controllers[key]?.text = stringify(values[key]);
-          error = e is FormatException ? e.message : e.toString();
-        });
+      }
+      if (!reverted) return;
+      if (mounted) {
+        setState(() => error = e is FormatException ? e.message : e.toString());
+      } else {
+        report?.call(e);
+      }
+    }
+  }
+
+  void editField(String key, dynamic value) {
+    if (value == null || value == values[key]) return;
+    if (instant) {
+      unawaited(applyChanges({key: value}));
+    } else {
+      setState(() => values[key] = value);
     }
   }
 
   bool loadingChoices = false;
   String error = '';
   bool saving = false;
-  String? resetPeriod;
-  bool countsCleared = false;
 
-  void selectPlanPolicy(dynamic option) => setState(() {
-    values['reset_plan_times_each_run'] = option == '每次运行';
-    values['daily_reset_plan_times'] = option == '每日刷新';
-    resetPeriod = null;
+  void selectPlanPolicy(dynamic option) => applyChanges({
+    'reset_plan_times_each_run': option == '每次运行',
+    'daily_reset_plan_times': option == '每日刷新',
   });
 
   Future<void> resetRecord(String period) async {
@@ -147,8 +207,16 @@ class _Editor extends State<Editor> {
         'confirmed': true,
       });
       if (!mounted) return;
-      countsCleared = values.containsKey('plan_list');
-      resetPeriod = period;
+      if (values.containsKey('plan_list')) {
+        final plans = list('plan_list');
+        for (final plan in plans.whereType<Data>()) {
+          plan['run_times'] = 0;
+          if (plan.containsKey('fallback_single_runs'))
+            plan['fallback_single_runs'] = 0;
+        }
+        values['plan_list'] = draft.accepted['plan_list'] = jsonEncode(plans);
+      }
+      draft.resetPeriod = period;
       widget.onRecordChanged?.call(result);
     } catch (e) {
       if (mounted) error = e is FormatException ? e.message : e.toString();
@@ -162,7 +230,8 @@ class _Editor extends State<Editor> {
   void initState() {
     super.initState();
     for (final f in fields) {
-      values[f['key']] = f['value'];
+      values.putIfAbsent(f['key'], () => f['value']);
+      draft.accepted.putIfAbsent(f['key'], () => f['value']);
     }
     if (widget.task['app'] == 'bagel') refreshChoices();
   }
@@ -183,7 +252,7 @@ class _Editor extends State<Editor> {
             final options = rows(choices[key]);
             if (options.isNotEmpty &&
                 !options.any((o) => o['value'] == values[key])) {
-              values[key] = options.first['value'];
+              values[key] = draft.accepted[key] = options.first['value'];
             }
           }
         }
@@ -204,7 +273,7 @@ class _Editor extends State<Editor> {
   }
 
   bool visible(Data f) {
-    if (['启用应用', '执行顺序'].contains(f['key'])) return false;
+    if (['启用应用', '执行顺序', '已移除应用'].contains(f['key'])) return false;
     if (widget.scope == 'app' && ['结束后', '关机延迟秒'].contains(f['key']))
       return false;
     if (hasPlanPolicy && f['key'] == 'daily_reset_plan_times') return false;
@@ -246,16 +315,6 @@ class _Editor extends State<Editor> {
           if (v == null) throw FormatException('请检查' + f['label']);
         }
         if (v != f['value']) {
-          // Plan edits can predate the confirmed reset. Never re-save old counts.
-          if (countsCleared && k == 'plan_list' && v != '') {
-            final plans = jsonDecode(v) as List;
-            for (final plan in plans.whereType<Data>()) {
-              plan['run_times'] = 0;
-              if (plan.containsKey('fallback_single_runs'))
-                plan['fallback_single_runs'] = 0;
-            }
-            v = jsonEncode(plans);
-          }
           changes[k] = v;
         }
       }
@@ -283,7 +342,7 @@ class _Editor extends State<Editor> {
       field['secret'] != true &&
       !(widget.scope == 'app' && ['结束后', '关机延迟秒'].contains(field['key'])) &&
       field.containsKey('default') &&
-      !['执行顺序', '启用应用'].contains(field['key']);
+      !['启用应用', '执行顺序', '已移除应用'].contains(field['key']);
 
   Future<void> restoreDefaults() async {
     final changes = <String, dynamic>{
@@ -294,36 +353,14 @@ class _Editor extends State<Editor> {
         !await ask(context, '恢复默认', '确认恢复本组的默认设置？') ||
         !mounted)
       return;
-    setState(() {
-      saving = true;
-      error = '';
-    });
-    try {
-      final result = await widget.request({
-        'action': 'save',
-        'scope': widget.scope,
-        'id': widget.task['id'],
-        'values': changes,
-      });
-      if (!mounted) return;
-      setState(() {
-        values.addAll(changes);
-        for (final entry in changes.entries) {
-          controllers[entry.key]?.text = stringify(entry.value);
-        }
-      });
-      finish(result);
-    } catch (e) {
-      if (mounted)
-        setState(() => error = e is FormatException ? e.message : e.toString());
-    } finally {
-      if (mounted) setState(() => saving = false);
-    }
+    setState(() => saving = true);
+    await applyChanges(changes, restore: true);
+    if (mounted) setState(() => saving = false);
   }
 
   void reset() {
     setState(() {
-      resetPeriod = null;
+      draft.resetPeriod = null;
       for (final f in fields) {
         final key = f['key'];
         if (!canReset(f)) continue;
@@ -340,25 +377,20 @@ class _Editor extends State<Editor> {
   Widget control(Data f, double? menuWidth) {
     final key = f['key'] as String;
     final value = values[key], items = rows(bagelChoices[key] ?? f['choices']);
-    void update(dynamic v) {
-      if (instant) {
-        applySetting(f, v);
-        return;
-      }
-      setState(() => values[key] = v);
-      if (widget.task['app'] == 'bagel' && (key == 'map' || key == 'mode'))
-        refreshChoices(changed: true);
+    void update(dynamic v) => editField(key, v);
+    if (widget.task['id'] == 'Game Hotkey Config') {
+      return _KeyBinding(value as String, update, widget.onCapture);
     }
 
     if (value is bool && items.isEmpty)
-      return _switch(value, update, showState: instant);
+      return _switch(value, update, showState: settings);
     if (items.isNotEmpty)
       return choice(
         items,
         value,
         loadingChoices ? null : update,
-        showState: instant,
-        width: instant ? (menuWidth ?? 136.0).clamp(136.0, 192.0) : menuWidth,
+        showState: settings,
+        width: settings ? (menuWidth ?? 136.0).clamp(136.0, 192.0) : menuWidth,
       );
     if (value is num)
       return SizedBox(
@@ -367,6 +399,9 @@ class _Editor extends State<Editor> {
         child: value is int
             ? NumberBox<int>(
                 value: value,
+                onTextChange: instant && !settings
+                    ? (text) => update(int.tryParse(text))
+                    : null,
                 mode: SpinButtonPlacementMode.inline,
                 clearButton: false,
                 onChanged: (v) {
@@ -375,6 +410,13 @@ class _Editor extends State<Editor> {
               )
             : NumberBox<double>(
                 value: value.toDouble(),
+                onTextChange: instant && !settings
+                    ? (text) {
+                        final n = double.tryParse(text);
+                        if (n != null && n.isFinite && !text.endsWith('.'))
+                          update(n);
+                      }
+                    : null,
                 smallChange: 0.1,
                 mode: SpinButtonPlacementMode.inline,
                 clearButton: false,
@@ -385,16 +427,31 @@ class _Editor extends State<Editor> {
       );
     final multiline =
         f['type'] == 'bagel_record_keys' || value is List || value is Map;
-    final c = controllers.putIfAbsent(
-      key,
-      () => TextEditingController(text: stringify(value)),
-    );
-    void commitText() {
-      if (!instant || !mounted) return;
+    final c = controllers.putIfAbsent(key, () {
+      final controller = TextEditingController(
+        text: draft.text[key] ?? stringify(value),
+      );
+      if (widget.draft != null) {
+        controller.addListener(() => draft.text[key] = controller.text);
+      }
+      return controller;
+    });
+    void commitText({bool editing = false}) {
+      if (!instant || !mounted || (editing && !c.value.composing.isCollapsed))
+        return;
       try {
-        update(value is List || value is Map ? jsonDecode(c.text) : c.text);
+        if (value is List || value is Map || f['type'] == 'bagel_record_keys') {
+          final decoded = jsonDecode(c.text);
+          if ((value is List && decoded is! List) ||
+              (value is Map && decoded is! Map) ||
+              (f['type'] == 'bagel_record_keys' && decoded is! Map))
+            throw const FormatException();
+          update(value is String ? c.text : decoded);
+        } else {
+          update(c.text);
+        }
       } on FormatException {
-        setState(() => error = '请检查' + f['label']);
+        if (!editing) setState(() => error = '请检查' + f['label']);
       }
     }
 
@@ -402,7 +459,7 @@ class _Editor extends State<Editor> {
       height: multiline ? null : _controlHeight,
       width: multiline
           ? double.infinity
-          : instant && key != '游戏路径'
+          : settings && key != '游戏路径'
           ? 180
           : 246,
       child: Row(
@@ -413,6 +470,9 @@ class _Editor extends State<Editor> {
                 if (!focused) commitText();
               },
               child: TextBox(
+                onChanged: !settings && f['secret'] != true
+                    ? (_) => commitText(editing: true)
+                    : null,
                 onSubmitted: (_) => commitText(),
                 controller: c,
                 obscureText: f['secret'] == true,
@@ -456,7 +516,7 @@ class _Editor extends State<Editor> {
         plans = f['type'] == 'charge_plans',
         ordered = f['type'] == 'ordered_choices';
     final choices = rows(f['choices']);
-    void apply() => setState(() => values[k] = jsonEncode(entries));
+    void apply() => editField(k, jsonEncode(entries));
     void move(int i, int dst) {
       entries.insert(dst, entries.removeAt(i));
       apply();
@@ -469,14 +529,17 @@ class _Editor extends State<Editor> {
           request: widget.request,
           hunt: widget.task['app'] == 'notorious_hunt',
           initial: i < 0 ? null : entries[i],
+          onChanged: i < 0
+              ? null
+              : (plan) {
+                  if (!mounted) return;
+                  entries[i] = plan;
+                  apply();
+                },
         ),
       );
       if (data != null && mounted) {
-        if (i < 0) {
-          entries.add(data);
-        } else {
-          entries[i] = data;
-        }
+        entries.add(data);
         apply();
       }
     }
@@ -643,60 +706,74 @@ class _Editor extends State<Editor> {
                 : rows(bagelChoices[f['key']] ?? f['choices']),
           ),
     );
-    final form = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (widget.task['app'] == 'bagel')
-          Padding(
-            padding: const EdgeInsets.only(bottom: 14),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                if (fields.any((f) => f['key'] == 'route_override' && visible(f)))
+    final form = PageStorage(
+      bucket: fieldStorage,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (widget.task['app'] == 'bagel')
+            Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  if (fields.any(
+                    (f) => f['key'] == 'route_override' && visible(f),
+                  ))
+                    Button(
+                      onPressed:
+                          saving ||
+                              loadingChoices ||
+                              values['route_override'] != ''
+                          ? null
+                          : routes,
+                      child: const Text('出生点路线'),
+                    ),
+                  const SizedBox(width: 10),
                   Button(
-                    onPressed: saving || loadingChoices || values['route_override'] != ''
-                        ? null : routes,
-                    child: const Text('出生点路线'),
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            try {
+                              await widget.request({'action': 'bagelEditor'});
+                            } catch (e) {
+                              if (mounted) setState(() => error = e.toString());
+                            }
+                          },
+                    child: const Text('可视化路线编辑器'),
                   ),
-                const SizedBox(width: 10),
-                Button(
-                  onPressed: saving ? null : () async {
-                    try {
-                      await widget.request({'action': 'bagelEditor'});
-                    } catch (e) {
-                      if (mounted) setState(() => error = e.toString());
-                    }
-                  },
-                  child: const Text('可视化路线编辑器'),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        for (final f in shown)
-          Container(
-            key: ValueKey(f['key']),
-            constraints: BoxConstraints(minHeight: instant ? 56 : 48),
-            alignment: Alignment.centerLeft,
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: option(f, menuWidth),
-          ),
-        if (periods.isNotEmpty) recordButtons(),
-        if (error.isNotEmpty)
-          InfoBar(
-            title: _errorLabel(context, error),
-            severity: InfoBarSeverity.error,
-          ),
-      ],
+          for (final f in shown)
+            Container(
+              key: ValueKey(f['key']),
+              constraints: BoxConstraints(
+                minHeight: settings && instant ? 56 : 48,
+              ),
+              alignment: Alignment.centerLeft,
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: option(f, menuWidth),
+            ),
+          if (periods.isNotEmpty) recordButtons(),
+          if (error.isNotEmpty)
+            InfoBar(
+              title: _errorLabel(context, error),
+              severity: InfoBarSeverity.error,
+            ),
+        ],
+      ),
     );
     if (instant) {
       final changed = fields
           .where(canReset)
           .any((f) => values[f['key']] != f['default']);
-      return AbsorbPointer(
+      final content = AbsorbPointer(
         absorbing: saving,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
           children: [
             form,
             if (changed)
@@ -710,6 +787,32 @@ class _Editor extends State<Editor> {
           ],
         ),
       );
+      if (settings) return content;
+      if (widget.onDone == null) {
+        return ContentDialog(
+          title: Text(widget.task['name']),
+          content: SingleChildScrollView(child: content),
+          actions: [
+            commandButton(_msg(context, '关闭'), () => Navigator.pop(context)),
+          ],
+        );
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Divider(),
+          Padding(
+            padding: EdgeInsetsDirectional.fromSTEB(
+              widget.inlineStart,
+              8,
+              10,
+              10,
+            ),
+            child: content,
+          ),
+        ],
+      );
     }
     final actions = [
       if (shown.isNotEmpty) commandButton('恢复默认', saving ? null : reset),
@@ -721,34 +824,6 @@ class _Editor extends State<Editor> {
           primary: true,
         ),
     ];
-    if (widget.onDone != null) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Divider(),
-            gap(8),
-            form,
-            if (shown.isNotEmpty) gap(12),
-            if (shown.isNotEmpty)
-              Wrap(
-                alignment: WrapAlignment.end,
-                spacing: 8,
-                runSpacing: 8,
-                children: actions,
-              ),
-          ],
-        ),
-      );
-    }
-    if (widget.scope == 'app') {
-      return _dailyDialog(
-        title: Text(widget.task['name']),
-        content: form,
-        actions: actions,
-      );
-    }
     return ContentDialog(
       constraints: const BoxConstraints(maxWidth: 650, maxHeight: 770),
       title: Text(widget.task['name']),
@@ -761,12 +836,14 @@ class _Editor extends State<Editor> {
 class PlanEditor extends StatefulWidget {
   final bool hunt;
   final Data? initial;
+  final ValueChanged<Data>? onChanged;
   final Request request;
   const PlanEditor({
     super.key,
     required this.hunt,
     required this.request,
     this.initial,
+    this.onChanged,
   });
   @override
   State<PlanEditor> createState() => _PlanEditor();
@@ -800,11 +877,36 @@ class _PlanEditor extends State<PlanEditor> {
           choices = data['choices'];
           dual = data['double'];
         });
+      if (changed != null && mounted) publish();
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
     } finally {
       if (mounted) setState(() => loading = false);
     }
+  }
+
+  void publish() {
+    if (dual) {
+      row['plan_times'] =
+          (row['single_times'] ?? 0) + (row['double_times'] ?? 0);
+      if (row['plan_times'] == 0) {
+        setState(() => problem = '双倍次数和单倍次数不能都为 0');
+        return;
+      }
+    }
+    if (problem.isNotEmpty) setState(() => problem = '');
+    widget.onChanged?.call({...row});
+  }
+
+  String problem = '';
+  void number(String key, int? value) {
+    if (value == null ||
+        value == row[key] ||
+        value < (dual && key != 'notorious_hunt_buff_num' ? 0 : 1) ||
+        value > (key == 'notorious_hunt_buff_num' ? 3 : 99999))
+      return;
+    setState(() => row[key] = value);
+    publish();
   }
 
   @override
@@ -835,6 +937,7 @@ class _PlanEditor extends State<PlanEditor> {
       title: Text(widget.hunt ? '狩猎计划' : '刷本计划'),
       content: Column(
         children: [
+          if (problem.isNotEmpty) _errorLabel(context, problem),
           if (loading)
             const ProgressRing()
           else if (error.isNotEmpty)
@@ -862,6 +965,7 @@ class _PlanEditor extends State<PlanEditor> {
                             load(row, e.key);
                           } else {
                             setState(() {});
+                            publish();
                           }
                         },
                         width: menuWidth,
@@ -875,11 +979,13 @@ class _PlanEditor extends State<PlanEditor> {
                           value: row[e.key] ?? 0,
                           mode: SpinButtonPlacementMode.inline,
                           clearButton: false,
-                          min: dual ? 0 : 1,
+                          min: dual && e.key != 'notorious_hunt_buff_num'
+                              ? 0
+                              : 1,
                           max: e.key == 'notorious_hunt_buff_num' ? 3 : 99999,
-                          onChanged: (v) {
-                            if (v != null) setState(() => row[e.key] = v);
-                          },
+                          onTextChange: (text) =>
+                              number(e.key, int.tryParse(text)),
+                          onChanged: (v) => number(e.key, v),
                         ),
                       ),
                   ],
@@ -888,19 +994,21 @@ class _PlanEditor extends State<PlanEditor> {
         ],
       ),
       actions: [
-        commandButton('取消', () => Navigator.pop(context)),
-        commandButton(
-          '确定',
-          loading || error.isNotEmpty
-              ? null
-              : () {
-                  if (dual)
-                    row['plan_times'] =
-                        (row['single_times'] ?? 0) + (row['double_times'] ?? 0);
-                  Navigator.pop(context, row);
-                },
-          primary: true,
-        ),
+        if (widget.onChanged != null)
+          commandButton(_msg(context, '关闭'), () => Navigator.pop(context))
+        else ...[
+          commandButton('取消', () => Navigator.pop(context)),
+          commandButton(
+            '添加',
+            loading || error.isNotEmpty || problem.isNotEmpty
+                ? null
+                : () {
+                    publish();
+                    if (problem.isEmpty) Navigator.pop(context, row);
+                  },
+            primary: true,
+          ),
+        ],
       ],
     );
   }

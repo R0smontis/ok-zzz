@@ -9,6 +9,26 @@ Data record(String message, {int level = 20}) => {
 };
 
 void main() {
+  test(
+    'Disconnected capture fallback and autosave echoes stay out of the log',
+    () {
+      final log = ActivityLog();
+      final fallback = record('截图方式 · BitBlt_RenderFull');
+      final warning = record('未收到游戏画面', level: 30);
+      expect(
+        log.format([
+          fallback,
+          record('录像店营业 · Log · 录像店营业：配置已应用'),
+          warning,
+        ], connected: false),
+        [warning],
+      );
+      expect(log.format([fallback, fallback]), [fallback]);
+      log.format([], connected: false);
+      expect(log.format([fallback]), [fallback]);
+    },
+  );
+
   test('Plan summaries reflect the reset menu and localize both schedules', () {
     final entries = ActivityLog().format([
       record('OneDragonDailyTask:启动游戏 · 游戏已连接'),
@@ -42,13 +62,13 @@ void main() {
         record('OneDragonDailyTask:账号 01 一条龙执行顺序：每日签到 → 体力刷本'),
         record('一条龙 · 一条龙开始执行 每日签到（账号 01）'),
         record('一条龙 · 指令[ 吼吼饼铺 ] 节点 移动交互 -> 领取奖励 返回状态 今日已领取'),
-        record('一条龙日常 · 当前应用 · 每日签到（第 1/2 项）'),
+        record('序列任务 · 当前应用 · 每日签到（第 1/2 项）'),
       ]);
       expect(start, hasLength(2));
       expect(log.task, '每日签到');
       final next = log.format([
         record('一条龙 · 一条龙应用结束 每日签到：成功；大世界-普通'),
-        record('一条龙日常 · 账号 01 每日签到 · 成功（0 分 2 秒）'),
+        record('序列任务 · 账号 01 每日签到 · 成功（0 分 2 秒）'),
         record('一条龙 · 指令[ 一条龙 ] 节点 执行应用 返回状态 next'),
         record('一条龙 · 一条龙开始执行 体力刷本（账号 01）'),
         record('一条龙 · 指令[ 实战模拟室 升温测试 ] 节点 等待入口加载 -> 选择副本 返回状态 选择成功'),
@@ -56,8 +76,8 @@ void main() {
       expect(next.first['text'], '每日签到 · 今日已领取');
       expect(next, hasLength(3));
       expect(
-        log.caption('一条龙日常', paused: true),
-        '已暂停 · 一条龙日常 · 体力刷本 · 选择副本 · 升温测试',
+        log.caption('序列任务', paused: true),
+        '已暂停 · 序列任务 · 体力刷本 · 选择副本 · 升温测试',
       );
       const reason = '实战模拟室 代理人技能：电量不足，本次未刷本；剩余电量 56';
       const summary = '执行 2 项，成功 2 项，已完成跳过 0 项，失败 0 项；账号 01 体力刷本：$reason';
@@ -76,8 +96,8 @@ void main() {
       expect(
         log.format([
           record('OneDragonDailyTask:一条龙运行结束：$summary'),
-          record('一条龙日常 · 执行结果 · $summary'),
-          record('一条龙日常 · 已结束'),
+          record('序列任务 · 执行结果 · $summary'),
+          record('序列任务 · 已结束'),
         ]),
         isEmpty,
       );

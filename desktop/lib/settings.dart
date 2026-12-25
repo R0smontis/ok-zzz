@@ -94,6 +94,20 @@ extension Preferences on _Shell {
     ]);
   }
 
+  Future<void> captureKey(bool active) async {
+    if (Platform.isWindows &&
+        Platform.environment.containsKey('OKZZZ_UI_PORT')) {
+      unawaited(
+        _WindowCaptionState.channel.invokeMethod<void>('keyBinding', active),
+      );
+    }
+    try {
+      await widget.request({'action': 'keyBinding', 'active': active});
+    } catch (e) {
+      if (mounted) showError(e);
+    }
+  }
+
   Widget settingGroup(Data group) => Expander(
     key: PageStorageKey('settings-${group['id']}'),
     initiallyExpanded: group['id'] == 'Basic Options',
@@ -116,6 +130,7 @@ extension Preferences on _Shell {
     content: Editor(
       task: group,
       scope: 'settings',
+      onCapture: captureKey,
       request: widget.request,
       onDone: (result) {
         if (result != null) update(result);

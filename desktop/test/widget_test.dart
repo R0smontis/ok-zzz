@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluent_ui/fluent_ui.dart';
@@ -22,7 +23,7 @@ Data fixture() {
     'settings': <Data>[],
     'tasks': <Data>[
       {
-        'name': '一条龙日常',
+        'name': '序列任务',
         'id': daily,
         'app': '',
         'debug': false,
@@ -73,6 +74,332 @@ Data fixture() {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   testWidgets(
+    'Menu button changes pane width and debug stays just above settings',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 760);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final state = fixture();
+      await tester.pumpWidget(
+        DesktopApp(
+          request: (m) async => m['action'] == 'init' ? state : state['status'],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final button = find.byKey(const ValueKey('pane-toggle'));
+      double contentX() => tester.getTopLeft(find.text('游戏窗口')).dx;
+      final expanded = contentX();
+      double y(String name) => tester.getCenter(find.text(name).first).dy;
+      expect(y('调试'), greaterThan(y('序列任务') + 120));
+      expect(y('设置') - y('调试'), closeTo(y('关于') - y('设置'), 1));
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(contentX(), lessThan(expanded - 75));
+      expect(find.text('常驻助手').hitTestable(), findsNothing);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(contentX(), expanded);
+      await tester.tap(find.text('调试').first);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getCenter(find.byKey(const ValueKey('pane-indicator'))).dy,
+        closeTo(y('调试'), 1),
+      );
+      await tester.tap(find.text('序列任务').first);
+      await tester.pumpAndSettle();
+      expect(find.text('已选 1 个任务'), findsOneWidget);
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        expect(find.text('已选 1 个任务'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+    skip: full,
+  );
+
+  testWidgets('Compact windows allow showing and hiding navigation labels', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(586, 442);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final state = fixture();
+    await tester.pumpWidget(
+      DesktopApp(
+        request: (m) async => m['action'] == 'init' ? state : state['status'],
+      ),
+    );
+    await tester.pumpAndSettle();
+    final button = find.byKey(const ValueKey('pane-toggle'));
+    double contentX() => tester.getTopLeft(find.text('游戏窗口')).dx;
+    final compact = contentX();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(contentX(), greaterThan(compact + 75));
+    expect(find.text('常驻助手').hitTestable(), findsOneWidget);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(contentX(), compact);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'Wheel past either limit draws a short fading arc only at that edge',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 760);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final state = fixture();
+      final task = rows(state['tasks']).first;
+      final names = [for (var i = 0; i < 21; i++) '项目$i'];
+      field(task, '启用应用')['choices'] = <Data>[
+        for (final name in names) {'value': name},
+      ];
+      field(task, '执行顺序')['value'] = names;
+      final key = GlobalKey();
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: key,
+          child: DesktopApp(
+            request: (m) async =>
+                m['action'] == 'init' ? state : state['status'],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('序列任务').first);
+      await tester.pumpAndSettle();
+      final list = find
+          .descendant(
+            of: find.byType(ReorderableList),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      final area = tester.getRect(list);
+      final position = tester.state<ScrollableState>(list).position;
+      expect(position.maxScrollExtent, greaterThan(0));
+      Future<List<int>> samples() async {
+        final boundary =
+            key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+        return (await tester.runAsync(() async {
+          final image = await boundary.toImage(pixelRatio: 1);
+          final bytes = (await image.toByteData())!;
+          int channel(int x, int y) =>
+              bytes.getUint8((image.width * y + x) * 4);
+          final x = area.center.dx.round();
+          final top = area.top.ceil() + 2;
+          final bottom = area.bottom.floor() - 3;
+          final result = [
+            channel(x, top),
+            channel(x, bottom),
+            channel(x + 100, top),
+            channel(x + 100, bottom),
+          ];
+          image.dispose();
+          return result;
+        }))!;
+      }
+
+      Future<void> wheel(double delta) async {
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: area.center,
+            scrollDelta: Offset(0, delta),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 90));
+      }
+
+      for (final edge in [0, 1]) {
+        final before = await samples();
+        final offset = position.pixels;
+        await wheel(edge == 0 ? -120 : 120);
+        final active = await samples();
+        expect(position.pixels, offset);
+        expect(active[edge], lessThan(before[edge] - 10));
+        for (final i in [1 - edge, 2, 3]) {
+          expect(active[i], before[i]);
+        }
+        await tester.pump(const Duration(milliseconds: 130));
+        await tester.pumpAndSettle();
+        expect(await samples(), before);
+        if (edge == 0) {
+          await wheel(120);
+          await tester.pumpAndSettle();
+          expect(position.pixels, greaterThan(0));
+          position.jumpTo(position.maxScrollExtent);
+          await tester.pumpAndSettle();
+        }
+      }
+      await tester.pumpWidget(const SizedBox());
+    },
+    skip: full,
+  );
+
+  testWidgets(
+    'One pane indicator travels continuously and can reverse mid-flight',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 760);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final model = fixture();
+      await tester.pumpWidget(
+        DesktopApp(
+          request: (msg) async =>
+              msg['action'] == 'init' ? model : model['status'],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final bar = find.byKey(const ValueKey('pane-indicator'));
+      double y() => tester.getCenter(bar).dy;
+      final start = y();
+      final daily = find.text('序列任务').first;
+      final target = tester.getCenter(daily).dy;
+      await tester.tap(daily);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 54));
+      final middle = y();
+      expect(middle, inExclusiveRange(start, target));
+      await tester.tap(find.text('游戏连接').first);
+      await tester.pump();
+      await tester.pump();
+      expect(y(), closeTo(middle, 1));
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(y(), inExclusiveRange(start, middle));
+      await tester.pumpAndSettle();
+      expect(y(), closeTo(start, 1));
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Live recording stays pinned, even while reading older logs or browsing Debug',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 760);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final model = fixture();
+      Data live(int sec) => {
+        'recording': <String, dynamic>{
+          'state': '录制中',
+          'elapsed': sec,
+          'duration': 60,
+          'video_frames': sec * 10,
+          'images': sec,
+        },
+      };
+      model['status']['liveStatus'] = live(1);
+      model['logs'] = List<Data>.generate(
+        150,
+        (i) => {'level': 20, 'text': '消息 $i', 'time': '10:00:00'},
+      );
+      await tester.pumpWidget(
+        DesktopApp(
+          request: (msg) async =>
+              msg['action'] == 'init' ? model : model['status'],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final bar = find.byKey(const ValueKey('live-status'));
+      expect(
+        find.descendant(of: bar, matching: find.byType(Tooltip)),
+        findsNothing,
+      );
+      final anchor = tester.getRect(bar);
+      expect(
+        anchor.top,
+        greaterThan(
+          tester.getBottomLeft(find.byKey(const ValueKey('preview-pane'))).dy,
+        ),
+      );
+      expect(anchor.left, greaterThan(tester.getTopLeft(find.text('运行日志')).dx));
+      final logs = find
+          .ancestor(of: find.text('消息 149'), matching: find.byType(Scrollable))
+          .first;
+      final position = tester.state<ScrollableState>(logs).position;
+      position.jumpTo(position.maxScrollExtent - 200);
+      await tester.pumpAndSettle();
+      final offset = position.pixels;
+      for (var i = 2; i <= 5; i++) {
+        model['status']['liveStatus'] = live(i);
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('帧数 ${i * 10}'), findsOneWidget);
+        expect(tester.getRect(bar), anchor);
+        expect(position.pixels, offset);
+      }
+      await tester.tap(find.text('调试').first);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(bar).height, lessThan(30));
+      expect(find.textContaining('帧数 50'), findsOneWidget);
+      model['status']['liveStatus'] = <String, dynamic>{};
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+      expect(bar, findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets('Choices switch in one click, including during dismissal', (
+    tester,
+  ) async {
+    final writes = <Object?>[];
+    Widget menu(String name) => choice(
+      [
+        {'label': name, 'value': 0},
+        {'label': '$name 备选', 'value': 1},
+      ],
+      0,
+      writes.add,
+    );
+    await tester.pumpWidget(
+      FluentApp(
+        home: Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [menu('配队'), const SizedBox(width: 120), menu('传送点')],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final first = tester.getCenter(find.text('配队').hitTestable());
+    final second = tester.getCenter(find.text('传送点').hitTestable());
+    await tester.tapAt(first);
+    await tester.pumpAndSettle();
+    final bar = find.byKey(const ValueKey('choice-selected-bar'));
+    expect(bar.hitTestable(), findsOneWidget);
+    expect(tester.getSize(bar), const Size(3, 18));
+    expect(
+      tester.getCenter(find.text('配队 备选').hitTestable()).dy -
+          tester.getCenter(bar).dy,
+      greaterThanOrEqualTo(36),
+    );
+    await tester.tapAt(second);
+    await tester.pumpAndSettle();
+    expect(find.text('传送点 备选').hitTestable(), findsOneWidget);
+    expect(find.text('配队 备选').hitTestable(), findsNothing);
+    await tester.tap(find.text('传送点 备选').hitTestable());
+    await tester.pump(const Duration(milliseconds: 35));
+    await tester.tapAt(first);
+    await tester.pumpAndSettle();
+    expect(find.text('配队 备选').hitTestable(), findsOneWidget);
+    expect(writes, [1]);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('配队 备选').hitTestable(), findsNothing);
+  });
+  testWidgets(
     'Title bar, three side-by-side selectors and right pane dialog follow window size',
     (tester) async {
       tester.view.physicalSize = const Size(1200, 800);
@@ -80,7 +407,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final state = fixture();
-      state['dailyReset'] = <String, dynamic>{'邮件': 'email'};
+      state['dailyReset'] = <String, dynamic>{'咖啡店': 'coffee'};
       final events = <String>[];
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -139,9 +466,11 @@ void main() {
       }
       tester.view.physicalSize = const Size(1200, 800);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('一条龙日常').first);
+      await tester.tap(find.text('序列任务').first);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('邮件').first);
+      await tester.tap(find.text('咖啡店').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('reset-coffee-today')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 35));
       final dialog = find.byType(ContentDialog);
@@ -163,7 +492,12 @@ void main() {
       final compact = tester.getCenter(dialog);
       expect(compact.dx, closeTo(325, 1));
       expect(compact.dy, closeTo(243, 1));
-      await tester.tap(find.text('取消').first);
+      expect(events, contains('captionCovered'));
+      expect(
+        find.byKey(const ValueKey('window-close')).hitTestable(),
+        findsNothing,
+      );
+      await tester.tapAt(const Offset(220, 18));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(tester.getCenter(dialog).dy, greaterThan(compact.dy));
@@ -421,7 +755,7 @@ void main() {
       final moved = tester.getCenter(divider).dy;
       expect(moved, greaterThan(center.dy + 60));
       expect(writes.single, greaterThan(500));
-      for (final name in ['任务', '一条龙日常', '常驻助手']) {
+      for (final name in ['任务', '序列任务', '常驻助手']) {
         await tester.tap(find.text(name).first);
         await tester.pumpAndSettle();
         expect(tester.getCenter(divider).dy, closeTo(moved, 1));
@@ -521,9 +855,23 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('已暂停 · 一条龙日常 · 体力刷本 · 打开快捷手册'), findsOneWidget);
+      expect(find.text('已暂停 · 序列任务 · 体力刷本 · 打开快捷手册'), findsOneWidget);
       expect(find.text('3 / 7'), findsOneWidget);
       expect(find.text('输入:手柄 A'), findsNothing);
+      for (final label in ['体力刷本 · 打开快捷手册', '已暂停 · 序列任务 · 体力刷本 · 打开快捷手册']) {
+        expect(
+          find.ancestor(of: find.text(label), matching: find.byType(Tooltip)),
+          findsNothing,
+        );
+      }
+      final mouse = await tester.createGesture(
+        kind: ui.PointerDeviceKind.mouse,
+      );
+      await mouse.addPointer();
+      await mouse.moveTo(tester.getCenter(find.text('体力刷本 · 打开快捷手册')));
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.textContaining('Opening the handbook'), findsNothing);
+      await mouse.removePointer();
       await tester.tap(find.text('体力刷本 · 打开快捷手册'));
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
@@ -590,7 +938,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final state = fixture();
-      state['dailyReset'] = <String, dynamic>{'邮件': 'email'};
+      state['dailyReset'] = <String, dynamic>{'咖啡店': 'coffee'};
       final writes = <Data>[];
       Future<Data> request(Data msg) async {
         if (msg['action'] == 'resetToday') writes.add(msg);
@@ -600,20 +948,25 @@ void main() {
 
       await tester.pumpWidget(DesktopApp(request: request));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('一条龙日常').first);
+      await tester.tap(find.text('序列任务').first);
       await tester.pumpAndSettle();
-      final control = find.text('邮件');
+      final control = find.text('咖啡店');
       for (final confirm in [false, true]) {
         expect(find.text('重置今日'), findsNothing);
         await tester.tap(control.first);
         await tester.pumpAndSettle();
-        expect(find.textContaining('当前账号「邮件」'), findsOneWidget);
-        await tester.tap(find.text(confirm ? '重置今日' : '取消').first);
+        expect(find.byType(ContentDialog), findsNothing);
+        await tester.tap(find.byKey(const ValueKey('reset-coffee-today')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('当前账号「咖啡店」'), findsOneWidget);
+        await tester.tap(find.text(confirm ? '确认' : '取消').last);
         await tester.pumpAndSettle();
         expect(writes.length, confirm ? 1 : 0);
+        await tester.tap(control.first);
+        await tester.pumpAndSettle();
         expect(find.text('重置今日'), findsNothing);
       }
-      expect(writes.single['id'], 'email');
+      expect(writes.single['id'], 'coffee');
       expect(writes.single['confirmed'], isTrue);
       state['status']['current'] = daily;
       await tester.pump(const Duration(milliseconds: 800));
@@ -802,7 +1155,7 @@ void main() {
       await tester.tap(switches.last);
       await tester.pumpAndSettle();
       expect(writes, ['Yes', 0]);
-      final menus = find.byType(ComboBox<int>);
+      final menus = find.byType(ChoiceMenu);
       expect(menus, findsNWidgets(2));
       final short = tester.getRect(menus.first);
       final longer = tester.getRect(menus.last);
@@ -840,7 +1193,7 @@ void main() {
     expect(find.text('通知'), findsNothing);
     await tester.tap(find.text('关于').first);
     await tester.pumpAndSettle();
-    final menus = find.byType(ComboBox<int>).hitTestable();
+    final menus = find.byType(ChoiceMenu).hitTestable();
     expect(menus, findsNWidgets(2));
     expect(tester.getSize(menus.first), tester.getSize(menus.last));
     expect(find.text('更新分支'), findsOneWidget);
@@ -931,7 +1284,7 @@ void main() {
     expect(tester.widget<ToggleSwitch>(dx11).checked, isFalse);
     Finder menu(String id) => find.descendant(
       of: find.byKey(ValueKey(id)),
-      matching: find.byType(ComboBox<int>),
+      matching: find.byType(ChoiceMenu),
     );
     final themeMenu = menu('theme');
     final languageMenu = menu('language');
@@ -994,6 +1347,15 @@ void main() {
       await tester.tap(find.text('自动战斗'));
       await tester.pumpAndSettle();
       expect(find.text('测试开关'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('测试开关')).dx,
+        tester.getTopLeft(find.text('自动战斗')).dx,
+      );
+      expect(
+        find.byKey(const ValueKey('inline-panel-AutoCombatTask')),
+        findsNothing,
+      );
+      expect(find.text('保存'), findsNothing);
       final toggle = find.descendant(
         of: find.byType(Editor),
         matching: find.byType(ToggleSwitch),
@@ -1015,76 +1377,80 @@ void main() {
     skip: full,
   );
 
-  testWidgets(
-    'Daily forms slide both ways, keep actions fixed and scroll long content',
-    (tester) async {
-      tester.view.physicalSize = const Size(1100, 760);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final state = fixture();
-      state['daily'] = {'邮件': 'mail'};
-      var count = 1;
-      Future<Data> request(Data msg) async {
-        if (msg['action'] == 'status') return state['status'];
-        if (msg['action'] == 'editor')
-          return {
-            'id': 'mail',
-            'name': '编辑邮件',
-            'fields': <Data>[
-              for (var i = 0; i < count; i++)
-                {
-                  'key': 'f$i',
-                  'label': '选项$i',
-                  'value': true,
-                  'default': false,
-                },
-            ],
-          };
-        return state;
-      }
+  testWidgets('Daily forms expand inline and keep long edits while scrolling', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 760);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final state = fixture();
+    state['daily'] = {'咖啡店': 'coffee'};
+    var count = 1;
+    final saves = <Data>[];
+    Future<Data> request(Data msg) async {
+      if (msg['action'] == 'save') saves.add(msg);
+      if (msg['action'] == 'status') return state['status'];
+      if (msg['action'] == 'editor')
+        return {
+          'id': 'coffee',
+          'name': '编辑咖啡店',
+          'fields': <Data>[
+            for (var i = 0; i < count; i++)
+              {'key': 'f$i', 'label': '选项$i', 'value': true, 'default': false},
+          ],
+        };
+      return state;
+    }
 
-      await tester.pumpWidget(DesktopApp(request: request));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('一条龙日常').first);
-      await tester.pumpAndSettle();
-      final title = find.text('编辑邮件');
-      final cancel = find.text('取消');
-      await tester.tap(find.text('邮件').first);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 38));
-      final entering = tester.getTopLeft(title).dy;
-      await tester.pumpAndSettle();
-      final top = tester.getTopLeft(title);
-      final bottom = tester.getBottomLeft(cancel);
-      expect(entering, greaterThan(top.dy));
-      await tester.tap(cancel);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 112));
-      expect(tester.getTopLeft(title).dy, greaterThan(top.dy));
-      await tester.pumpAndSettle();
-      expect(title, findsNothing);
-      count = 24;
-      await tester.tap(find.byKey(const ValueKey('daily-edit-邮件')));
-      await tester.pumpAndSettle();
-      expect(tester.getTopLeft(title), top);
-      expect(tester.getBottomLeft(cancel), bottom);
-      expect(find.text('选项23').hitTestable(), findsNothing);
-      await tester.drag(find.text('选项1'), const Offset(0, -1200));
-      await tester.pumpAndSettle();
-      expect(find.text('选项23').hitTestable(), findsOneWidget);
-      expect(tester.getTopLeft(title), top);
-      expect(tester.getBottomLeft(cancel), bottom);
-      tester.view.physicalSize = const Size(600, 450);
-      await tester.pumpAndSettle();
-      expect(cancel.hitTestable(), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.tap(cancel);
-      await tester.pumpAndSettle();
-      await tester.pumpWidget(const SizedBox());
-    },
-    skip: full,
-  );
+    await tester.pumpWidget(DesktopApp(request: request));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('序列任务').first);
+    await tester.pumpAndSettle();
+    final row = find.byKey(const ValueKey('daily-row-咖啡店'));
+    final top = tester.getTopLeft(row);
+    final item = find.byKey(const ValueKey('咖啡店'));
+    final closed = tester.getSize(item).height;
+    await tester.tap(row);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 38));
+    final opening = tester.getSize(item).height;
+    await tester.pumpAndSettle();
+    expect(find.byType(ContentDialog), findsNothing);
+    expect(tester.getTopLeft(row), top);
+    expect(
+      tester.getTopLeft(find.text('选项0')).dy,
+      greaterThan(tester.getBottomLeft(row).dy),
+    );
+    final opened = tester.getSize(item).height;
+    expect(opening, inExclusiveRange(closed, opened));
+    await tester.tap(row);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(tester.getSize(item).height, inExclusiveRange(closed, opened));
+    await tester.pumpAndSettle();
+    expect(saves, isEmpty);
+    expect(tester.getSize(item).height, closed);
+    count = 24;
+    await tester.tap(find.byKey(const ValueKey('daily-edit-咖啡店')));
+    await tester.pumpAndSettle();
+    expect(find.text('选项23').hitTestable(), findsNothing);
+    await tester.tap(find.byType(ToggleSwitch).hitTestable().first);
+    await tester.drag(find.text('选项1'), const Offset(0, -1500));
+    await tester.pumpAndSettle();
+    expect(find.text('选项23').hitTestable(), findsOneWidget);
+    tester.view.physicalSize = const Size(600, 450);
+    await tester.pumpAndSettle();
+    expect(find.text('保存'), findsNothing);
+    expect(find.text('取消'), findsNothing);
+    expect(saves.single['scope'], 'app');
+    expect(saves.single['id'], 'coffee');
+    expect(saves.single['values']['f0'], isFalse);
+    expect(find.byKey(const ValueKey('daily-form-coffee')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  }, skip: full);
 
   testWidgets('Windows navigation, input selection and daily order', (
     tester,
@@ -1159,18 +1525,18 @@ void main() {
       events.any((m) => m['action'] == 'interaction' && m['id'] == 'Pynput'),
       isTrue,
     );
-    for (final name in ['一条龙日常', '常驻助手', '任务', '调试', '设置', '关于']) {
+    for (final name in ['序列任务', '常驻助手', '任务', '调试', '设置', '关于']) {
       await tester.tap(find.text(name).first);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      if (['常驻助手', '任务', '一条龙日常'].contains(name)) {
+      if (['常驻助手', '任务', '序列任务'].contains(name)) {
         expect(find.text('运行日志').hitTestable(), findsOneWidget);
         expect(tester.getTopLeft(find.text('运行日志')).dy, greaterThan(300));
         expect(find.text('时间').hitTestable(), findsOneWidget);
       } else {
         expect(find.text('运行日志').hitTestable(), findsNothing);
       }
-      if (name == '一条龙日常') {
+      if (name == '序列任务') {
         expect(find.text('邮件'), findsOneWidget);
         await shot('daily');
         await tester.tap(find.text('邮件').first);

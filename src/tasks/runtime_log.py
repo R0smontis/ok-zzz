@@ -59,8 +59,6 @@ class _LogModel(QAbstractTableModel):
             if column == 1:
                 return _LEVELS.get(row.level, _LEVELS[logging.INFO])[0]
             return row.message
-        if role == Qt.ToolTipRole and column == 2:
-            return row.message
         if role == Qt.ForegroundRole and column != 2:
             dark = isDarkTheme()
             if column == 0:

@@ -160,7 +160,7 @@ def run_package_check():
         daily.config=Config('OneDragonDailyTask',daily.default_config,folder=folder,validator=daily.validate)
         daily_card=TaskCard(daily,True)
         assert daily_card.isExpand
-        assert daily.group_name == '一条龙日常' and '执行顺序' not in daily_card.config_widget_by_key
+        assert daily.group_name == '序列任务' and '执行顺序' not in daily_card.config_widget_by_key
         editor=daily_card.config_widget_by_key['启用应用']
         first=editor.order[0]
         editor.table.resize(700,440)

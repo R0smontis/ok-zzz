@@ -1,5 +1,7 @@
 part of 'main.dart';
 
+const _captionHeight = 36.0;
+
 class _WindowCaption extends StatefulWidget {
   const _WindowCaption();
   @override
@@ -8,6 +10,18 @@ class _WindowCaption extends StatefulWidget {
 
 class _WindowCaptionState extends State<_WindowCaption>
     with WidgetsBindingObserver {
+  bool covered = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = ModalRoute.isCurrentOf(context) == false;
+    if (next != covered) {
+      covered = next;
+      unawaited(channel.invokeMethod<void>('captionCovered', covered));
+    }
+  }
+
   static const channel = MethodChannel('ok_zzz/window');
   bool maximized = false;
 
@@ -54,7 +68,7 @@ class _WindowCaptionState extends State<_WindowCaption>
                   : Colors.transparent,
               child: SizedBox(
                 width: 46,
-                height: 36,
+                height: _captionHeight,
                 child: Center(
                   child: glyph(
                     icon,

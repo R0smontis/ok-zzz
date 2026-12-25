@@ -204,6 +204,23 @@ def test_engagement_already_claimed_does_not_repeat_input():
     op.ctx.controller.btn_press.assert_not_called()
 
 
+@pytest.mark.parametrize('reward_seen,prompt', [(True, '活跃奖助'), (False, '活沃奖助')])
+def test_partial_engagement_checks_claim_result_instead_of_fourth_milestone(reward_seen, prompt):
+    op = operation(EngagementRewardApp)
+    op.handle_init()
+    op._pad_reward_seen = reward_seen
+    rows = fixture(op, 'engagement-confirmed')
+    next(row for row in rows if row.data == '活跃奖励').data = prompt
+    op._previous_node = None
+    op._previous_round_result = op.check_reward()
+    op.round_by_find_area = Mock(return_value=op.round_fail())
+    result = op.check_engagement()
+    assert result.is_success and result.status == (op.STATUS_CLAIM_SUCCESS if reward_seen else op.STATUS_NO_REWARD)
+    op._previous_round_result = op.round_retry('等待实际活跃度奖励结果')
+    assert op.check_engagement().is_fail
+    op.ctx.controller.btn_press.assert_not_called()
+
+
 def test_engagement_repeated_claim_without_game_change_is_bounded():
     op=operation(EngagementRewardApp);op.handle_init()
     fixture(op,'engagement-before-claim')
@@ -1085,6 +1102,30 @@ def test_controller_prompt_title_label_still_matches_enter_target():
     assert str_utils.find_best_match_by_difflib('进入游戏',['点击进入游戏'])==0
 
 
+def test_title_unresponsive_in_background_waits_for_focus_with_bounded_confirmations():
+    from zzz_od.operation.enter_game.enter_game import EnterGame
+    op = operation(EnterGame)
+    op.force_login = op.after_first_enter_click = op.after_second_enter_click = False
+    op.ctx.controller.game_win = SimpleNamespace(is_win_active=False)
+    op.check_game_data_updated = Mock(return_value=None)
+    op.check_enter_click_status_text = Mock(return_value=('点击进入游戏', None))
+    for _ in range(op.MAX_TITLE_PRESSES):
+        assert op.check_enter_click_status().result == R.WAIT
+    for _ in range(2):
+        result = op.check_enter_click_status()
+        assert result.result == R.RETRY and '前台' in result.status
+    assert op.ctx.controller.btn_press.call_count == op.MAX_TITLE_PRESSES
+    op.ctx.controller.game_win.is_win_active = True
+    for _ in range(2):
+        assert op.check_enter_click_status().result == R.WAIT
+    assert op.check_enter_click_status().is_fail
+    assert op.ctx.controller.btn_press.call_count == op.MAX_TITLE_PRESSES + 2
+    op.check_enter_click_status_text.return_value = ('加载配置数据中', None)
+    assert op.check_enter_click_status().result == R.WAIT
+    op.check_enter_click_status_text.return_value = ('点击进入游戏', None)
+    assert op.check_enter_click_status().result == R.WAIT
+
+
 def menu_context(op):
     from zzz_od.context.zzz_context import ZContext
     from onedragon.base.screen.screen_loader import ScreenContext
@@ -1536,6 +1577,17 @@ def test_intel_board_without_site_stops_with_reason():
     result=op.open_filter()
     assert result.is_fail and result.status==IntelBoardApp.STATUS_NO_SITE
     op.ctx.controller.btn_press.assert_not_called()
+
+
+def test_unavailable_intel_board_returns_without_marking_success(monkeypatch):
+    from zzz_od.application.intel_board import intel_board_app as board
+    op = operation(board.IntelBoardApp)
+    back = Mock()
+    back.return_value.execute.return_value.success = True
+    monkeypatch.setattr(board, 'BackToNormalWorld', back)
+    result = op.leave_unavailable_board()
+    assert result.is_fail and result.status == op.STATUS_NO_SITE
+    back.return_value.execute.assert_called_once_with()
 
 
 def test_combat_tab_category_moves_down_to_shiyu_and_waits_while_list_settles():

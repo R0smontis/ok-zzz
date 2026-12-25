@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "win32_window.h"
+#include <imm.h>
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -30,6 +31,8 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   bool close_to_tray_ = false;
   bool hidden_ = false;
+  HIMC binding_ime_ = nullptr;
+  void SetKeyBinding(bool active);
   bool TrayIcon(HWND hwnd, DWORD operation);
 };
 

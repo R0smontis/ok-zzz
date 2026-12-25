@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from src.desktop.activity import record_changes, reset_today, task_progress
+from src.desktop.activity import live_status, record_changes, reset_today, task_progress
 
 
 def test_progress_counts_all_instances_not_attempts():
@@ -46,6 +46,26 @@ def test_task_plan_and_earnings_progress():
     assert task_progress(Record(app_id='bagel'), ctx) == {'done': 150, 'total': 400}
     app.config.target_profit = 0
     assert task_progress(Record(app_id='bagel'), ctx) == {'done': 2, 'total': 5}
+
+
+def test_live_counters_never_push_history_and_errors_survive(monkeypatch):
+    write = Mock()
+    monkeypatch.setattr('src.desktop.activity.append_runtime_log', write)
+    previous = None
+    for i in range(16):
+        live = {}
+        info = {'截图样本': str(i), '已录制秒': str(i), '录制时长秒': '60', '视频帧数': str(i * 10),
+                '用户输入记录': str(i), '事件记录': str(i), '错误': '无'}
+        live_status(live, '诊断', True, info, dict(state='录制中', elapsed=i + .5, video_frames=i * 10))
+        assert live['recording'] == dict(state='录制中', elapsed=i, video_frames=i * 10)
+        previous = record_changes(previous, '诊断', '运行中', info)
+    write.assert_called_once_with('诊断 · 运行中')
+    record_changes(previous, '诊断', '', {'错误': '写入失败'})
+    write.assert_called_with('诊断 · 错误 · 写入失败', logging.ERROR)
+    live = {}
+    live_status(live, '诊断', False, {}, dict(state='已保存'))
+    live_status(live, '战斗', True, {'助手状态': '战斗中：剩余 7 秒'}, {})
+    assert live == {'assistants': {'战斗': '战斗中：剩余 7 秒'}}
 
 
 def test_log_only_records_changed_values(monkeypatch):

@@ -7,6 +7,10 @@ extension _DailyPage on _Shell {
     final items = rows(
       choices['choices'],
     ).map((d) => d['value'] as String).toSet();
+    final removed = List<String>.from(
+      field(task, '已移除应用')['value'] ?? const [],
+    ).where(items.contains).toSet();
+    items.removeAll(removed);
     final order = {
       ...List<String>.from(field(task, '执行顺序')['value']),
       ...items,
@@ -20,18 +24,60 @@ extension _DailyPage on _Shell {
       for (final t in tasks)
         if (t['app'] != '') t['app']: t,
     };
-    final canEdit =
+    bool editable() =>
+        mounted &&
         !busy &&
         !starting &&
         status['current'] != task['id'] &&
         state(task)['enabled'] != true;
-    final all = enabled.length == order.length;
+    final canEdit = editable();
+    final all = order.isNotEmpty && enabled.length == order.length;
     final en = _english(context);
-    void save() => saveDaily(order, order.where(enabled.contains).toList());
+    void save({bool membership = false}) => saveDaily(
+      order,
+      order.where(enabled.contains).toList(),
+      removed: membership ? removed.toList() : null,
+    );
     void move(int from, int to) {
-      if (!canEdit || from == to) return;
+      if (!editable() || from == to || to < 0 || to >= order.length) return;
       order.insert(to, order.removeAt(from));
       save();
+    }
+
+    Future<void> remove(String name) async {
+      final confirmed = await ask(
+        context,
+        _msg(context, '删除任务'),
+        en
+            ? 'Remove ${_msg(context, name)} from Task sequence? Its settings and records will be kept.'
+            : '从序列任务中移除「$name」？配置和运行记录会保留。',
+        confirmLabel: en ? 'Delete' : '删除',
+      );
+      if (!confirmed || !editable()) return;
+      dailyEditors.remove(name);
+      order.remove(name);
+      enabled.remove(name);
+      removed.add(name);
+      save(membership: true);
+    }
+
+    Future<void> restore() async {
+      final name = await restoreMenu.showFlyout<String>(
+        builder: (menuContext) => MenuFlyout(
+          items: [
+            for (final item in removed)
+              MenuFlyoutItem(
+                text: Text(_msg(context, item)),
+                closeAfterClick: false,
+                onPressed: () => Navigator.pop(menuContext, item),
+              ),
+          ],
+        ),
+      );
+      if (name == null || !editable()) return;
+      removed.remove(name);
+      order.add(name);
+      save(membership: true);
     }
 
     final list = _DailyList(
@@ -39,30 +85,126 @@ extension _DailyPage on _Shell {
       onMove: move,
       itemBuilder: (context, i) {
         final name = order[i];
-        final app = (editors[name] ?? resets[name]) as String?;
+        final app = name == '邮件'
+            ? null
+            : (editors[name] ?? resets[name]) as String?;
         final checked = enabled.contains(name);
         void toggle() {
+          if (!editable()) return;
           if (!enabled.remove(name)) enabled.add(name);
           save();
         }
 
         final config = byApp[app];
-        return _DailyRow(
+        final options = dailyEditors[name];
+        final data = options?.data;
+        final expanded = options != null;
+        final hasOptions =
+            app != null &&
+            (editors[name] != null || canResetRecords || expanded);
+        void expand() {
+          if (!editable() || app == null) return;
+          // The bridge uses the same task instance for shared app settings.
+          if (expanded) {
+            setDailyEditor(name, null);
+          } else if (editors[name] == null) {
+            setDailyEditor(name, {'id': app, 'name': name, 'fields': <Data>[]});
+          } else if (config != null) {
+            setDailyEditor(name, {...config, 'id': app});
+          } else {
+            setDailyEditor(
+              name,
+              widget.request({'action': 'editor', 'id': app}),
+            );
+          }
+        }
+
+        void run(String mode) {
+          if (editable()) taskAction(task, 'start', mode: mode, name: name);
+        }
+
+        Future<void> showMenu(TapUpDetails tap) async {
+          if (!editable() || dailyMenu.isOpen) return;
+          // Close the flyout before opening a confirmation dialog on this navigator.
+          final action = await dailyMenu.showFlyout<VoidCallback>(
+            position: tap.globalPosition,
+            builder: (menuContext) => _dailyCommands(
+              menuContext,
+              checked: checked,
+              expanded: expanded,
+              runFrom: order.skip(i).any(enabled.contains)
+                  ? () => run('from')
+                  : null,
+              runSingle: () => run('single'),
+              toggle: toggle,
+              expand: hasOptions ? expand : null,
+              index: i,
+              last: order.length - 1,
+              move: (to) => move(i, to),
+              remove: () => remove(name),
+            ),
+          );
+          if (editable()) action?.call();
+        }
+
+        return _DailyEntry(
           key: ValueKey(name),
-          index: i,
-          name: name,
-          checked: checked,
-          current: status['current'] == task['id'] && activity.task == name,
-          details: _dailySummary(
-            app,
-            rows(config?['fields'] ?? model['dailyDetails']?[app]),
-            config?['summaryKey'],
+          header: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onSecondaryTapUp: canEdit ? showMenu : null,
+            child: SizedBox(
+              height: 46,
+              child: _DailyRow(
+                index: i,
+                name: name,
+                checked: checked,
+                current:
+                    status['current'] == task['id'] && activity.task == name,
+                details: _dailySummary(
+                  app,
+                  rows(config?['fields'] ?? model['dailyDetails']?[app]),
+                  config?['summaryKey'],
+                ),
+                onToggle: canEdit ? toggle : null,
+                onEdit: hasOptions && canEdit ? expand : null,
+                hasEditor: app != null,
+                expanded: expanded,
+              ),
+            ),
           ),
-          onToggle: canEdit ? toggle : null,
-          onEdit: app != null && (editors[name] != null || canResetRecords)
-              ? () => editDaily(name, app)
-              : null,
-          hasEditor: app != null,
+          options: options == null || app == null
+              ? null
+              : FutureBuilder<Data>(
+                  initialData: data is Data ? data : null,
+                  future: data is Future<Data> ? data : null,
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      return InfoBar(
+                        title: _errorLabel(context, message(snapshot.error!)),
+                        severity: InfoBarSeverity.error,
+                      );
+                    }
+                    if (!snapshot.hasData) return const SizedBox.shrink();
+                    return AbsorbPointer(
+                      absorbing: !canEdit,
+                      child: LayoutBuilder(
+                        builder: (context, box) => Editor(
+                          key: ValueKey('daily-form-$app'),
+                          inlineStart: _DailyRow.nameStart(box.maxWidth),
+                          task: {...snapshot.data!, 'app': app},
+                          request: taskRequest,
+                          scope: 'app',
+                          draft: options.draft,
+                          periods: resetPeriods(app),
+                          canReset: canResetRecords,
+                          onRecordChanged: update,
+                          onDone: savedTask,
+                          onSaveError: showError,
+                        ),
+                      ),
+                    );
+                  },
+                ),
         );
       },
     );
@@ -76,7 +218,9 @@ extension _DailyPage on _Shell {
     final launch = field(task, '启动游戏');
     final close = field(task, '关闭游戏');
     final count = Text(
-      '${en ? 'Selected' : '已选'} ${enabled.length} / ${order.length}',
+      en
+          ? '${enabled.length} ${enabled.length == 1 ? 'task' : 'tasks'} selected'
+          : '已选 ${enabled.length} 个任务',
       style: TextStyle(color: muted(context), fontSize: 13),
     );
     Widget boundary(Data option, IconData icon, {bool compact = false}) {
@@ -100,15 +244,14 @@ extension _DailyPage on _Shell {
             color: muted(context).withValues(alpha: states.isHovered ? .07 : 0),
           ),
           child: Row(
-            mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max,
             children: [
-              if (!compact) gap(38),
+              gap(_DailyRow.gripWidth),
               Checkbox(
                 key: ValueKey('daily-check-$key'),
                 checked: checked,
                 onChanged: canEdit ? (_) => toggle() : null,
               ),
-              gap(compact ? 8 : 16),
+              gap(compact ? 10 : 16),
               if (!compact) ...[glyph(icon, color: muted(context)), gap(9)],
               Text(
                 _msg(context, key),
@@ -123,34 +266,25 @@ extension _DailyPage on _Shell {
           ),
         ),
       );
-      return compact
-          ? row
-          : Card(
-              padding: EdgeInsets.zero,
-              borderRadius: BorderRadius.circular(8),
-              child: row,
-            );
+      return Card(
+        padding: EdgeInsets.zero,
+        borderRadius: BorderRadius.circular(8),
+        child: row,
+      );
     }
 
     return LayoutBuilder(
       builder: (context, box) {
-        final small = box.maxHeight < 302 || box.maxWidth < 640;
-        final short = box.maxHeight < 164;
-        final controls = [
-          if (launch.isNotEmpty)
-            boundary(launch, WindowsIcons.game, compact: small),
-          if (close.isNotEmpty)
-            boundary(close, WindowsIcons.power_button, compact: small),
-        ];
+        final small = box.maxWidth < 640;
         return Padding(
-          padding: EdgeInsets.fromLTRB(16, short ? 4 : 12, 16, 6),
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
           child: Column(
             children: [
               Row(
                 children: [
-                  if (!short && box.maxWidth > (en ? 690 : 480)) ...[
+                  if (box.maxWidth > (en ? 690 : 480)) ...[
                     Text(
-                      _msg(context, '一条龙日常'),
+                      _msg(context, '序列任务'),
                       style: const TextStyle(
                         fontSize: 20,
                         fontWeight: FontWeight.w600,
@@ -159,26 +293,179 @@ extension _DailyPage on _Shell {
                     gap(14),
                   ],
                   Expanded(child: count),
+                  if (removed.isNotEmpty) ...[
+                    FlyoutTarget(
+                      controller: restoreMenu,
+                      child: KeyedSubtree(
+                        key: const ValueKey('daily-add'),
+                        child: tool(
+                          WindowsIcons.add,
+                          _msg(context, '添加任务'),
+                          canEdit ? restore : null,
+                        ),
+                      ),
+                    ),
+                    gap(6),
+                  ],
                   select,
                   gap(10),
                   taskActions(task, canStart: enabled.isNotEmpty),
                 ],
               ),
-              gap(short ? 4 : 10),
-              if (!small && launch.isNotEmpty) ...[controls.first, gap(6)],
-              Expanded(child: list),
-              if (!small && close.isNotEmpty) ...[gap(6), controls.last],
-              if (small && controls.isNotEmpty) ...[
-                gap(short ? 0 : 4),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: controls,
-                ),
+              if (launch.isNotEmpty) ...[
+                gap(4),
+                boundary(launch, WindowsIcons.game, compact: small),
+              ],
+              gap(6),
+              Expanded(
+                child: FlyoutTarget(controller: dailyMenu, child: list),
+              ),
+              if (close.isNotEmpty) ...[
+                gap(6),
+                boundary(close, WindowsIcons.power_button, compact: small),
               ],
             ],
           ),
         );
       },
+    );
+  }
+}
+
+MenuFlyout _dailyCommands(
+  BuildContext context, {
+  required bool checked,
+  required bool expanded,
+  required VoidCallback? runFrom,
+  required VoidCallback runSingle,
+  required VoidCallback toggle,
+  required VoidCallback? expand,
+  required int index,
+  required int last,
+  required ValueChanged<int> move,
+  required VoidCallback remove,
+}) {
+  MenuFlyoutItem item(
+    Widget icon,
+    String label,
+    VoidCallback? action, {
+    Color? color,
+  }) => MenuFlyoutItem(
+    leading: SizedBox.square(dimension: 16, child: Center(child: icon)),
+    text: Text(
+      _msg(context, label),
+      style: color == null ? null : TextStyle(color: color),
+    ),
+    closeAfterClick: false,
+    onPressed: action == null ? null : () => Navigator.pop(context, action),
+  );
+  return MenuFlyout(
+    constraints: const BoxConstraints(minWidth: 172, maxWidth: 260),
+    items: [
+      item(const Icon(FluentIcons.play_resume, size: 16), '从此处运行', runFrom),
+      item(glyph(WindowsIcons.play), '单独运行', runSingle),
+      MenuFlyoutSeparator(),
+      item(
+        glyph(checked ? WindowsIcons.toggle_right : WindowsIcons.toggle_left),
+        checked ? '禁用任务' : '启用任务',
+        toggle,
+      ),
+      if (expand != null)
+        item(
+          glyph(
+            expanded ? WindowsIcons.chevron_up : WindowsIcons.chevron_down,
+            size: 12,
+          ),
+          expanded ? '收起选项' : '展开选项',
+          expand,
+        ),
+      MenuFlyoutSeparator(),
+      item(
+        glyph(WindowsIcons.chevron_up, size: 12),
+        '上移',
+        index > 0 ? () => move(index - 1) : null,
+      ),
+      item(
+        glyph(WindowsIcons.chevron_down, size: 12),
+        '下移',
+        index < last ? () => move(index + 1) : null,
+      ),
+      item(
+        const Icon(FluentIcons.double_chevron_up, size: 14),
+        '置顶',
+        index > 0 ? () => move(0) : null,
+      ),
+      item(
+        const Icon(FluentIcons.double_chevron_down, size: 14),
+        '置底',
+        index < last ? () => move(last) : null,
+      ),
+      MenuFlyoutSeparator(),
+      item(
+        glyph(WindowsIcons.delete, color: Colors.red),
+        '删除任务',
+        remove,
+        color: Colors.red,
+      ),
+    ],
+  );
+}
+
+class _DailyEntry extends StatefulWidget {
+  const _DailyEntry({required super.key, required this.header, this.options});
+  final Widget header;
+  final Widget? options;
+  @override
+  State<_DailyEntry> createState() => _DailyEntryState();
+}
+
+class _DailyEntryState extends State<_DailyEntry>
+    with AutomaticKeepAliveClientMixin {
+  bool reveal = false;
+  @override
+  bool get wantKeepAlive => widget.options != null;
+
+  @override
+  void didUpdateWidget(_DailyEntry oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((oldWidget.options == null) != (widget.options == null)) {
+      reveal = wantKeepAlive;
+      updateKeepAlive();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        widget.header,
+        AnimatedSize(
+          duration: const Duration(milliseconds: 150),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          onEnd: () {
+            if (!reveal) return;
+            reveal = false;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || !wantKeepAlive) return;
+              final tall =
+                  context.size!.height >
+                  Scrollable.of(context).position.viewportDimension;
+              Scrollable.ensureVisible(
+                context,
+                alignmentPolicy: tall
+                    ? ScrollPositionAlignmentPolicy.explicit
+                    : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+                duration: const Duration(milliseconds: 150),
+                curve: Curves.easeOutCubic,
+              );
+            });
+          },
+          child: widget.options ?? const SizedBox.shrink(),
+        ),
+      ],
     );
   }
 }
@@ -210,29 +497,20 @@ class _DailyListState extends State<_DailyList> {
     padding: EdgeInsets.zero,
     child: ClipRRect(
       borderRadius: BorderRadius.circular(8),
-      child: LayoutBuilder(
-        builder: (context, box) {
-          final lines = (box.maxHeight / 45).round().clamp(
-            1,
-            widget.count.clamp(1, 1000),
-          );
-          return ReorderableList(
-            key: const PageStorageKey('daily-list'),
-            controller: controller,
-            primary: false,
-            padding: EdgeInsets.zero,
-            itemExtent: (box.maxHeight / lines).clamp(42.0, 50.0),
-            itemCount: widget.count,
-            onReorderItem: widget.onMove,
-            proxyDecorator: (child, index, animation) => Card(
-              padding: EdgeInsets.zero,
-              backgroundColor: FluentTheme.of(context).scaffoldBackgroundColor,
-              borderColor: ink(context),
-              child: child,
-            ),
-            itemBuilder: widget.itemBuilder,
-          );
-        },
+      child: ReorderableList(
+        key: const PageStorageKey('daily-list'),
+        controller: controller,
+        primary: false,
+        padding: EdgeInsets.zero,
+        itemCount: widget.count,
+        onReorderItem: widget.onMove,
+        proxyDecorator: (child, index, animation) => Card(
+          padding: EdgeInsets.zero,
+          backgroundColor: FluentTheme.of(context).scaffoldBackgroundColor,
+          borderColor: ink(context),
+          child: child,
+        ),
+        itemBuilder: widget.itemBuilder,
       ),
     ),
   );
@@ -298,7 +576,6 @@ List<(String, bool?)> _dailySummary(
 
 class _DailyRow extends StatelessWidget {
   const _DailyRow({
-    super.key,
     required this.index,
     required this.name,
     required this.checked,
@@ -307,15 +584,20 @@ class _DailyRow extends StatelessWidget {
     required this.onToggle,
     required this.onEdit,
     required this.hasEditor,
+    required this.expanded,
   });
   final int index;
   final String name;
-  final bool checked, current, hasEditor;
+  final bool checked, current, hasEditor, expanded;
   final List<(String, bool?)> details;
   final VoidCallback? onToggle, onEdit;
 
+  static const gripWidth = 38.0, checkWidth = 20.0;
+  static bool compactAt(double width) => width < 600;
+  static double nameStart(double width) =>
+      gripWidth + checkWidth + (compactAt(width) ? 10 : 16 + 16 + 9);
+
   static const icons = {
-    '兑换码': WindowsIcons.tag,
     '邮件': WindowsIcons.mail,
     '每日签到': WindowsIcons.calendar_day,
     '录像店营业': WindowsIcons.video,
@@ -349,7 +631,7 @@ class _DailyRow extends StatelessWidget {
       child: MouseRegion(
         cursor: editable ? SystemMouseCursors.grab : SystemMouseCursors.basic,
         child: SizedBox(
-          width: 38,
+          width: gripWidth,
           height: double.infinity,
           child: Tooltip(
             message: en ? 'Drag to reorder' : '拖动排序',
@@ -364,7 +646,7 @@ class _DailyRow extends StatelessWidget {
     );
     return LayoutBuilder(
       builder: (context, box) {
-        final compact = box.maxWidth < 600;
+        final compact = compactAt(box.maxWidth);
         final body = Row(
           children: [
             grip,
@@ -469,11 +751,15 @@ class _DailyRow extends StatelessWidget {
                   ? null
                   : Tooltip(
                       key: ValueKey('daily-edit-$name'),
-                      message: en ? 'Edit $title' : '编辑$title',
-                      child: glyph(
-                        WindowsIcons.chevron_right,
-                        size: 12,
-                        color: secondary,
+                      message: _msg(context, expanded ? '收起选项' : '展开选项'),
+                      child: AnimatedRotation(
+                        turns: expanded ? .5 : 0,
+                        duration: const Duration(milliseconds: 150),
+                        child: glyph(
+                          WindowsIcons.chevron_down,
+                          size: 12,
+                          color: secondary,
+                        ),
                       ),
                     ),
             ),

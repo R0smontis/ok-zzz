@@ -154,9 +154,9 @@ extension Pages on _Shell {
               ),
             ],
           ),
-          end: const Align(
+          end: Align(
             alignment: Alignment.centerRight,
-            child: _GuideButton(),
+            child: _GuideButton(onPressed: openGuide),
           ),
         );
         Widget modes(
@@ -164,22 +164,30 @@ extension Pages on _Shell {
           String field,
           List<(String, String, String, IconData)> options, {
           Widget? end,
+          Widget? footer,
         }) => selector(
           title,
-          ListView(
-            primary: false,
-            padding: EdgeInsets.zero,
+          Column(
             children: [
-              for (final (id, name, description, icon) in options)
-                modeTile(
-                  id,
-                  name,
-                  description,
-                  icon,
-                  field,
-                  narrow: narrow,
-                  compact: compact,
+              Expanded(
+                child: ListView(
+                  primary: false,
+                  padding: EdgeInsets.zero,
+                  children: [
+                    for (final (id, name, description, icon) in options)
+                      modeTile(
+                        id,
+                        name,
+                        description,
+                        icon,
+                        field,
+                        narrow: narrow,
+                        compact: compact,
+                      ),
+                  ],
                 ),
+              ),
+              if (footer != null) footer,
             ],
           ),
           end: end,
@@ -194,20 +202,30 @@ extension Pages on _Shell {
           ),
           ('BitBlt', 'BitBlt', '速度优先', WindowsIcons.camera),
         ]);
-        final inputs = modes('交互方式', 'interaction', [
-          (
-            'BackgroundGamepad',
-            '后台模式',
-            narrow ? '虚拟手柄' : '虚拟手柄 · ViGEmBus',
-            WindowsIcons.game,
-          ),
-          (
-            'Pynput',
-            '前台模式',
-            narrow ? '键鼠' : '键鼠 · 切换至游戏窗口',
-            WindowsIcons.system,
-          ),
-        ], end: inline ? actions : null);
+        final inputs = modes(
+          '交互方式',
+          'interaction',
+          [
+            (
+              'BackgroundGamepad',
+              '后台模式',
+              _msg(context, '虚拟手柄'),
+              WindowsIcons.game,
+            ),
+            (
+              'Pynput',
+              '前台模式',
+              narrow ? '键鼠' : '键鼠 · 切换至游戏窗口',
+              WindowsIcons.system,
+            ),
+          ],
+          end: inline ? actions : null,
+          footer:
+              status['interaction'] == 'BackgroundGamepad' &&
+                  status['vigemBus'] != null
+              ? driverStatus(status['vigemBus'])
+              : null,
+        );
         return _PageList('游戏连接', [
           if (!inline) ...[actions, gap(compact ? 4 : 8)],
           Row(
@@ -298,6 +316,48 @@ extension Pages on _Shell {
     } catch (e) {
       if (mounted) showError(e);
     }
+  }
+
+  Widget driverStatus(String state) {
+    final ready = state == 'running';
+    final label = _msg(context, switch (state) {
+      'running' => '已安装',
+      'missing' => '未安装',
+      'stopped' => '未运行',
+      _ => '检测失败',
+    });
+    final guide = _msg(context, state == 'missing' ? '安装指引' : '排查指引');
+    return LayoutBuilder(
+      builder: (context, box) {
+        final short = box.maxWidth < 224;
+        final description = 'ViGEmBus $label';
+        return Row(
+          children: [
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: ready
+                      ? Status(description, true)
+                      : HyperlinkButton(
+                          onPressed: () => openGuide('ViGEmBus'),
+                          child: Text(
+                            '${short ? label : description} · $guide',
+                          ),
+                        ),
+                ),
+              ),
+            ),
+            tool(
+              WindowsIcons.refresh,
+              _msg(context, '重新检测 ViGEmBus'),
+              busy ? null : () => command('checkVigemBus'),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Widget modeTile(
@@ -461,12 +521,19 @@ extension Pages on _Shell {
     final expanded = expandedTasks.contains(id);
     void toggle() => expandTask(id, !expanded);
     final periods = resetPeriods(t['app']);
-    final expandable = rows(t['fields']).isNotEmpty || periods.isNotEmpty;
+    final expandable =
+        t['app'] != 'email' &&
+        (rows(t['fields']).isNotEmpty || periods.isNotEmpty);
+    const nameStart = 6.0 + 16 + 12;
     final header = Row(
       children: [
-        gap(6),
-        glyph(icon),
-        gap(12),
+        SizedBox(
+          width: nameStart,
+          child: Padding(
+            padding: const EdgeInsetsDirectional.only(start: 6, end: 12),
+            child: glyph(icon),
+          ),
+        ),
         Expanded(
           child: LayoutBuilder(
             builder: (context, box) {
@@ -481,14 +548,28 @@ extension Pages on _Shell {
                   SizedBox(width: box.maxWidth < 400 ? 120 : 152, child: name),
                   gap(12),
                   Expanded(
-                    child: Tooltip(
-                      message: detail,
-                      child: Text(
-                        detail,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: muted(context)),
-                      ),
+                    child: ValueListenableBuilder<Data>(
+                      valueListenable: liveStatus,
+                      builder: (context, live, _) {
+                        final message = s['paused'] == true
+                            ? detail!
+                            : _msg(
+                                context,
+                                live['assistants']?[t['name']] ?? detail,
+                              );
+                        return Tooltip(
+                          message: message,
+                          child: Text(
+                            message,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: muted(context),
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ),
                 ],
@@ -553,16 +634,15 @@ extension Pages on _Shell {
                 padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
                 child: Editor(
                   key: ValueKey(id),
+                  inlineStart: nameStart,
                   task: t,
                   scope: 'task',
                   periods: periods,
                   canReset: canResetRecords,
                   onRecordChanged: update,
-                  request: widget.request,
-                  onDone: (result) {
-                    if (result != null) update(result);
-                    if (mounted) expandTask(id, false);
-                  },
+                  request: taskRequest,
+                  onDone: savedTask,
+                  onSaveError: showError,
                 ),
               )
             : const SizedBox(width: double.infinity),
@@ -607,14 +687,18 @@ extension Pages on _Shell {
         ),
         if (live) ...[
           gap(12),
-          if (status['frame'] != null)
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 290),
-              child: Image.memory(
-                base64Decode(status['frame']),
-                gaplessPlayback: true,
-              ),
-            ),
+          // Keep the recording controls stationary while the first frame is in flight.
+          SizedBox(
+            width: 290 * 16 / 9,
+            height: 290,
+            child: status['frame'] == null
+                ? const _WaitingFrame()
+                : Image.memory(
+                    base64Decode(status['frame']),
+                    fit: BoxFit.contain,
+                    gaplessPlayback: true,
+                  ),
+          ),
           gap(10),
           Wrap(
             spacing: 10,
@@ -664,26 +748,29 @@ extension Pages on _Shell {
 
   Widget updatePanel() {
     final data = status['update'] as Data? ?? {};
-    final ready = data['ready'] == true;
+    final installed = model['updates'] == true;
+    final ready = installed && data['ready'] == true;
     final waiting = data['busy'] == true || busy;
     final versions = List<String>.from(data['versions'] ?? const []);
     final current = data['current'] ?? model['version'];
     final target = versions.contains(updateTarget)
         ? updateTarget
-        : data['latest'];
+        : data['latest'] ?? versions.where((v) => v != current).firstOrNull;
     final progress = data['progress'] as num?;
     Future<void> run(String action, {Data? args}) =>
         command('updates', id: action, args: args);
     return Panel([
-      line(
-        WindowsIcons.refresh,
-        _msg(context, '检查更新'),
-        end: _switch(
-          data['enabled'] == true,
-          waiting || ready ? null : (v) => run('enabled', args: {'value': v}),
+      if (installed) ...[
+        line(
+          WindowsIcons.refresh,
+          _msg(context, '自动检查更新'),
+          end: _switch(
+            data['enabled'] == true,
+            waiting || ready ? null : (v) => run('enabled', args: {'value': v}),
+          ),
         ),
-      ),
-      gap(16),
+        gap(16),
+      ],
       line(
         WindowsIcons.list,
         _msg(context, '更新分支'),
@@ -692,7 +779,7 @@ extension Pages on _Shell {
             {'label': _msg(context, '正式版'), 'value': 'stable'},
             {'label': _msg(context, '开发版'), 'value': 'beta'},
           ],
-          data['channel'],
+          data['channel'] ?? 'stable',
           waiting || ready ? null : (v) => run('channel', args: {'value': v}),
           width: 152,
         ),
@@ -707,7 +794,7 @@ extension Pages on _Shell {
         runSpacing: 8,
         children: [
           Text(
-            '${_msg(context, '当前版本')} $current',
+            '${_msg(context, '当前版本')} ${current ?? '—'}${installed ? '' : ' · ${_msg(context, "源码版")}'}',
             style: TextStyle(color: muted(context)),
           ),
           if (!ready)
@@ -717,14 +804,19 @@ extension Pages on _Shell {
               children: [
                 actionButton(
                   WindowsIcons.repair,
-                  _msg(context, '修复安装'),
+                  _msg(context, installed ? '修复安装' : '下载修复包'),
                   waiting
                       ? null
                       : () async {
                           if (await ask(
                             context,
-                            _msg(context, '修复安装'),
-                            _msg(context, '重新下载当前版本并保留用户配置？'),
+                            _msg(context, installed ? '修复安装' : '下载修复包'),
+                            _msg(
+                              context,
+                              installed
+                                  ? '重新下载当前版本并保留用户配置？'
+                                  : '下载当前版本的独立版压缩包？源码和配置会保留。',
+                            ),
                           )) {
                             await run('repair');
                           }
@@ -753,59 +845,98 @@ extension Pages on _Shell {
         gap(10),
         ProgressBar(value: progress == null ? null : progress.toDouble() * 100),
       ],
-      if (!ready && versions.isNotEmpty) ...[
+      if (data['exported'] == true)
+        Align(
+          alignment: Alignment.centerRight,
+          child: commandButton(
+            _msg(context, '打开目录'),
+            () => command('folder', id: 'releases'),
+          ),
+        ),
+      if (!ready) ...[
         gap(12),
         Wrap(
+          alignment: WrapAlignment.spaceBetween,
           spacing: 8,
           runSpacing: 8,
-          alignment: WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            choice(
-              [
-                for (final version in versions)
-                  {'label': version, 'value': version},
-              ],
-              target,
-              waiting ? null : selectUpdate,
-              width: 152,
-            ),
-            commandButton(
-              _msg(context, '下载版本'),
-              waiting || target == null || target == current
-                  ? null
-                  : () async {
-                      if (await ask(
-                        context,
-                        _msg(context, '下载版本'),
-                        '下载 $target？',
-                      )) {
-                        await run('download', args: {'version': target});
-                      }
-                    },
-              primary: true,
-            ),
+            Text(_msg(context, '版本切换与降级')),
+            if (versions.isEmpty)
+              commandButton(
+                _msg(context, '获取版本列表'),
+                waiting ? null : () => run('check'),
+              )
+            else
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  choice(
+                    [
+                      for (final version in versions)
+                        {'label': version, 'value': version},
+                    ],
+                    target,
+                    waiting ? null : selectUpdate,
+                    width: 152,
+                  ),
+                  commandButton(
+                    _msg(context, '下载版本'),
+                    waiting || target == null || target == current
+                        ? null
+                        : () async {
+                            if (await ask(
+                              context,
+                              _msg(context, '下载版本'),
+                              '下载 $target？',
+                            )) {
+                              await run('download', args: {'version': target});
+                            }
+                          },
+                    primary: true,
+                  ),
+                ],
+              ),
           ],
         ),
       ],
       if (ready) ...[
         gap(10),
-        Align(
-          alignment: Alignment.centerRight,
-          child: commandButton(
-            _msg(context, '重启并安装'),
-            locked || waiting
-                ? null
-                : () async {
-                    if (await ask(
-                      context,
-                      _msg(context, '安装更新'),
-                      _msg(context, '关闭助手并安装，完成后自动重启？'),
-                    )) {
-                      await run('install');
-                    }
-                  },
-            primary: true,
-          ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          alignment: WrapAlignment.end,
+          children: [
+            commandButton(
+              _msg(context, '重新选择版本'),
+              waiting
+                  ? null
+                  : () async {
+                      if (await ask(
+                        context,
+                        _msg(context, '重新选择版本'),
+                        _msg(context, '放弃已下载的待安装版本？'),
+                      ))
+                        await run('discard');
+                    },
+            ),
+            commandButton(
+              _msg(context, '重启并安装'),
+              locked || waiting
+                  ? null
+                  : () async {
+                      if (await ask(
+                        context,
+                        _msg(context, '安装更新'),
+                        _msg(context, '关闭助手并安装，完成后自动重启？'),
+                      )) {
+                        await run('install');
+                      }
+                    },
+              primary: true,
+            ),
+          ],
         ),
       ],
     ], padding: 16);
@@ -824,10 +955,8 @@ extension Pages on _Shell {
         ],
       ),
     ]),
-    if (model['updates'] == true) ...[
-      group(_msg(context, '应用更新')),
-      updatePanel(),
-    ],
+    group(_msg(context, '应用更新')),
+    updatePanel(),
     group('项目与支持'),
     for (final pair in const {
       'github': '项目主页',

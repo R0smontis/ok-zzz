@@ -26,6 +26,8 @@ LRESULT CaptionHit(HWND window, LPARAM location) {
     if (point.x >= bounds.right - edge) return HTTOPRIGHT;
     return HTTOP;
   }
+  // While a dialog is up, Flutter's barrier owns the whole caption too.
+  if (GetPropW(window, L"OkZzzCaptionCovered")) return HTCLIENT;
   if (point.x < MulDiv(38, dpi, 96)) return HTSYSMENU;
   return point.x < bounds.right - MulDiv(3 * 46, dpi, 96) ? HTCAPTION : HTCLIENT;
 }
@@ -59,6 +61,18 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
 
 FlutterWindow::~FlutterWindow() {}
 
+void FlutterWindow::SetKeyBinding(bool active) {
+  // An IME can consume letter keys before Flutter sees a KeyDownEvent.
+  // Detach only this view's context, and restore the exact previous one.
+  HWND view = flutter_controller_->view()->GetNativeWindow();
+  if (active && !binding_ime_) {
+    binding_ime_ = ImmAssociateContext(view, nullptr);
+  } else if (!active && binding_ime_) {
+    ImmAssociateContext(view, binding_ime_);
+    binding_ime_ = nullptr;
+  }
+}
+
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
     return false;
@@ -82,6 +96,16 @@ bool FlutterWindow::OnCreate() {
     auto flag = std::get_if<bool>(call.arguments());
     if (call.method_name() == "theme") {
       SetThemeMode(flag ? (*flag ? 1 : 0) : -1);
+      result->Success();
+    } else if (call.method_name() == "keyBinding" && flag) {
+      SetKeyBinding(*flag);
+      result->Success();
+    } else if (call.method_name() == "captionCovered" && flag) {
+      if (*flag) {
+        SetPropW(GetHandle(), L"OkZzzCaptionCovered", GetHandle());
+      } else {
+        RemovePropW(GetHandle(), L"OkZzzCaptionCovered");
+      }
       result->Success();
     } else if (call.method_name() == "isMaximized") {
       result->Success(flutter::EncodableValue(IsZoomed(GetHandle()) != FALSE));
@@ -119,6 +143,7 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   if (flutter_controller_) {
+    if (binding_ime_) SetKeyBinding(false);
     flutter_controller_ = nullptr;
   }
 

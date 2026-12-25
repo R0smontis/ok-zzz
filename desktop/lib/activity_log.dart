@@ -19,7 +19,7 @@ class ActivityLog {
   static final _end = RegExp(r'^一条龙应用结束 (.+?)：(成功|失败)；(.*)$');
   static final _plan = RegExp(r'^账号 (\d+) 一条龙执行顺序：(.*)$');
   static final _totals = RegExp(
-    r'执行 (\d+) 项，成功 (\d+) 项，已完成跳过 (\d+) 项，失败 (\d+) 项(?:；(.*))?$',
+    r'执行 (\d+) 项，成功 (\d+) 项，(?:已完成)?跳过 (\d+) 项，失败 (\d+) 项(?:；(.*))?$',
   );
   static final _round = RegExp(r'^指令\[ (.*?) \] 节点 (.*?) 返回状态 (.*)$');
   static final _retry = RegExp(r'（重试 (\d+)/(\d+)）$');
@@ -31,7 +31,7 @@ class ActivityLog {
     r'^(?:App_\w+:)?([^：·]+?)(?:：| · 执行结果 · )(已完成|已停止|未能启动)(?:：(.*))?$',
   );
   static final _mirror = RegExp(
-    r'^一条龙日常 · (?:当前账号|当前应用|任务交互方式|进度|账号 \d+ .+?) · ',
+    r'^序列任务 · (?:当前账号|当前应用|任务交互方式|进度|账号 \d+ .+?) · ',
   );
 
   void changeTask(String id) {
@@ -56,9 +56,16 @@ class ActivityLog {
     step = _outcome = _lastStep = '';
   }
 
-  List<Data> format(List<Data> batch) {
+  List<Data> format(List<Data> batch, {bool connected = true}) {
+    if (!connected) _capture = '';
     final output = <Data>[];
     for (final row in batch) {
+      // Without a game window the engine creates a temporary BitBlt backend.
+      if (!connected &&
+          (row['level'] as int) < 30 &&
+          (row['text'] as String).startsWith('截图方式 · ')) {
+        continue;
+      }
       final item = _format(row);
       if (item != null) output.add(item);
     }
@@ -66,7 +73,11 @@ class ActivityLog {
   }
 
   Data? _format(Data row) {
-    final raw = row['text'] as String;
+    var raw = row['text'] as String;
+    if (raw.startsWith('一条龙日常 · ')) {
+      raw = raw.replaceFirst('一条龙日常', '序列任务');
+      row = {...row, 'text': raw};
+    }
     final level = row['level'] as int;
     Data event(String text, {String? tag, int? severity, String? en}) => {
       ...row,
@@ -120,8 +131,8 @@ class ActivityLog {
       _next('');
       final count = plan[2]!.isEmpty ? 0 : plan[2]!.split(' → ').length;
       return event(
-        '账号 $account · 一条龙日常 · 共 $count 项',
-        en: 'Account $account · Daily routine · $count tasks',
+        '账号 $account · 序列任务 · 共 $count 项',
+        en: 'Account $account · Task sequence · $count tasks',
         tag: '开始',
       );
     }
@@ -129,7 +140,8 @@ class ActivityLog {
     // One result can arrive as a node, a notification and a task info update.
     // Display one settlement, without claiming that every check earned a reward.
     final totals = _totals.firstMatch(message);
-    if (totals != null && message.contains('一条龙')) {
+    if (totals != null &&
+        (message.contains('一条龙') || message.contains('序列任务'))) {
       if (_summary == totals[0]) return null;
       _summary = totals[0]!;
       _next('');
@@ -138,14 +150,14 @@ class ActivityLog {
       final failed = int.parse(totals[4]!);
       final notice = totals[5];
       final parts = [
-        '一条龙日常',
+        '序列任务',
         '已处理 $processed 项',
         if (skipped > 0) '跳过 $skipped 项',
         '失败 $failed 项',
         if (notice != null) _brief(notice),
       ];
       final english = [
-        'Daily routine',
+        'Task sequence',
         '$processed processed',
         if (skipped > 0) '$skipped skipped',
         '$failed failed',
@@ -185,6 +197,10 @@ class ActivityLog {
             : '完成',
         severity: failed ? 40 : level,
       );
+    }
+    if (message.startsWith('一条龙应用跳过 ')) {
+      _next('');
+      return event(message.substring('一条龙应用跳过 '.length), tag: '跳过');
     }
     if (message.startsWith('跳过已完成应用 ')) {
       _next('');
@@ -266,20 +282,23 @@ class ActivityLog {
     if (const ['启动游戏 · 游戏已连接', '已请求关闭游戏', '游戏窗口已关闭'].contains(message)) {
       return event(message, tag: '完成');
     }
-    if (raw == '一条龙日常 · 运行中' &&
+    if (raw == '序列任务 · 运行中' &&
         _summary.isEmpty &&
         (task.isNotEmpty || _active == 'OneDragonDailyTask'))
       return null;
-    if (raw == '一条龙日常 · 已结束' && _summary.isNotEmpty) return null;
+    if (raw == '序列任务 · 已结束' && _summary.isNotEmpty) return null;
     if (message.startsWith('任务交互方式：')) {
       return event('交互方式 · ' + message.substring('任务交互方式：'.length));
     }
     if (message.startsWith('一条龙已停止')) {
       _next('');
-      return event('一条龙日常 · 已停止');
+      return event('序列任务 · 已停止');
     }
     if (message.startsWith('一条龙账号 ') && message.contains('执行队列：')) return null;
-    if (raw.startsWith('App_') && raw.endsWith('配置已应用')) return null;
+    if (raw.endsWith('配置已应用') &&
+        (raw.startsWith('App_') || raw.contains(' · Log · '))) {
+      return null;
+    }
     return row;
   }
 

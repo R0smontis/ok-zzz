@@ -30,7 +30,8 @@ def test_daily_task_app_names_align():
     """一条龙多选的应用名应与注册表完全对齐。"""
     from src.tasks.daily_task import OneDragonDailyTask
     names = OneDragonDailyTask._all_app_names()
-    assert len(names) >= 18
+    assert len(names) == len(set(names)) >= 17
+    assert '兑换码' not in names
     assert '邮件' in names and '体力刷本' in names
 
 

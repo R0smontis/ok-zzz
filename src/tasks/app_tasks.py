@@ -398,16 +398,6 @@ class App_RandomPlay(AppTaskBase):
         self._option_keys = ['agent_name_1', 'agent_name_2', 'transport_point']
 
 
-class App_RedemptionCode(AppTaskBase):
-    app_id = 'redemption_code'
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.name = '兑换码'
-        self.description = '运行一条龙应用：兑换码'
-        self._option_keys = []
-
-
 class App_RiduWeekly(AppTaskBase):
     app_id = 'ridu_weekly'
 

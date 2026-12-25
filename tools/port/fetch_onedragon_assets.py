@@ -37,7 +37,6 @@ ASSET_SPECS = [
 
 # 单文件资产（一条龙仓库内路径 = 本项目路径）
 FILE_SPECS = [
-    'config/redemption_codes.sample.yml',  # 兑换码应用读取的随包兑换码
 ]
 
 DEFAULT_SOURCES = [

@@ -1,5 +1,185 @@
 part of 'main.dart';
 
+class _LiveStatusBar extends StatelessWidget {
+  const _LiveStatusBar(this.live, {this.docked = false, this.method = ''});
+  final bool docked;
+  final String method;
+  final Data live;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!docked && live.isEmpty) return const SizedBox.shrink();
+    final en = _english(context);
+    final record = live['recording'] as Data?;
+    final details = <String>[];
+    var elapsedLabel = '';
+    var countEnd = 0;
+    if (record != null) {
+      String clock(num seconds) {
+        final d = Duration(seconds: seconds.toInt());
+        String two(int v) => v.toString().padLeft(2, '0');
+        return [
+          if (d.inHours > 0) two(d.inHours),
+          two(d.inMinutes % 60),
+          two(d.inSeconds % 60),
+        ].join(':');
+      }
+
+      final total = record['duration'] ?? 0;
+      final elapsed = clock(record['elapsed'] ?? 0);
+      final state = _msg(context, record['state']);
+      elapsedLabel = '$elapsed${total > 0 ? ' / ${clock(total)}' : ''}';
+      details.add('$state  $elapsedLabel');
+      void count(String key, String cn, String english) {
+        if ((record[key] ?? 0) > 0) {
+          details.add(en ? '${record[key]} $english' : '$cn ${record[key]}');
+        }
+      }
+
+      count('video_frames', '帧数', 'frames');
+      count('images', '截图', 'images');
+      count('events', '事件', 'events');
+      count('user_inputs', '输入', 'inputs');
+      count('dropped', '丢帧', 'dropped');
+      countEnd = details.length;
+    }
+    if (live['bagel'] is String) {
+      details.add(runtimeMessage(live['bagel'], english: en));
+    }
+    final assistants = live['assistants'] as Data?;
+    assistants?.forEach((name, state) {
+      details.add(runtimeMessage('$name · $state', english: en));
+    });
+    if (docked) {
+      final capture = live['capture'] as Data?;
+      final resolution = capture == null
+          ? ''
+          : "${capture['width']} × ${capture['height']}";
+      final idle = capture?['idleFps'] as num?;
+      final rate = (capture?['fps'] as num?) ?? idle;
+      final fps = rate?.toStringAsFixed(1) ?? '—';
+      const digits = TextStyle(
+        fontSize: 12,
+        fontFeatures: [FontFeature.tabularFigures()],
+      );
+      Widget pair(String label, String value, {bool recording = false}) =>
+          SizedBox(
+            height: 22,
+            child: Row(
+              children: [
+                if (recording) ...[
+                  Icon(
+                    WindowsIcons.record,
+                    size: 10,
+                    color: record?['state'] == '录制中'
+                        ? Colors.red
+                        : muted(context),
+                  ),
+                  gap(6),
+                ],
+                Expanded(
+                  child: Text(
+                    label,
+                    style: digits.copyWith(color: muted(context)),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                gap(6),
+                Text(value, style: digits),
+              ],
+            ),
+          );
+      final rows = <Widget>[
+        pair(
+          [method, resolution].where((v) => v.isNotEmpty).join('  ·  '),
+          idle == null ? '$fps FPS' : '${en ? 'Preview' : '预览'}  $fps FPS',
+        ),
+        if (record != null) ...[
+          pair(_msg(context, record['state']), elapsedLabel, recording: true),
+          if (countEnd > 1)
+            SizedBox(
+              height: 22,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  for (final text in details.sublist(1, countEnd))
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(text, style: digits),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+        for (final text in details.skip(countEnd))
+          SizedBox(
+            height: 22,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                text,
+                style: digits,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+      ];
+      return LayoutBuilder(
+        builder: (c, box) => Padding(
+          key: const ValueKey('preview-metrics'),
+          padding: const EdgeInsets.only(top: 7, left: 2, right: 2),
+          child: Column(
+            key: details.isEmpty ? null : const ValueKey('live-status'),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: rows
+                .take(((box.maxHeight - 7) / 22).floor().clamp(0, rows.length))
+                .toList(),
+          ),
+        ),
+      );
+    }
+    if (details.isEmpty) return const SizedBox.shrink();
+    final text = details.join('   ·   ');
+    final theme = FluentTheme.of(context);
+    return Container(
+      key: const ValueKey('live-status'),
+      height: 26,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: theme.scaffoldBackgroundColor,
+        border: Border(
+          top: BorderSide(color: muted(context).withValues(alpha: .15)),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            record == null ? WindowsIcons.sync : WindowsIcons.record,
+            size: 11,
+            color: record?['state'] == '录制中' ? Colors.red : muted(context),
+          ),
+          gap(8),
+          Expanded(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 12,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 // Use the normal scrollable for touch, keyboard, scrollbar and edge propagation.
 // Coalesce discrete wheel ticks without queuing one animation per tick.
 class _WheelController extends ScrollController {
@@ -61,14 +241,18 @@ extension Workspace on _Shell {
         .where((t) => t['id'] == status['current'])
         .firstOrNull;
     final progress = status['progress'] as Data?;
+    final method = status['activeCapture'] ?? status['capture'] ?? '';
     final showProgress =
         activeTask != null && activeTask['trigger'] != true && progress != null;
     return _WorkspaceSplit(
       menu: menu,
+      daily: index == 3,
+      live: liveStatus,
+      method: method,
       ratio: menuRatio,
       preview: preview,
       request: widget.request,
-      source: connected ? (status['selected'], status['capture']) : null,
+      source: connected ? (status['selected'], method) : null,
       onSave: (id, value) async {
         try {
           await widget.request({
@@ -133,18 +317,24 @@ extension Workspace on _Shell {
 class _WorkspaceSplit extends StatefulWidget {
   const _WorkspaceSplit({
     required this.menu,
+    required this.daily,
     required this.log,
     required this.ratio,
     required this.preview,
     required this.request,
     required this.source,
+    required this.live,
+    required this.method,
     required this.onSave,
   });
   final Widget menu;
+  final bool daily;
   final Widget Function(VoidCallback? showPreview) log;
   final _PreviewLayout preview;
   final Request request;
   final (dynamic, dynamic)? source;
+  final ValueNotifier<Data> live;
+  final String method;
   final ValueNotifier<int> ratio;
   final void Function(String, Object) onSave;
 
@@ -167,12 +357,16 @@ class _WorkspaceSplitState extends State<_WorkspaceSplit> {
     builder: (context, box) {
       final available = (box.maxHeight - 12).clamp(0.0, double.infinity);
       final minHeight = (available * .4).clamp(0.0, 132.0);
+      // Allow room for both fixed rows and a complete task row.
+      final minMenu = widget.daily
+          ? 196.0.clamp(minHeight, available - minHeight)
+          : minHeight;
       final active = hover || dragHeight != null;
       return ValueListenableBuilder<int>(
         valueListenable: widget.ratio,
         builder: (context, ratio, _) {
           final height = (available * ratio / 1000).clamp(
-            minHeight,
+            minMenu,
             available - minHeight,
           );
           void finish() {
@@ -188,10 +382,13 @@ class _WorkspaceSplitState extends State<_WorkspaceSplit> {
             box.maxHeight - 16,
           );
           final logTop = height + 12;
-          final canShow = widget.source != null && preview.fits(area);
+          final canShow = preview.fits(area);
           final rect = canShow && preview.open
               ? preview.rect(area, logTop)
               : null;
+          final docked = rect != null && preview.docked;
+          final metrics = docked && area.bottom - rect.bottom >= 30;
+          final sideStatus = metrics && area.bottom - rect.bottom >= 73;
           void open() => changePreview(() {
             preview.open = true;
             if (preview.rect(area, logTop) == null) preview.docked = false;
@@ -208,6 +405,7 @@ class _WorkspaceSplitState extends State<_WorkspaceSplit> {
                     onExit: (_) => setState(() => hover = false),
                     child: GestureDetector(
                       key: const ValueKey('log-divider'),
+                      dragStartBehavior: DragStartBehavior.down,
                       behavior: HitTestBehavior.opaque,
                       onDoubleTap: () {
                         widget.ratio.value = 500;
@@ -218,7 +416,7 @@ class _WorkspaceSplitState extends State<_WorkspaceSplit> {
                       onVerticalDragUpdate: (event) {
                         if (available == 0) return;
                         dragHeight = ((dragHeight ?? height) + event.delta.dy)
-                            .clamp(minHeight, available - minHeight);
+                            .clamp(minMenu, available - minHeight);
                         widget.ratio.value = (dragHeight! * 1000 / available)
                             .round()
                             .clamp(150, 850);
@@ -265,17 +463,46 @@ class _WorkspaceSplitState extends State<_WorkspaceSplit> {
                                 : 0),
                         16,
                       ),
-                      child: widget.log(canShow && rect == null ? open : null),
+                      child: Column(
+                        children: [
+                          Expanded(
+                            child: widget.log(
+                              canShow && rect == null ? open : null,
+                            ),
+                          ),
+                          if (!sideStatus)
+                            ValueListenableBuilder<Data>(
+                              valueListenable: widget.live,
+                              builder: (context, live, _) =>
+                                  _LiveStatusBar(live),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ],
               ),
+              if (metrics)
+                Positioned(
+                  left: rect.left,
+                  width: rect.width,
+                  top: rect.bottom,
+                  bottom: 16,
+                  child: ValueListenableBuilder<Data>(
+                    valueListenable: widget.live,
+                    builder: (context, live, _) => _LiveStatusBar(
+                      sideStatus ? live : {'capture': live['capture']},
+                      docked: true,
+                      method: widget.method,
+                    ),
+                  ),
+                ),
               if (rect != null)
                 Positioned.fromRect(
                   rect: rect,
                   child: _PreviewPane(
                     layout: preview,
-                    source: widget.source!,
+                    source: widget.source,
                     request: widget.request,
                     onChange: changePreview,
                     onDrag: (delta, resize) => setState(() {
@@ -314,14 +541,11 @@ class _TaskProgress extends StatelessWidget {
       children: [
         Flexible(
           flex: 2,
-          child: Tooltip(
-            message: _msg(context, caption),
-            child: Text(
-              _msg(context, caption),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: muted(context), fontSize: 13),
-            ),
+          child: Text(
+            _msg(context, caption),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: muted(context), fontSize: 13),
           ),
         ),
         gap(12),
@@ -796,15 +1020,6 @@ class _LogTableState extends State<_LogTable> {
   @override
   Widget build(BuildContext context) {
     final dark = FluentTheme.of(context).brightness == Brightness.dark;
-    Widget message(Data entry) {
-      final text = cell(entry, 2, const TextStyle(fontSize: 13));
-      if (pointer != null || selected.isNotEmpty) return text;
-      final translation = _logText(entry, !_english(context));
-      return translation == line(entry).fields.last
-          ? text
-          : Tooltip(message: translation, child: text);
-    }
-
     Widget row({Data? entry, Color? color}) {
       final style = TextStyle(
         fontSize: 13,
@@ -830,7 +1045,7 @@ class _LogTableState extends State<_LogTable> {
             Expanded(
               child: entry == null
                   ? Text(_msg(context, '内容'), style: style)
-                  : message(entry),
+                  : cell(entry, 2, const TextStyle(fontSize: 13)),
             ),
           ],
         ),
