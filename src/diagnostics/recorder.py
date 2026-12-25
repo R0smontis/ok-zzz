@@ -143,7 +143,7 @@ class DiagnosticRecorder:
 
     def start(self, root, *, duration=0, image_interval=1, mode='截图和视频', fps=10,
               resolution='720P', snapshot_provider=None, on_finished=None, input_hwnd_provider=None,
-              input_enabled_provider=None):
+              input_enabled_provider=None, idle_capture=None):
         if (mode not in ('截图', '视频', '截图和视频') or
                 isinstance(duration, bool) or not math.isfinite(float(duration)) or
                 not (float(duration) == 0 or float(duration) >= 5) or
@@ -176,7 +176,30 @@ class DiagnosticRecorder:
             self._thread = threading.Thread(target=self._write, args=(s,),
                                             name='diagnostic-writer', daemon=False)
             self._thread.start()
+            if idle_capture is not None:
+                threading.Thread(target=self._sample_idle, args=(s, idle_capture),
+                                 name='diagnostic-capture', daemon=True).start()
             return str(folder)
+
+    def _sample_idle(self, s, capture):
+        # Normal task and live-debug frames arrive through observe(). A native
+        # read can outlive a pause or stop, so recheck this session inside it.
+        while not s['stop'].is_set():
+            generation = s['paused_total']
+
+            def recording():
+                return self._session is s and self.active and generation == s['paused_total']
+
+            delay = .1
+            if recording():
+                try:
+                    if capture(recording) is not None:
+                        delay = max(.001, min(.3, s['next_capture'] - time.monotonic()))
+                except Exception as exc:
+                    if recording():
+                        self.record('capture_observer_error', throttle='idle_capture', error=str(exc))
+                    delay = .5
+            s['stop'].wait(delay)
 
     def record(self, kind, *, throttle=None, **details):
         if (not self.active or not sensitive_capture.allows() and kind in (
@@ -217,7 +240,7 @@ class DiagnosticRecorder:
             if s['pending_frames'] >= 3:
                 s['dropped'] += 1
                 return
-            elapsed, start = self._elapsed(s, now), s['start']
+            elapsed, start, generation = self._elapsed(s, now), s['start'], s['paused_total']
         # The snapshot and the frame copy stay outside the lock: the user-input hook
         # records through it and must not wait behind a full-frame copy.
         captured_at = time.time() if captured_at is None else captured_at
@@ -231,7 +254,7 @@ class DiagnosticRecorder:
                 'shape': list(frame.shape), 'runtime': snapshot}
         private = private_frame(frame)
         with self._lock:
-            if self._session is not s or s['stop'].is_set():
+            if self._session is not s or not self.active or generation != s['paused_total']:
                 return
             try:
                 s['queue'].put_nowait(('frame', (private, item, now)))
@@ -327,6 +350,9 @@ class DiagnosticRecorder:
         latest = None
         latest_info = None
         next_video = 0.0
+        # Allow the first real frame to arrive before encoding a missing-frame
+        # marker. Keep the original video clock, including after a resume.
+        first_frame_deadline = .4
         segment_start_frame = 0
         previous_small = None
         latest_canvas = None
@@ -371,7 +397,8 @@ class DiagnosticRecorder:
                     try:
                         # Wake for the next output frame even when source captures
                         # are sparse. A fixed 20 ms wait previously capped 60 FPS.
-                        timeout = min(.02, max(0, next_video-self._elapsed(s))) if (
+                        due = first_frame_deadline if latest is None else next_video
+                        timeout = min(.02, max(0, due-self._elapsed(s))) if (
                             writer is not None and self.active) else .02
                         kind, item = s['queue'].get(timeout=timeout)
                     except queue.Empty:
@@ -389,6 +416,7 @@ class DiagnosticRecorder:
                             previous_small = None
                             latest_canvas = None
                             next_video = item['elapsed']
+                            first_frame_deadline = next_video + .4
                     elif kind == 'frame':
                         latest, latest_info, observed_at = item
                         latest_canvas = None
@@ -415,7 +443,12 @@ class DiagnosticRecorder:
                             s['images'] += 1
                     with self._lock:
                         elapsed = self._elapsed(s)
-                        write_video = writer is not None and elapsed >= next_video and self.active
+                        # A very short recording stopped before its first capture
+                        # still needs a decodable video with a missing-frame marker.
+                        finishing_empty = s['stop'].is_set() and not s['video_frames'] and s['queue'].empty()
+                        write_video = writer is not None and (finishing_empty or (
+                            elapsed >= next_video and self.active and
+                            (latest is not None or elapsed >= first_frame_deadline)))
                     if write_video:
                         if (s['video_frames'] > segment_start_frame
                                 and (s['video_frames'] - segment_start_frame) % 30 == 0
@@ -498,7 +531,7 @@ class DiagnosticRecorder:
                     'logs 包含软件和战斗引擎日志的首尾片段。仅记录游戏帧；UID 已遮挡，不记录音频。\n'
                     '默认不限时，手动停止后保存；大视频自动分段，原始文件保留在本目录，同名ZIP为完整诊断包。\n\n'
                     f'视频规格：{s["resolution"]}（{width}×{height}），{s["fps"]}帧/秒。\n'
-                    '输出采用所选帧率；素材来自任务截图，采集较慢时复用最新画面，帧龄见capture_age。\n'
+                    '输出采用所选帧率；素材来自游戏窗口，采集较慢时复用最新画面，帧龄见capture_age。\n'
                     f'停止原因：{sanitize_text(str(s["reason"]), secrets)}。错误：'
                     f'{sanitize_text(str(s["error"] or "无"), secrets)}。丢弃记录：{s["dropped"]}。\n', encoding='utf-8')
                 archive = folder.with_suffix('.zip')
@@ -555,6 +588,24 @@ def record_battle_start(entry, battle):
                     for f in traceback.extract_stack(limit=7)[:-1]])
 
 
+def preview_source(executor):
+    """Snapshot the selected window before either task or live capture starts."""
+    try:
+        preview = vars(executor).get('_desktop_preview')
+        return preview.source(executor) if preview is not None else None
+    except Exception:
+        # A device may detach during inspection. Never interrupt capture.
+        return None
+
+
+def observe_preview(executor, source, frame, token):
+    if source is not None:
+        try:
+            executor._desktop_preview.observe(executor, source, frame, token)
+        except Exception:
+            pass
+
+
 def install_frame_observer(executor):
     if getattr(executor.next_frame, '_diagnostic_observer', False) is True:
         return
@@ -562,12 +613,7 @@ def install_frame_observer(executor):
 
     @wraps(original)
     def next_frame(*args, **kwargs):
-        try:
-            preview = vars(executor).get('_desktop_preview')
-            source = preview.source(executor) if preview is not None else None
-        except Exception:
-            # A device may detach during inspection. Never interrupt task capture.
-            source = None
+        source = preview_source(executor)
         token = sensitive_capture.capture_token()
         try:
             frame = original(*args, **kwargs)
@@ -576,11 +622,7 @@ def install_frame_observer(executor):
             raise
         if not sensitive_capture.allows(frame, token):
             return frame
-        if source is not None:
-            try:
-                preview.observe(executor, source, frame, token)
-            except Exception:
-                pass
+        observe_preview(executor, source, frame, token)
         try:
             collector.observe(frame, captured_at=getattr(executor, '_last_frame_time', None))
         except Exception:

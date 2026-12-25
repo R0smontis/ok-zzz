@@ -87,6 +87,27 @@ def test_no_stale_images_after_login_or_window_change(engine):
     assert preview.thumbnail(engine, True)
 
 
+def test_repeated_plain_thumbnail_reuses_jpeg_only_for_the_same_approved_frame(engine, monkeypatch):
+    encode = Mock(wraps=cv2.imencode)
+    monkeypatch.setattr(cv2, 'imencode', encode)
+    preview.thumbnail(engine, False)
+    engine.next_frame()
+    plain = preview.thumbnail(engine, False)
+    assert plain and preview.thumbnail(engine, False) == plain
+    assert encode.call_count == 1
+    assert preview.thumbnail(engine, True)
+    assert encode.call_count == 2
+    engine.next_frame()
+    assert preview.thumbnail(engine, False)
+    assert encode.call_count == 3
+    sensitive_capture.begin()
+    try:
+        assert preview.thumbnail(engine, False) is None
+        assert engine._desktop_preview.encoded is None
+    finally:
+        sensitive_capture.end()
+
+
 @pytest.mark.parametrize('change', ['resize', 'hwnd', 'time', 'unselected', 'foreground', 'disconnected', 'wgc'])
 def test_changed_or_unsafe_source_is_hidden(engine, change):
     if change == 'wgc':
@@ -310,3 +331,120 @@ def test_pending_offscreen_results_are_checked_again_after_cleanup(engine, monke
         assert latest[1] is engine.method.get_frame.return_value
     else:
         assert latest is None
+
+
+def test_capture_rate_counts_only_accepted_task_frames_and_expires(engine, monkeypatch):
+    now = 50.
+    monkeypatch.setattr(preview, 'time', SimpleNamespace(monotonic=lambda: now, time=time.time))
+    assert preview.thumbnail(engine, False) is None
+    cache = engine._desktop_preview
+    for i in range(21):
+        now = 50 + i / 20
+        engine.next_frame()
+    assert cache.metrics() == dict(width=960, height=540, fps=20.)
+    assert preview.thumbnail(engine, False)
+    assert cache.metrics()['fps'] == 20.
+    source, token = cache.session
+    cache.observe(engine, source, cache.latest[1], token, idle_revision=cache._task_revision)
+    assert cache.metrics()['fps'] is None
+    now += preview._VIEW_TIMEOUT + .1
+    cache.expire()
+    assert cache.metrics() is None
+
+
+@pytest.mark.parametrize('interval', [1.8, 2.5, 3.0])
+def test_visible_preview_survives_slow_tasks_then_clears_stalled_source(engine, monkeypatch, interval):
+    now = 50.
+    monkeypatch.setattr(preview, 'time', SimpleNamespace(monotonic=lambda: now, time=time.time))
+    preview.thumbnail(engine, False)
+    cache = engine._desktop_preview
+    for n in range(4):
+        now = 50 + n * interval
+        engine.next_frame()
+        for i in range(1, 6):
+            now = 50 + n * interval + i * interval / 5
+            assert preview.thumbnail(engine, False)
+            if n:
+                assert cache.metrics(engine) == dict(width=960, height=540, fps=round(1 / interval, 1))
+    # Continued polling must never renew the frame's timestamp.
+    for _ in range(10):
+        now += .4
+        frame = preview.thumbnail(engine, False)
+    assert frame is None and cache.metrics(engine) is None
+
+
+def test_idle_capture_retries_after_a_blank_sample_and_reports_its_own_rate(engine, monkeypatch):
+    now = 50.
+    monkeypatch.setattr(preview, 'time', SimpleNamespace(monotonic=lambda: now, time=time.time))
+    engine.current_task = None
+    valid = engine.offscreen.return_value
+    engine.offscreen.return_value = None
+    assert preview.thumbnail(engine, False) is None
+    cache = engine._desktop_preview
+    cache.worker.join(2)
+    engine.offscreen.return_value = valid
+    for i in range(5):
+        now = 52 + i * .5
+        preview.thumbnail(engine, False)
+        cache.worker.join(2)
+    assert cache.metrics(engine) == dict(width=960, height=540, fps=None, idleFps=2.)
+    engine.current_task = object()
+    assert cache.metrics(engine) is None
+    assert preview.thumbnail(engine, False) is None
+    engine.next_frame()
+    assert cache.metrics(engine) == dict(width=960, height=540, fps=None)
+
+
+def test_metrics_reject_stale_window_and_sensitive_frames_before_the_next_thumbnail(engine):
+    preview.thumbnail(engine, False)
+    engine.next_frame()
+    cache = engine._desktop_preview
+    assert cache.metrics(engine)
+    engine.method.hwnd_window.width += 5
+    assert cache.metrics(engine) is None
+    engine.method.hwnd_window.width -= 5
+    sensitive_capture.begin()
+    try:
+        assert cache.metrics(engine) is None
+    finally:
+        sensitive_capture.end()
+    assert cache.metrics(engine) is None
+
+
+@pytest.mark.parametrize('change', ['active', 'resize', 'login', 'hidden', 'valid'])
+def test_idle_wgc_owns_a_separate_session_and_rechecks_before_publication(engine, monkeypatch, change):
+    from ok.device.capture_methods import windows_graphics
+    engine.current_task = None
+    engine.method.name = 'Windows Graphics Capture'
+    engine.offscreen.return_value = None
+    fallback = Mock(capture_hwnd=17)
+    fallback.connected.return_value = True
+    fallback.exit_event.wait.return_value = True
+    create = Mock(return_value=fallback)
+    monkeypatch.setattr(windows_graphics, 'WindowsGraphicsCaptureMethod', create)
+    image = engine.method.get_frame.return_value
+
+    def sample():
+        if change == 'active':
+            engine.current_task = object()
+        elif change == 'resize':
+            engine.method.hwnd_window.capture_target_signature = (17, 1280, 720)
+        elif change == 'login':
+            sensitive_capture.begin()
+            sensitive_capture.end()
+        elif change == 'hidden':
+            engine._desktop_preview.until = 0
+        return image
+
+    fallback.get_frame.side_effect = sample
+    assert preview.thumbnail(engine, False) is None
+    cache = engine._desktop_preview
+    cache.worker.join(2)
+    create.assert_called_once_with(engine.method.hwnd_window)
+    fallback.get_frame.assert_called_once_with()
+    fallback.close.assert_called_once_with()
+    engine.method.get_frame.assert_not_called()
+    if change == 'valid':
+        assert cache.latest[1] is image and cache.latest[4]
+    else:
+        assert cache.latest is None

@@ -35,7 +35,9 @@ class _PreviewLayout {
 
   Rect? rect(Rect area, double logTop) {
     if (docked) {
-      final room = (area.bottom - logTop - header) * aspect;
+      final available = area.bottom - logTop - header;
+      final reserve = (available - minWidth / aspect).clamp(0.0, 90.0);
+      final room = (available - reserve) * aspect;
       if (area.width < 460 + minWidth || room < minWidth) return null;
       final w = room.clamp(minWidth, (area.width * .38).clamp(minWidth, 448.0));
       return Rect.fromLTWH(area.right - w, logTop, w, header + w / aspect);
@@ -76,7 +78,7 @@ class _PreviewPane extends StatelessWidget {
     required this.onEnd,
   });
   final _PreviewLayout layout;
-  final (dynamic, dynamic) source;
+  final (dynamic, dynamic)? source;
   final Request request;
   final ValueChanged<VoidCallback> onChange;
   final void Function(Offset delta, bool resize) onDrag;
@@ -194,11 +196,13 @@ class _PreviewPane extends StatelessWidget {
                     ),
                   ),
                   Expanded(
-                    child: _GamePreview(
-                      key: ValueKey((source, layout.boxes)),
-                      request: request,
-                      boxes: layout.boxes,
-                    ),
+                    child: source == null
+                        ? const _WaitingFrame()
+                        : _GamePreview(
+                            key: ValueKey(source),
+                            request: request,
+                            boxes: layout.boxes,
+                          ),
                   ),
                 ],
               ),
@@ -245,6 +249,23 @@ class _PreviewPane extends StatelessWidget {
   }
 }
 
+class _WaitingFrame extends StatelessWidget {
+  const _WaitingFrame();
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: muted(context).withValues(alpha: .07),
+      borderRadius: BorderRadius.circular(8),
+    ),
+    child: Center(
+      child: Text(
+        _msg(context, '等待画面'),
+        style: TextStyle(color: muted(context), fontSize: 13),
+      ),
+    ),
+  );
+}
+
 class _GamePreview extends StatefulWidget {
   const _GamePreview({super.key, required this.request, required this.boxes});
   final Request request;
@@ -257,7 +278,10 @@ class _GamePreview extends StatefulWidget {
 class _GamePreviewState extends State<_GamePreview>
     with WidgetsBindingObserver {
   Timer? timer;
+  Timer? expiry;
   ui.Image? frame;
+  String? displayed;
+  int generation = 0;
   bool fetching = false;
   bool get visible => switch (WidgetsBinding.instance.lifecycleState) {
     AppLifecycleState.hidden ||
@@ -274,44 +298,72 @@ class _GamePreviewState extends State<_GamePreview>
   }
 
   @override
+  void didUpdateWidget(_GamePreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.boxes != widget.boxes) {
+      generation++;
+      timer?.cancel();
+      fetch();
+    }
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    generation++;
     timer?.cancel();
     if (visible) {
       fetch();
     } else {
-      replace(null);
+      clear();
     }
   }
 
-  void replace(ui.Image? next) {
-    if (next == frame) return;
+  void clear() {
+    expiry?.cancel();
+    displayed = null;
+    if (frame == null) return;
     frame?.dispose();
-    setState(() => frame = next);
+    setState(() => frame = null);
   }
 
   // Schedule from completion so a slow capture cannot queue up behind commands.
   Future<void> fetch() async {
     if (fetching || !visible) return;
     fetching = true;
-    ui.Image? next;
+    final start = generation;
+    bool current() => mounted && visible && start == generation;
     try {
       final data = await widget.request({
         'action': 'thumbnail',
         'boxes': widget.boxes,
       });
+      if (!current()) return;
       final String? encoded = data['frame'];
-      if (mounted && visible && encoded != null) {
-        next = await decodeImageFromList(base64Decode(encoded));
+      if (encoded == null) {
+        // The backend explicitly invalidates sensitive, disconnected or stale frames.
+        clear();
+        return;
       }
+      if (displayed != encoded) {
+        final next = await decodeImageFromList(base64Decode(encoded));
+        if (!current()) {
+          next.dispose();
+          return;
+        }
+        displayed = encoded;
+        frame?.dispose();
+        setState(() => frame = next);
+      }
+      // Keep the displayed image through one bad decode or a slow request, never indefinitely.
+      expiry?.cancel();
+      expiry = Timer(const Duration(seconds: 2), clear);
     } catch (_) {
       // The regular status poll reports connection failures to the user.
     } finally {
       fetching = false;
       if (mounted && visible) {
-        replace(next);
-        timer = Timer(const Duration(milliseconds: 350), fetch);
-      } else {
-        next?.dispose();
+        final delay = start != generation ? 0 : (frame == null ? 250 : 125);
+        timer = Timer(Duration(milliseconds: delay), fetch);
       }
     }
   }
@@ -320,27 +372,21 @@ class _GamePreviewState extends State<_GamePreview>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     timer?.cancel();
+    expiry?.cancel();
     frame?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => RepaintBoundary(
-    child: ClipRRect(
-      borderRadius: BorderRadius.circular(8),
-      child: ColoredBox(
-        color: frame == null
-            ? muted(context).withValues(alpha: .07)
-            : const Color(0xff17191c),
-        child: frame == null
-            ? Center(
-                child: Text(
-                  _msg(context, '等待画面'),
-                  style: TextStyle(color: muted(context), fontSize: 13),
-                ),
-              )
-            : RawImage(image: frame, fit: BoxFit.contain),
-      ),
-    ),
+    child: frame == null
+        ? const _WaitingFrame()
+        : ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: ColoredBox(
+              color: const Color(0xff17191c),
+              child: RawImage(image: frame, fit: BoxFit.contain),
+            ),
+          ),
   );
 }

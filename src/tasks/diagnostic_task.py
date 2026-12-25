@@ -32,7 +32,7 @@ class DiagnosticRecordingTask(ZzzBaseTask, TriggerTask):
             '录制方式': '保存游戏截图、视频及运行日志；编码器不可用时继续保存截图与日志',
             '录制时长秒': '0表示不限时，持续到手动停止；也可填写5秒以上的定时长度，暂停不计时',
             '截图间隔秒': '0.2～5 秒，最多 300 张截图；不影响现有任务的识别间隔',
-            '视频帧率': '输出每秒5～60帧；画面取自任务截图，采集不足时复用最新画面并标注帧龄',
+            '视频帧率': '输出每秒5～60帧，采集不足时复用最新画面并标注帧龄',
             '视频分辨率': '选择输出视频大小，最高1920×1080；保留画面比例，时间信息显示在画面下方',
             '记录用户输入': '记录游戏前台时的物理键鼠按下/释放/移动/滚轮；切到其它窗口时不记录，结束录制即停止监听',
         })
@@ -75,17 +75,35 @@ class DiagnosticRecordingTask(ZzzBaseTask, TriggerTask):
                 self.log_error(error, notify=True)
                 return
         try:
+            from ok import og
+            from src.live.runtime import GameRuntime
+            runtime = GameRuntime(og.my_app, None)
             folder = recorder.start(os_utils.get_work_dir(), duration=self.config['录制时长秒'],
                 image_interval=self.config['截图间隔秒'], mode=self.config['录制方式'],
                 fps=self.config['视频帧率'], resolution=self.config['视频分辨率'],
                 snapshot_provider=lambda: runtime_snapshot(self.executor),
                 on_finished=self._on_recording_finished,
+                idle_capture=lambda recording: self._capture_when_paused(runtime, recording),
                 input_hwnd_provider=self._input_hwnd,
                 input_enabled_provider=lambda: bool(self.config.get('记录用户输入', False)))
             self.enable_passive_trigger()
-            self.info.update({'诊断状态': '录制中（未运行时按 F9 开始采集）', '保存目录': folder})
+            self.info.update({'诊断状态': '录制中', '保存目录': folder})
         except Exception as exc:
             self.log_error(f'诊断录制启动失败：{exc}', notify=True)
+
+    def _capture_when_paused(self, runtime, recording):
+        # Never start the executor or its input observers just to make a recording.
+        from ok import og
+        executor = self.executor
+
+        def permitted():
+            return (recording() and executor.paused and executor is og.executor
+                    and not getattr(getattr(executor, '_live_debug', None), 'started', False)
+                    and not getattr(getattr(og.app, 'start_controller', None), 'starting', False)
+                    and getattr(executor.method, 'name', None) in ('BitBlt', 'Windows Graphics Capture'))
+
+        if permitted():
+            return runtime.capture(permitted=permitted)
 
     def disable(self):
         if self.enabled:

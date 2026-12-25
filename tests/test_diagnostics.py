@@ -234,6 +234,81 @@ def test_disabled_recorder_does_not_copy_frame(recorder):
     frame.copy.assert_not_called()
 
 
+def test_paused_executor_records_without_starting_tasks(recorder, tmp_path, monkeypatch):
+    from ok import og
+    from src.tasks import diagnostic_task
+    from src.live.runtime import GameRuntime
+
+    image = screen()
+    method = SimpleNamespace(name='BitBlt', hwnd_window=SimpleNamespace(hwnd=101),
+                             get_frame=Mock(return_value=image))
+    executor = SimpleNamespace(method=method, paused=True, _live_debug=SimpleNamespace(started=True),
+        scene=None, get_all_tasks=lambda: [], interaction=SimpleNamespace(on_run=Mock()),
+        enqueue_onetime_task=Mock(), remove_onetime_task=Mock(), _wake_executor=Mock(), next_frame=Mock())
+    app = SimpleNamespace(tr=lambda name: name)
+    monkeypatch.setattr(og, 'executor', executor)
+    monkeypatch.setattr(og, 'app', app)
+    monkeypatch.setattr(og, 'my_app', app)
+    monkeypatch.setattr(GameRuntime, 'target', lambda self: {'hwnd': 101, 'geometry': [0, 0, 1920, 1080]})
+    monkeypatch.setattr(diagnostic_task, 'recorder', recorder)
+    monkeypatch.setattr(diagnostics, 'recorder', recorder)
+    monkeypatch.setattr(diagnostic_task.os_utils, 'get_work_dir', lambda: str(tmp_path))
+    task = diagnostic_task.DiagnosticRecordingTask(executor=executor, app=app)
+    task.config = dict(task.default_config, 记录用户输入=False, 截图间隔秒=.2)
+    task.on_create()
+    task.enable()
+    time.sleep(.13)
+    method.get_frame.assert_not_called()
+    executor._live_debug.started = False
+    wait_samples(recorder)
+    executor.paused = False
+    time.sleep(.05)
+    calls = method.get_frame.call_count
+    time.sleep(.23)
+    assert method.get_frame.call_count == calls
+    recorder.pause()
+    executor.paused = True
+    time.sleep(.15)
+    assert method.get_frame.call_count == calls
+    recorder.resume()
+    wait_samples(recorder, 2)
+    task.disable()
+    recorder.stop(wait=True)
+    assert executor.paused
+    executor.interaction.on_run.assert_not_called()
+    executor.next_frame.__wrapped__.assert_not_called()
+    timeline = read_jsonl(Path(recorder.status['folder']) / 'video-timeline.jsonl')
+    assert timeline and all(row['captured_at'] for row in timeline)
+
+
+def test_discard_copy_crossing_pause_and_wait_for_fresh_resume_frame(recorder, tmp_path, monkeypatch):
+    frame = screen()
+    folder = Path(recorder.start(tmp_path, fps=10, image_interval=.2))
+    time.sleep(.06)
+    recorder.observe(frame)
+    wait_samples(recorder)
+    time.sleep(.12)
+    original = diagnostics.private_frame
+
+    def pause_during_copy(image):
+        recorder.pause()
+        time.sleep(.08)
+        recorder.resume()
+        return original(image)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(diagnostics, 'private_frame', pause_during_copy)
+        recorder.observe(frame, source='discard')
+    time.sleep(.08)
+    recorder.observe(frame, source='resumed')
+    wait_samples(recorder, 2)
+    time.sleep(.15)
+    recorder.stop(wait=True)
+    timeline = read_jsonl(folder / 'video-timeline.jsonl')
+    assert len(timeline) >= 3 and all(row['captured_at'] for row in timeline)
+    assert [row['source'] for row in read_jsonl(folder / 'frames.jsonl')] == ['ok-script', 'resumed']
+
+
 def test_diagnostic_toggle_keeps_combat_and_stage_enabled(recorder, tmp_path, monkeypatch):
     from ok import og
     from src.tasks import diagnostic_task

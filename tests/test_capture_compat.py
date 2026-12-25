@@ -50,7 +50,9 @@ def test_wgc_selection_keeps_valid_window_path(monkeypatch):
 
     expected = object()
     monkeypatch.setattr(update, 'get_win_graphics_capture', Mock(return_value=expected))
+    monkeypatch.setattr(update, 'WGC_FIRST_FRAME_TIMEOUT', 1.5)
     install_wgc_no_window_guard()
+    assert update.WGC_FIRST_FRAME_TIMEOUT == 5.0
     window = SimpleNamespace(exists=True, hwnd=7)
     assert update.get_win_graphics_capture(None, window, None) is expected
 

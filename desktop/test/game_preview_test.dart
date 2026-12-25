@@ -8,11 +8,14 @@ import 'package:ok_zzz/main.dart';
 import 'widget_test.dart' show fixture, full;
 
 void main() {
+  const png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
   final pane = find.byKey(const ValueKey('preview-pane'));
   final resize = find.byKey(const ValueKey('preview-resize'));
   late Data model;
   late List<Data> frames, saves;
   Completer<Data>? pending;
+  String? thumbnail;
   Future<Data> request(Data msg) async {
     switch (msg['action']) {
       case 'init':
@@ -20,7 +23,7 @@ void main() {
       case 'thumbnail':
         frames.add(msg);
         return pending?.future ??
-            Future.value(<String, dynamic>{'frame': null});
+            Future.value(<String, dynamic>{'frame': thumbnail});
       case 'appearance':
         model['appearance'][msg['id']] = msg['value'];
         saves.add(msg);
@@ -89,7 +92,7 @@ void main() {
       await tester.pumpWidget(DesktopApp(request: request));
       await tester.pumpAndSettle();
       expect(tester.getRect(pane), sized);
-      await tester.tap(find.text('一条龙日常').first);
+      await tester.tap(find.text('序列任务').first);
       await tester.pumpAndSettle();
       expect(tester.getRect(pane), sized);
       tester.view.physicalSize = const Size(586, 442);
@@ -105,6 +108,66 @@ void main() {
       expect(tester.getRect(pane), sized);
       await tap(tester, 'dock');
       expect(tester.getRect(pane), initial);
+      await tester.pumpWidget(const SizedBox());
+    },
+    skip: full,
+  );
+
+  testWidgets(
+    'Preview keeps short decode gaps but clears explicit revocation and stalls',
+    (tester) async {
+      final image = find.descendant(of: pane, matching: find.byType(RawImage));
+      Future<void> showFrame() async {
+        thumbnail = png;
+        await tester.pump(const Duration(milliseconds: 300));
+        for (int i = 0; i < 10 && image.evaluate().isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        expect(image, findsOneWidget);
+      }
+
+      await open(tester);
+      await showFrame();
+      final displayed = tester.widget<RawImage>(image).image;
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(tester.widget<RawImage>(image).image, same(displayed));
+      thumbnail = 'bad encoding!';
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.widget<RawImage>(image).image, same(displayed));
+      thumbnail = null;
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(image, findsNothing);
+      await showFrame();
+      pending = Completer<Data>();
+      await tester.pump(const Duration(milliseconds: 180));
+      await tester.pump(const Duration(seconds: 2));
+      expect(image, findsNothing);
+      pending!.complete({'frame': null});
+      pending = null;
+      thumbnail = null;
+      await tester.pumpWidget(const SizedBox());
+    },
+    skip: full,
+  );
+
+  testWidgets(
+    'Opening live debug reserves the frame before the first response',
+    (tester) async {
+      await open(tester);
+      model['status']['live'] = true;
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.tap(find.text('调试').first);
+      await tester.pumpAndSettle();
+      final before = tester.getRect(find.text('生成错误报告'));
+      expect(tester.getCenter(find.text('等待画面')).dy, lessThan(before.top));
+      model['status']['frame'] = png;
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+      expect(find.text('等待画面'), findsNothing);
+      expect(tester.getRect(find.text('生成错误报告')), before);
       await tester.pumpWidget(const SizedBox());
     },
     skip: full,
@@ -132,7 +195,8 @@ void main() {
       model['status']['connected'] = false;
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
-      expect(pane, findsNothing);
+      expect(pane, findsOneWidget);
+      expect(find.text('等待画面'), findsOneWidget);
       final count = frames.length;
       await tester.pump(const Duration(seconds: 1));
       expect(frames.length, count);

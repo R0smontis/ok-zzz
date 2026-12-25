@@ -902,9 +902,12 @@ def test_live_preview_rejects_frozen_capture_and_stops_inputs(monkeypatch):
 
     runtime = live_runtime.GameRuntime(SimpleNamespace(window_hwnd=lambda: 101), None)
     runtime.service = SimpleNamespace(frames=[])
+    preview = executor._desktop_preview = Mock()
     captured = runtime.capture()
     assert captured[0] is frame
     recorder.assert_called_once_with(frame, captured_at=captured[2])
+    preview.observe.assert_called_once()
+    assert preview.observe.call_args.args[2] is frame
 
     # Reuse frames recently published by the automation, but refresh the idle preview
     # before a short interaction or countdown has already disappeared.
@@ -923,12 +926,14 @@ def test_live_preview_rejects_frozen_capture_and_stops_inputs(monkeypatch):
     battle.stop_auto_battle.assert_called_once()
     controller.cancel_inputs.assert_called_once()
     assert recorder.call_count == 1
+    assert preview.observe.call_count == 1
 
     current[0] = np.full_like(frame, 81)
     clock[0] = 117
     recovered = runtime.capture()
     assert recovered[0] is current[0]
     assert recorder.call_count == 2
+    assert preview.observe.call_count == 2
 
 
 def test_analyze_uses_the_frames_source_size_for_hud_alignment(ctx, monkeypatch):

@@ -277,11 +277,14 @@ def install_windows_graphics_compat():
 
 
 def install_wgc_no_window_guard():
-    """Skip WGC construction until the selected window has a real HWND."""
+    """Skip missing windows and allow cold starts to render their first non-black frame."""
     from ok.device.capture_methods import update as module
     original = module.get_win_graphics_capture
     if getattr(original, '_zzz_skip_invalid_window', False) is True:
         return
+    # The game can expose a full-size window well before its renderer is ready.
+    # This probe returns immediately on success and does not affect subsequent frames.
+    module.WGC_FIRST_FRAME_TIMEOUT = max(5.0, module.WGC_FIRST_FRAME_TIMEOUT)
 
     @functools.wraps(original)
     def get_win_graphics_capture(capture_method, hwnd_window, exit_event):

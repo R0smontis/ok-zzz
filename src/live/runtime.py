@@ -106,7 +106,7 @@ class GameRuntime:
         except Exception:
             return {'hwnd': 0, 'geometry': None}
 
-    def capture(self):
+    def capture(self, *, permitted=None):
         executor = og.executor
         token = sensitive_capture.capture_token()
         if not sensitive_capture.allows():
@@ -117,25 +117,33 @@ class GameRuntime:
             return None
         # Ordinary tasks already publish frames. Avoid extra WGC requests during
         # active high-frequency combat; independently capture while F9 is paused.
-        if self.service.frames:
+        if self.service is not None and self.service.frames:
             frame = self.service.frame()
             if frame['hwnd'] == target['hwnd'] and time.time() - frame['captured_at'] < FRAME_INTERVAL:
                 return None
         if getattr(getattr(method, 'hwnd_window', None), 'hwnd', 0) != target['hwnd']:
             return None
         from src.controls.capture_compat import _accept_captured_frame, _capture_frame_lock
+        from src.diagnostics.recorder import observe_preview, preview_source, recorder
+        source = preview_source(executor)
         with _capture_frame_lock(executor):
-            image = method.get_frame()  # WGC/BitBlt serialize their native resources.
-            if image is None or self.target()['hwnd'] != target['hwnd']:
+            if method is not executor.method or (permitted is not None and not permitted()):
                 return None
-            if self.target()['geometry'] != target['geometry']:
+            image = method.get_frame()  # WGC/BitBlt serialize their native resources.
+            if image is None or method is not executor.method or (permitted is not None and not permitted()):
+                return None
+            current = self.target()
+            if current['hwnd'] != target['hwnd'] or current['geometry'] != target['geometry']:
                 return None
             if not _accept_captured_frame(executor, image, method):
                 return None
         if not sensitive_capture.allows(image, token):
             return None
         now = time.time()
-        from src.diagnostics.recorder import recorder
+        # A paused or low-frequency task may have no next_frame calls for several seconds.
+        # Share the approved live frame without taking another screenshot.
+        if method is executor.method:
+            observe_preview(executor, source, image, token)
         recorder.observe(image, captured_at=now)
         return image, target['hwnd'], now, target['geometry']
 
@@ -222,7 +230,8 @@ class GameRuntime:
                 # are collected; the game can keep listening to an older slot.
                 pad = self.gui.call(lambda: self._acquire_gamepad(context))
                 if pad is None or pad.pad is None:
-                    raise LiveError('虚拟手柄不可用，请安装ViGEmBus或选择窗口消息')
+                    from src.controls.interaction import background_unavailable
+                    raise LiveError(background_unavailable())
             self.app.sync_game_hotkeys(context.game_config)
             with self.lock:
                 self.control_target = target

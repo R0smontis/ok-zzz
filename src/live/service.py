@@ -521,9 +521,15 @@ class LiveDebugService:
                 with self.lock:
                     job.update(state='error', error=str(error), finished_at=time.time())
             self.event('command_result', job=self.job(key), op=job['command']['op'])
-            if job['command']['op'] != 'heartbeat':
-                logging.getLogger('ok').info('实时调试指令：%s → %s%s', job['command']['op'],
-                    job['state'], '：'+job.get('error', '') if job['state'] == 'error' else '')
+            op = job['command']['op']
+            logger = logging.getLogger('ok')
+            if job['state'] == 'error':
+                from src.diagnostics.error_report import sanitize_text
+                logger.warning('实时调试指令失败：%s，%s', op, sanitize_text(job['error']))
+            elif op in ('action', 'acquire', 'release', 'heartbeat'):
+                logger.debug('实时调试指令完成：%s', op)
+            else:
+                logger.info('实时调试指令完成：%s', op)
 
     def _handler(self):
         service = self
