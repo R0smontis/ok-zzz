@@ -1033,7 +1033,7 @@ class AutoBattleContext:
         return self._match_assist_agent(img, 'avatar_quick_', possible_agents)
 
     def _match_assist_agent(self, img, prefix, possible_agents):
-        search = PortraitSearch(self.ctx, img, len(possible_agents))
+        search = PortraitSearch(self.ctx, img, len(possible_agents), shared_mask=prefix == 'avatar_quick_')
         for agent, known_skin in possible_agents:
             # A HUD skin can be missing from this prompt's catalogue.
             if known_skin and search.match(prefix + known_skin) is not None:

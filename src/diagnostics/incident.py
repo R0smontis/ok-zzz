@@ -265,11 +265,11 @@ class IncidentCollector:
     @staticmethod
     def _encode(frame):
         import cv2
-        from src.runtime.frame_geometry import mask_uid
+        from src.runtime.frame_geometry import copy_bgr, mask_uid
         height, width = frame.shape[:2]
         scale = min(1, 854 / width, 480 / height)
-        image = (cv2.resize(frame, (max(1, round(width * scale)), max(1, round(height * scale))),
-                            interpolation=cv2.INTER_AREA) if scale < 1 else frame.copy())
+        size = (max(1, round(width * scale)), max(1, round(height * scale))) if scale < 1 else None
+        image = copy_bgr(frame, downscale_to=size)
         mask_uid(image)
         ok, encoded = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 65])
         if not ok or encoded.nbytes > MAX_FRAME_BYTES:

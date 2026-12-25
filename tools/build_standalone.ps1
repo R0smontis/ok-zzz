@@ -18,7 +18,7 @@ try {
     if (!(Test-Path -LiteralPath "$Desktop/ok_zzz.exe")) { throw 'Build the Flutter UI first' }
     New-Item -ItemType Directory -Path "$app/flutter_ui" -Force | Out-Null
     Get-ChildItem -LiteralPath $Desktop | Copy-Item -Destination "$app/flutter_ui" -Recurse -Force
-    foreach ($file in 'ok_zzz.exe','flutter_windows.dll','file_selector_windows_plugin.dll','data/app.so','data/icudtl.dat') {
+    foreach ($file in 'ok_zzz.exe','ok_zzz_pixels.dll','flutter_windows.dll','file_selector_windows_plugin.dll','data/app.so','data/icudtl.dat') {
         if ((Get-FileHash "$Desktop/$file").Hash -ne (Get-FileHash "$app/flutter_ui/$file").Hash) {
             throw "Flutter binary mismatch $file"
         }

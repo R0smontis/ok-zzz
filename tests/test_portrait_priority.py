@@ -54,7 +54,8 @@ def _template(raw, mask):
 
 
 @pytest.mark.parametrize('alpha', [.55, .59])
-def test_near_threshold_portrait_uses_original_score_and_location(alpha):
+@pytest.mark.parametrize('candidates,shared', [(65, False), (3, True)])
+def test_near_threshold_portrait_uses_original_score_and_location(alpha, candidates, shared):
     rng = np.random.default_rng(15)
     raw = rng.integers(0, 256, (76, 76, 3), np.uint8)
     mask = cv2.circle(np.zeros(raw.shape[:2], np.uint8), (38, 38), 37, 255, -1)
@@ -64,7 +65,7 @@ def test_near_threshold_portrait_uses_original_score_and_location(alpha):
     ctx = _context_for_templates({'skin': _template(raw, mask)})
     reference = ctx.tm.match_template(source, 'battle', 'skin', threshold=.8).max
     with patch.object(ctx.tm, 'match_template', wraps=ctx.tm.match_template) as matcher:
-        actual = portrait_search.PortraitSearch(ctx, source, 65).match('skin')
+        actual = portrait_search.PortraitSearch(ctx, source, candidates, shared_mask=shared).match('skin')
         matcher.assert_called_once()
     if alpha == .55:
         assert actual is reference is None
@@ -73,7 +74,8 @@ def test_near_threshold_portrait_uses_original_score_and_location(alpha):
         assert (actual.x, actual.y) == (reference.x, reference.y) == (20, 20)
 
 
-def test_portrait_norms_are_shared_only_with_identical_masks_in_one_crop():
+@pytest.mark.parametrize('candidates,shared', [(65, False), (3, True)])
+def test_portrait_norms_are_shared_only_with_identical_masks_in_one_crop(candidates, shared):
     rng = np.random.default_rng(923)
     image = rng.integers(0, 256, (70, 90, 3), np.uint8)
     raw = image[5:55, 10:80].copy()
@@ -83,14 +85,14 @@ def test_portrait_norms_are_shared_only_with_identical_masks_in_one_crop():
                                   'other': _template(raw, np.triu(mask))})
     with patch.object(portrait_search, '_window_norms', wraps=portrait_search._window_norms) as norms, \
             patch.object(ctx.tm, 'match_template', wraps=ctx.tm.match_template) as matcher:
-        search = portrait_search.PortraitSearch(ctx, image, 65)
+        search = portrait_search.PortraitSearch(ctx, image, candidates, shared_mask=shared)
         assert search.match('wrong') is None
         matcher.assert_not_called()
         assert search.match('correct') is not None
         assert norms.call_count == 1
         assert search.match('other') is not None
         assert norms.call_count == 2
-        assert portrait_search.PortraitSearch(ctx, 255 - image, 65).match('wrong') is not None
+        assert portrait_search.PortraitSearch(ctx, 255 - image, candidates, shared_mask=shared).match('wrong') is not None
         assert norms.call_count == 3
 
 
@@ -107,4 +109,6 @@ def test_low_contrast_and_small_rosters_keep_original_matcher():
         portrait_search.PortraitSearch(ctx, image, 65).match('flat')
         portrait_search.PortraitSearch(ctx, image, 65).match('unmasked')
         portrait_search.PortraitSearch(ctx, 255 - image, 3).match('skin')
-        assert matcher.call_count == 4
+        portrait_search.PortraitSearch(ctx, 255 - image, 2, shared_mask=True).match('skin')
+        portrait_search.PortraitSearch(ctx, np.zeros_like(image), 3, shared_mask=True).match('skin')
+        assert matcher.call_count == 6

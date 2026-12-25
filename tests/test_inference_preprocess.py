@@ -57,3 +57,64 @@ def test_all_byte_values_keep_exact_normalization():
     expected = image.transpose(2, 0, 1).astype(np.float32) / np.float32(255)
     tensor, _, _ = scale_input_image_u(image, 16, 16)
     np.testing.assert_array_equal(tensor[0], expected)
+
+
+def test_input_reuse_rewrites_changed_padding_and_preserves_sources():
+    out = np.full((1, 3, 64, 64), np.nan, np.float32)
+    rng = np.random.default_rng(702)
+    for h, w in [(108, 192), (192, 108), (64, 64), (67, 33)]:
+        frame = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+        expected, sh, sw = scale_input_image_u(frame, 64, 64)
+        result, actual_h, actual_w = scale_input_image_u(frame, 64, 64, out=out)
+        assert result is out and (actual_h, actual_w) == (sh, sw)
+        np.testing.assert_array_equal(result, expected)
+    image = out.reshape(64, 64, 3)
+    before = image.copy()
+    result, _, _ = scale_input_image_u(image, 64, 64, out=out)
+    assert not np.shares_memory(result, image)
+    np.testing.assert_array_equal(image, before)
+
+
+def test_classifier_reuses_only_finished_inputs_and_discards_failed_calls(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from onedragon.yolo.yolov8_onnx_cls import Yolov8Classifier
+    from onedragon.yolo.onnx_model_loader import OnnxModelLoader
+
+    monkeypatch.setattr(OnnxModelLoader, '__init__', lambda self, **kwargs: None)
+    model = Yolov8Classifier('test', '', '', keep_result_seconds=0)
+    model.onnx_input_width = model.onnx_input_height = 64
+    entered, release = threading.Event(), threading.Event()
+    seen = []
+
+    def infer(tensor):
+        seen.append(tensor)
+        if len(seen) == 2:
+            before = tensor.copy()
+            entered.set()
+            assert release.wait(5)
+            np.testing.assert_array_equal(tensor, before)
+        if len(seen) == 4:
+            raise ValueError('inference failed')
+        return [np.array([[0., 1.]])]
+
+    model.inference = infer
+    image = np.full((64, 64, 3), 71, np.uint8)
+    assert model.run(image).class_idx == 1
+    assert not seen[0].any()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(model.run, image)
+        try:
+            assert entered.wait(5)
+            model.run(255 - image)
+            assert seen[0] is seen[1]
+            assert not np.shares_memory(seen[1], seen[2])
+        finally:
+            release.set()
+        first.result(timeout=5)
+    assert len(model._idle_inputs) == 1
+    assert not seen[1].any() and not seen[2].any()
+    with pytest.raises(ValueError, match='inference failed'):
+        model.run(image)
+    model.run(image)
+    assert seen[3] is not seen[4]

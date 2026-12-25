@@ -4,6 +4,7 @@
 # 路径: one_dragon/yolo/yolov8_onnx_cls.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 import time
+from collections import deque
 
 import numpy as np
 from cv2.typing import MatLike
@@ -88,6 +89,7 @@ class Yolov8Classifier(OnnxModelLoader):
 
         self.keep_result_seconds: float = keep_result_seconds  # 保留识别结果的秒数
         self.run_result_history: List[ClassificationResult] = []  # 历史识别结果
+        self._idle_inputs: deque[np.ndarray] = deque(maxlen=1)
 
     def run(self, image: MatLike, conf: float = 0.9, run_time: Optional[float] = None) -> ClassificationResult:
         """
@@ -105,6 +107,9 @@ class Yolov8Classifier(OnnxModelLoader):
 
         result = self.process_output(outputs, context)
 
+        # CPU 和 DirectML 都在 run_session 返回前完成推理。失败的输入不回收。
+        input_tensor.fill(0)
+        self._idle_inputs.append(input_tensor)
         self.record_result(context, result)
         return result
 
@@ -112,7 +117,13 @@ class Yolov8Classifier(OnnxModelLoader):
         """
         推理前的预处理
         """
-        input_tensor, scale_height, scale_width = onnx_utils.scale_input_image_u(context.img, self.onnx_input_width, self.onnx_input_height)
+        # 原子取走空闲缓冲区。并发调用各自分配，无需等待另一帧推理。
+        try:
+            idle = self._idle_inputs.pop()
+        except IndexError:
+            idle = None
+        input_tensor, scale_height, scale_width = onnx_utils.scale_input_image_u(
+            context.img, self.onnx_input_width, self.onnx_input_height, out=idle)
         context.scale_height = scale_height
         context.scale_width = scale_width
         return input_tensor

@@ -10,13 +10,15 @@ import numpy as np
 from cv2.typing import MatLike
 
 
-def scale_input_image_u(image: MatLike, onnx_input_width: int, onnx_input_height: int) -> Tuple[np.ndarray, int, int]:
+def scale_input_image_u(image: MatLike, onnx_input_width: int, onnx_input_height: int,
+                        *, out: np.ndarray | None = None) -> Tuple[np.ndarray, int, int]:
     """
     按照 ultralytics 的方式，将图片缩放至模型使用的大小
     参考 https://github.com/orgs/ultralytics/discussions/6994?sort=new#discussioncomment-8382661
     :param image: 输入的图片 RBG通道
     :param onnx_input_width: 模型需要的图片宽度
     :param onnx_input_height: 模型需要的图片高度
+    :param out: 可选的独占 NCHW 缓冲区，尺寸或布局不适用时重新分配
     :return: 缩放后的图片 RGB通道
     """
     img_height, img_width = image.shape[:2]
@@ -41,7 +43,11 @@ def scale_input_image_u(image: MatLike, onnx_input_width: int, onnx_input_height
             scaled = cv2.resize(image, (scale_width, scale_height), interpolation=cv2.INTER_LINEAR)
             scaled = scaled.astype(np.uint8, copy=False)
 
-    input_tensor = np.empty((1, 3, onnx_input_height, onnx_input_width), dtype=np.float32)
+    shape = (1, 3, onnx_input_height, onnx_input_width)
+    if (out is None or out.shape != shape or out.dtype != np.float32 or not out.flags.c_contiguous
+            or not out.flags.writeable or np.may_share_memory(out, image)):
+        out = np.empty(shape, dtype=np.float32)
+    input_tensor = out
     content = input_tensor[0, :, :scale_height, :scale_width]
     content[:] = scaled.transpose(2, 0, 1)
     content /= np.float32(255)

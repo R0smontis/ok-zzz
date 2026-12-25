@@ -132,6 +132,38 @@ def test_chain_ui_counts_as_battle_without_publishing_or_input():
     assert detect_battle_presence(frame(), battle) == '连携技'
 
 
+@pytest.mark.parametrize('kernel_size', [3, 7])
+def test_panel_opening_preserves_full_frame_contours_and_order(kernel_size):
+    from zzz_od.auto_battle.battle_presence import _world_panel_contours
+
+    kernel = np.ones((1, kernel_size), np.uint8)
+    mask = np.zeros((47, 73), np.uint8)
+    assert not _world_panel_contours(mask, kernel_size)
+    # Short runs at a crop edge must be removed, but true image edges have
+    # OpenCV's original border behavior. Compare vertices and order, not just count.
+    for left, right in ((0, 73), (1, 72), (12, 55)):
+        mask.fill(0)
+        mask[5:10, left:left+kernel_size-1] = 255
+        mask[21:25, right-kernel_size+1:right] = 255
+        mask[0:4, 28:48] = 255
+        mask[31:35, 19:41] = 255
+        opened = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+        expected, _ = cv2.findContours(opened, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        observed = _world_panel_contours(mask, kernel_size)
+        assert len(observed) == len(expected)
+        for got, want in zip(observed, expected, strict=True):
+            np.testing.assert_array_equal(got, want)
+
+
+def test_cached_panel_window_respects_clip_and_seed_origin():
+    from zzz_od.auto_battle.battle_presence import _panel_window
+
+    assert _panel_window(28, 50, 12, 20, 10., 8.) == (slice(5, 23), slice(6, 34))
+    assert _panel_window(19, 29, 12, 20, 10., 8.) == (slice(5, 19), slice(6, 29))
+    assert _panel_window(28, 50, 12, 20, 1., 1.) == (slice(0, 16), slice(0, 25))
+    assert _panel_window(16, 25, 12, 20, 10., 8.) is None
+
+
 @pytest.mark.parametrize('seed_kind,height,seed_x,seed_y', [
     ('health', 17, 4, 5),
     ('daze', 7, 32, 14),

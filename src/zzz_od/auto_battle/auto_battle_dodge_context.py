@@ -250,6 +250,7 @@ class AutoBattleDodgeContext:
         self._audio_recorder: AudioRecorder = AudioRecorder(self._on_audio_record_error)  # 音频录制器
         self._audio_template: np.ndarray | None = None  # 音频模板
         self._audio_template_scaled: np.ndarray | None = None
+        self._audio_template_fft = None
         self._audio_template_lock = threading.Lock()
         self._audio_template_future: Future | None = None
 
@@ -514,6 +515,10 @@ class AutoBattleDodgeContext:
         wx = cached if x is getattr(self, '_audio_template', None) and cached is not None else scale_by_std(x)
         wy = scale_by_std(y)
 
+        if (wx is cached and not wx.flags.writeable and wx.ndim == wy.ndim == 1
+                and wx.dtype == wy.dtype == np.float64 and min(wx.size, wy.size) > 1):
+            return self._template_peak(wx, wy)
+
         from scipy.signal import correlate
         if wx.shape[0] > wy.shape[0]:
             correlation = correlate(wx, wy, mode='same', method='fft') / wx.shape[0]
@@ -523,6 +528,27 @@ class AutoBattleDodgeContext:
         max_corr = np.max(correlation)
 
         return max_corr
+
+    def _template_peak(self, template: np.ndarray, audio: np.ndarray):
+        from scipy import fft
+
+        # Match correlate(longer, shorter, mode='same', method='fft') exactly.
+        # Only the shorter signal is reversed. Equal lengths put audio first.
+        template_first = template.size > audio.size
+        cached = getattr(self, '_audio_template_fft', None)
+        if cached is None or cached[0] is not template or cached[1] != audio.size:
+            size = fft.next_fast_len(template.size + audio.size - 1, real=True)
+            spectrum = fft.rfft(template if template_first else template[::-1], size)
+            spectrum.setflags(write=False)
+            self._audio_template_fft = (template, audio.size, size, spectrum)
+        else:
+            _, _, size, spectrum = cached
+        live = fft.rfft(audio[::-1] if template_first else audio, size)
+        full = fft.irfft(spectrum * live if template_first else live * spectrum, size)
+        # Center the unpadded convolution, excluding the FFT's trailing zeros.
+        start = (min(template.size, audio.size) - 1) // 2
+        length = max(template.size, audio.size)
+        return np.max(full[start:start + length] / length)
 
     def _get_filter_wave(self, x: np.ndarray):
         """

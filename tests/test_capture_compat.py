@@ -242,6 +242,16 @@ def test_blank_detection_keeps_dark_but_visible_gameplay():
     assert not blank_frame(frame)
 
 
+@pytest.mark.parametrize('channel', [0, 1, 2])
+def test_blank_detection_ignores_alpha_and_keeps_single_unsampled_pixel(channel):
+    bgra = np.full((137, 259, 4), (3, 3, 3, 255), np.uint8)
+    for frame in (bgra, bgra[:, :, :3], bgra[:, :, :3].copy()):
+        assert blank_frame(frame)
+        frame[-1, -1, channel] = 4
+        assert not blank_frame(frame)
+        frame[-1, -1, channel] = 3
+
+
 def test_wgc_black_frames_are_rejected_before_task_and_live_observers(monkeypatch):
     from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod as WGC
     from src.controls.capture_compat import install_wgc_blank_frame_guard

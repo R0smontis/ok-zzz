@@ -8,7 +8,7 @@ import cv2
 from ok import og
 
 from src.controls.capture_compat import _window_shown, blank_frame, capture_matches_selection
-from src.desktop.preview_matches import VIEW_TIMEOUT as _VIEW_TIMEOUT, draw_matches, enable_matches, result_label
+from src.desktop.preview_matches import VIEW_TIMEOUT as _VIEW_TIMEOUT, enable_matches, result_label, snapshot_matches
 from src.diagnostics.incident import sensitive_capture
 from src.diagnostics.recorder import install_frame_observer, recorder
 from src.runtime.frame_geometry import bgra_view, mask_uid
@@ -237,7 +237,7 @@ def framework_matches(executor, source, since, source_size=None):
             if rect[2] > 1814 / 1920 and rect[3] > 1059 / 1080:
                 continue
             label = result_label(getattr(box, 'name', None) or name, confidence)
-            matches.append((rect, label, color[:3]))
+            matches.append((rect, label, tuple(color[:3])))
     return tuple(matches)
 
 
@@ -273,10 +273,29 @@ def thumbnail(executor, show_boxes: bool) -> str | None:
     if ((was_idle and not idle) or source != target or time.monotonic() - stamp > _FRAME_MAX_AGE
             or not sensitive_capture.allows(frame, token)):
         return None
-    # Overlays expire independently of the source. Only the plain JPEG can be reused.
+    # Both sets of marks can change or expire between polls of the same frame.
+    # Paint exactly the snapshots used for comparison, in their original order.
+    layers = ()
+    if show_boxes:
+        layers = (framework_matches(executor, source, preview.boxes_since, frame.shape),
+                  snapshot_matches(hwnd))
+    key = stamp, layers
     cached = preview.encoded
-    if not show_boxes and cached is not None and cached[0] == stamp:
-        return cached[1]
+    if cached is not None and cached[0] == key:
+        if not show_boxes:
+            return cached[1]
+        encoded = cached[1]
+    else:
+        encoded = _encode_thumbnail(frame, layers)
+    if (encoded and source == _source(executor) and _window_shown(hwnd)
+            and (not was_idle or _idle(executor)) and sensitive_capture.allows(frame, token)):
+        if latest is preview.latest:
+            preview.encoded = (key, encoded)
+        return encoded
+    return None
+
+
+def _encode_thumbnail(frame, layers):
     h, w = frame.shape[:2]
     scale = min(480 / w, 300 / h, 1)
     packed = bgra_view(frame)
@@ -284,16 +303,10 @@ def thumbnail(executor, show_boxes: bool) -> str | None:
                        (max(1, round(w * scale)), max(1, round(h * scale))))
     if image.shape[2] == 4:
         image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
-    if show_boxes:
+    if layers:
         from src.desktop.match_painter import paint_image
-        paint_image(image, framework_matches(executor, source, preview.boxes_since, frame.shape))
-        draw_matches(image, hwnd)
+        for marks in layers:
+            paint_image(image, marks)
     mask_uid(image)
     ok, data = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 82])
-    if (ok and source == _source(executor) and _window_shown(hwnd)
-            and (not was_idle or _idle(executor)) and sensitive_capture.allows(frame, token)):
-        encoded = base64.b64encode(data).decode('ascii')
-        if not show_boxes and latest is preview.latest:
-            preview.encoded = (stamp, encoded)
-        return encoded
-    return None
+    return base64.b64encode(data).decode('ascii') if ok else None

@@ -34,8 +34,8 @@ def engine(monkeypatch):
     monkeypatch.setattr(preview, 'og', SimpleNamespace(
         ok=SimpleNamespace(screenshot=SimpleNamespace(ui_dict={})), app=SimpleNamespace(),
         my_app=SimpleNamespace(window_hwnd=lambda: window.hwnd)))
-    for name in ('enable_matches', 'draw_matches'):
-        monkeypatch.setattr(preview, name, Mock())
+    monkeypatch.setattr(preview, 'enable_matches', Mock())
+    monkeypatch.setattr(preview, 'snapshot_matches', Mock(return_value=()))
     monkeypatch.setattr(preview, '_window_shown', lambda hwnd: bool(hwnd))
     monkeypatch.setattr(recorder, 'collector', Mock())
     monkeypatch.setattr(recorder, 'recorder', Mock())
@@ -58,11 +58,11 @@ def test_active_preview_is_passive_masks_uid_and_obeys_box_toggle(engine):
     assert plain.shape == (270, 480, 3)
     assert plain[-3:, -18:].max() < 15
     assert plain[55, 75].min() > 175
-    preview.draw_matches.assert_not_called()
+    preview.snapshot_matches.assert_not_called()
     preview.enable_matches.assert_called_with(0)
     marked = decode(preview.thumbnail(engine, True))
     preview.enable_matches.assert_called_with(17)
-    assert preview.draw_matches.call_args.args[1] == 17
+    preview.snapshot_matches.assert_called_once_with(17)
     assert marked[55, 75, 2] > marked[55, 75, 1]
     entries['hit'][1] -= 2
     assert np.array_equal(decode(preview.thumbnail(engine, True)), plain)
@@ -127,6 +127,53 @@ def test_repeated_plain_thumbnail_reuses_jpeg_only_for_the_same_approved_frame(e
         sensitive_capture.end()
 
 
+def test_marked_thumbnail_reuses_only_unchanged_layers_on_same_frame(engine, monkeypatch):
+    encode = Mock(wraps=cv2.imencode)
+    monkeypatch.setattr(cv2, 'imencode', encode)
+    now = 10.
+    monkeypatch.setattr(preview, 'time', SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    preview.thumbnail(engine, True)
+    engine.next_frame()
+    color = [220, 30, 20, 255]
+    box = SimpleNamespace(x=80, y=110, width=150, height=170, name='A')
+    preview.og.ok.screenshot.ui_dict['hit'] = [[box], now, color]
+    first = preview.thumbnail(engine, True)
+    assert first and preview.thumbnail(engine, True) == first
+    assert encode.call_count == 1
+    box.name = 'B'
+    preview.thumbnail(engine, True)
+    assert encode.call_count == 2
+    color[2] = 200
+    changed = preview.thumbnail(engine, True)
+    assert changed != first
+    preview.snapshot_matches.return_value = (((.6, .2, .8, .5), 'C', (77, 255, 135)),)
+    both = preview.thumbnail(engine, True)
+    assert both != changed and preview.thumbnail(engine, True) == both
+    assert encode.call_count == 4
+    now += .9
+    remaining = preview.thumbnail(engine, True)
+    assert remaining != both
+    preview.snapshot_matches.return_value = ()
+    assert preview.thumbnail(engine, True) != remaining
+    assert encode.call_count == 6
+    engine.next_frame()
+    assert preview.thumbnail(engine, True)
+    assert encode.call_count == 7
+
+
+def test_cached_marked_frame_rechecks_window_after_reading_matches(engine):
+    preview.thumbnail(engine, True)
+    engine.next_frame()
+    assert preview.thumbnail(engine, True)
+
+    def switch(hwnd):
+        engine.method.hwnd_window.hwnd = 18
+        return ()
+
+    preview.snapshot_matches.side_effect = switch
+    assert preview.thumbnail(engine, True) is None
+
+
 @pytest.mark.parametrize('change', ['resize', 'hwnd', 'time', 'unselected', 'foreground', 'disconnected', 'wgc'])
 def test_changed_or_unsafe_source_is_hidden(engine, change):
     if change == 'wgc':
@@ -171,14 +218,20 @@ def test_disconnected_source_does_not_break_polling_or_tasks(engine):
     preview.enable_matches.assert_called_with(0)
 
 
-def test_switch_while_encoding_drops_frame_and_unscoped_boxes(engine):
+def test_switch_while_encoding_drops_frame_and_unscoped_boxes(engine, monkeypatch):
     preview.thumbnail(engine, True)
     engine.next_frame()
     box = SimpleNamespace(x=80, y=110, width=150, height=170)
     preview.og.ok.screenshot.ui_dict['hit'] = [[box], time.time() - .1, (255, 32, 32, 255)]
-    preview.draw_matches.side_effect = lambda *_: setattr(engine.method.hwnd_window, 'hwnd', 18)
-    assert preview.thumbnail(engine, True) is None
-    preview.draw_matches.side_effect = None
+    encode = cv2.imencode
+
+    def switch(*args):
+        engine.method.hwnd_window.hwnd = 18
+        return encode(*args)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(cv2, 'imencode', switch)
+        assert preview.thumbnail(engine, True) is None
     assert preview.thumbnail(engine, True) is None
     engine.next_frame()
     assert np.array_equal(decode(preview.thumbnail(engine, False)), decode(preview.thumbnail(engine, True)))

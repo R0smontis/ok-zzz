@@ -32,8 +32,8 @@ def timestamp(wall_time):
 
 def private_frame(frame):
     """Mask UID on a copy; preserve the frame used by the game recognizers."""
-    from src.runtime.frame_geometry import mask_uid
-    return mask_uid(frame.copy())
+    from src.runtime.frame_geometry import copy_bgr, mask_uid
+    return mask_uid(copy_bgr(frame))
 
 
 def visual_evidence(frame):
@@ -357,7 +357,12 @@ class DiagnosticRecorder:
             scale = min(width/image.shape[1], (height-footer)/image.shape[0])
             scaled_w, scaled_h = round(image.shape[1]*scale), round(image.shape[0]*scale)
             x, y = (width-scaled_w)//2, (height-footer-scaled_h)//2
-            canvas[y:y+scaled_h, x:x+scaled_w] = cv2.resize(image, (scaled_w, scaled_h))
+            target = canvas[y:y+scaled_h, x:x+scaled_w]
+            if image.dtype == target.dtype:
+                cv2.resize(image, (scaled_w, scaled_h), dst=target)
+            else:
+                # OpenCV silently ignores a destination of a different dtype.
+                target[:] = cv2.resize(image, (scaled_w, scaled_h))
             return canvas
         try:
             self._logs(s, 'start')

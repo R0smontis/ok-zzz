@@ -527,7 +527,7 @@ class AutoBattleAgentContext:
         for agent_template_list in priority_list:
             if not agent_template_list:
                 continue
-            search = PortraitSearch(self.ctx, img, len(agent_template_list))
+            search = PortraitSearch(self.ctx, img, len(agent_template_list), shared_mask=not is_front)
             for agent, template_id in agent_template_list:
                 match = search.match(prefix + template_id)
                 if match is None or match.confidence < best_confidence:

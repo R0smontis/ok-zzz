@@ -44,6 +44,17 @@ def collectors(monkeypatch):
         instance.close()
 
 
+def test_padded_capture_produces_identical_masked_recording_and_incident_jpeg():
+    raw = np.random.default_rng(32).integers(0, 256, (1091, 1941, 4), np.uint8)
+    frame = raw[7:1087, 5:1925, :3]
+    original = frame.copy()
+    masked = diagnostics.private_frame(frame)
+    np.testing.assert_array_equal(masked, diagnostics.private_frame(original))
+    assert not masked[1059:, 1814:].any()
+    assert incident.IncidentCollector._encode(frame) == incident.IncidentCollector._encode(original)
+    np.testing.assert_array_equal(frame, original)
+
+
 def test_rolling_window_retains_300_seconds_and_freezes_without_copying(collectors, monkeypatch):
     clock = Clock()
     buffer = collectors(clock=clock, wall_clock=clock.wall)

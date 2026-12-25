@@ -50,6 +50,10 @@ def enable_matches(hwnd):
     _preview.enable(hwnd)
 
 
+def snapshot_matches(hwnd):
+    return _preview.snapshot(hwnd)
+
+
 def match_session():
     # Capture both identities before recognition. Toggling one target must not
     # cancel a match in flight for the other or replay it on a new window.
@@ -121,4 +125,4 @@ def record_matches(session, ctx, screen, results, crop=None, label=None, anchor=
 
 def draw_matches(image, hwnd):
     from src.desktop.match_painter import paint_image
-    paint_image(image, _preview.snapshot(hwnd))
+    paint_image(image, snapshot_matches(hwnd))

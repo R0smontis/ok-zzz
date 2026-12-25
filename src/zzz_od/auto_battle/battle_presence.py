@@ -59,8 +59,8 @@ def align_combat_hud(screen, source_size, regions=None):
     for x, y, w, h, ax, ay in regions:
         source_x, source_y = geometry.ui_point(x, y, anchor=(ax, ay))
         matrix = np.array([[sx, 0, source_x], [0, sy, source_y]], dtype=np.float32)
-        aligned[y:y+h, x:x+w] = cv2.warpAffine(
-            screen, matrix, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+        cv2.warpAffine(screen, matrix, (w, h), dst=aligned[y:y+h, x:x+w],
+                       flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
     return aligned
 
 
@@ -170,12 +170,14 @@ def has_target_reticle(screen):
     contours, hierarchy = cv2.findContours(mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
     if hierarchy is None:
         return False
-    for index, contour in enumerate(contours):
+    # Only holes inside another contour can be the center of a lock ring.
+    for index in np.flatnonzero(hierarchy[0, :, 3] >= 0):
+        contour = contours[index]
         area = cv2.contourArea(contour)
-        _, _, w, h = cv2.boundingRect(contour)
-        if hierarchy[0][index][3] < 0:
+        if not 60 <= area <= 1200:
             continue
-        if 60 <= area <= 1200 and 0.8 <= w / max(h, 1) <= 1.2:
+        _, _, w, h = cv2.boundingRect(contour)
+        if 0.8 <= w / max(h, 1) <= 1.2:
             hull = cv2.convexHull(contour)
             hull_area = cv2.contourArea(hull)
             perimeter = cv2.arcLength(hull, True)
@@ -202,8 +204,9 @@ def find_enemy_health_bar(screen):
     roi = screen[180:852, 90:1850]
     hsv = cv2.cvtColor(roi, cv2.COLOR_RGB2HSV)
     health = cv2.inRange(hsv, (0, 90, 90), (10, 255, 255))
-    health |= cv2.inRange(hsv, (170, 90, 90), (179, 255, 255))
-    green = cv2.inRange(hsv, (35, 60, 80), (90, 255, 255))
+    high_red = cv2.inRange(hsv, (170, 90, 90), (179, 255, 255))
+    health |= high_red
+    green = cv2.inRange(hsv, (35, 60, 80), (90, 255, 255), dst=high_red)
     health |= green
     health_contours = _world_panel_contours(health, 7)
     panel = _find_world_panel(hsv, health_contours, 'health')
@@ -241,14 +244,31 @@ def find_enemy_health_bar(screen):
 
 
 def _world_panel_contours(mask, kernel_size):
-    if not cv2.hasNonZero(mask):
+    x, y, w, h = cv2.boundingRect(mask)
+    if not w:
         return ()
+    # Preserve a zero margin for the horizontal opening. A crop at the
+    # foreground itself would treat a short run as touching the image edge.
+    margin = kernel_size // 2
+    left = max(0, x - margin)
+    region = mask[y:y+h, left:x+w+margin]
     kernel = _PANEL_KERNELS.get(kernel_size)
     if kernel is None:
         kernel = np.ones((1, kernel_size), np.uint8)
-    horizontal = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
-    contours, _ = cv2.findContours(horizontal, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    horizontal = cv2.morphologyEx(region, cv2.MORPH_OPEN, kernel)
+    contours, _ = cv2.findContours(horizontal, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=(left, y))
     return contours
+
+
+@lru_cache(maxsize=2048)
+def _panel_window(patch_height, patch_width, th, tw, sx, sy):
+    # The seed must start in the cap. Cache only geometry, including edge
+    # clipping, never image data, match scores or the order of candidates.
+    lx, rx = max(0, int(sx-4)), min(patch_width-tw+1, int(sx+5))
+    ty, by = max(0, int(sy-3)), min(patch_height-th+1, int(sy+4))
+    if lx >= rx or ty >= by:
+        return None
+    return slice(ty, by+th-1), slice(lx, rx+tw-1)
 
 
 def _find_world_panel(hsv, contours, seed_kind, small_only=False, shapes=None, threshold=.74):
@@ -285,21 +305,15 @@ def _find_world_panel(hsv, contours, seed_kind, small_only=False, shapes=None, t
         for template, th, tw, offset_x, offset_y, key, minimum in templates:
             if minimum is not None and peaks.get(key, 1.) < minimum:
                 continue
-            if patch_height < th or patch_width < tw:
+            window = _panel_window(patch_height, patch_width, th, tw, x-x0-offset_x, y-y0-offset_y)
+            if window is None:
                 continue
-            # The color seed must start in the cap, rather than elsewhere in
-            # scenery beside a vaguely similar edge.
-            sx, sy = x-x0-offset_x, y-y0-offset_y
-            lx, rx = max(0, int(sx-4)), min(patch_width-tw+1, int(sx+5))
-            ty, by = max(0, int(sy-3)), min(patch_height-th+1, int(sy+4))
-            if lx >= rx or ty >= by:
-                continue
-            scores = cv2.matchTemplate(patch[ty:by+th-1, lx:rx+tw-1], template,
-                                       cv2.TM_CCOEFF_NORMED)
+            scores = cv2.matchTemplate(patch[window], template, cv2.TM_CCOEFF_NORMED)
             _, confidence, _, point = cv2.minMaxLoc(scores)
             if key is not None and minimum is None:
                 peaks[key] = confidence
             if confidence >= threshold:
+                ty, lx = window[0].start, window[1].start
                 return {'panel_kind': 'world', 'seed_kind': seed_kind, 'confidence': round(confidence, 3),
                         'rect': [90+x0+lx+point[0], 180+y0+ty+point[1], tw, th]}
     return None
@@ -326,6 +340,8 @@ def find_enemy_direction_arrow(screen):
         contours, _ = cv2.findContours(red, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         for contour in contours:
             lx, ly, w, h = cv2.boundingRect(contour)
+            if not (8 <= w <= 45 and 8 <= h <= 45 and .45 <= w / h <= 2.2):
+                continue
             # A band can end at the real frame edge, but an internal crop edge
             # may contain only a clipped fragment of a larger red shape.
             if ((bx1 > 0 and lx <= 0) or (by1 > 0 and ly <= 0)
@@ -335,8 +351,7 @@ def find_enemy_direction_arrow(screen):
             x, y_abs = bx1 + lx, by1 + ly
             cy, cx = y_abs + h / 2, x + w / 2
             # Ignore central hit effects, top/bottom controls and the objective box.
-            if not (8 <= w <= 45 and 8 <= h <= 45 and .45 <= w / h <= 2.2
-                    and (cx < 320 or cx > 1600 or cy > 760)):
+            if not (cx < 320 or cx > 1600 or cy > 760):
                 continue
             if cx > 1550 and cy < 360:
                 continue

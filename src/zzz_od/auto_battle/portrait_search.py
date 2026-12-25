@@ -28,12 +28,15 @@ def _window_norms(image, mask, count):
 class PortraitSearch:
     """Discard only clear misses. Original OpenCV scores still decide every match."""
 
-    def __init__(self, ctx, image, candidate_count):
+    def __init__(self, ctx, image, candidate_count, *, shared_mask=False):
         self.ctx = ctx
         self.image = image
         self._norms = {}
         self._source = None
-        if (candidate_count >= _MIN_CANDIDATES and isinstance(ctx.tm, TemplateMatcher)
+        # Backup and quick-assist portraits usually have one common mask.
+        # This is a cost hint only. _clear_miss still compares every mask.
+        minimum = 3 if shared_mask else _MIN_CANDIDATES
+        if (candidate_count >= minimum and isinstance(ctx.tm, TemplateMatcher)
                 and ctx.tm.template_loader is ctx.template_loader
                 and isinstance(image, np.ndarray) and image.dtype == np.uint8
                 and image.ndim == 3 and image.shape[2] == 3):

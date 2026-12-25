@@ -11,11 +11,14 @@ import numpy as np
 def blank_frame(frame):
     if frame is None or frame.size == 0:
         return True
-    pixels = frame[::16, ::16, :3]
-    if np.mean(np.max(pixels, axis=2) > 3) >= .005:
+    # A single visible pixel rules out black. Only a negative sample needs
+    # confirmation, since sparse subtitles may fall between sample points.
+    if frame[::64, ::64, :3].max() > 3:
         return False
-    # Sparse subtitles can fall between sampled pixels. Confirm black on the full RGB image.
-    return bool(frame[:, :, :3].max() <= 3)
+    if frame.shape[2] == 3 and frame.flags.c_contiguous:
+        return bool(frame.max() <= 3)
+    # WGC stores alpha after each pixel. Scan each color plane without alpha.
+    return all(frame[:, :, channel].max() <= 3 for channel in range(min(3, frame.shape[2])))
 
 
 _capture_lock_init = threading.Lock()
@@ -134,13 +137,12 @@ def install_capture_compat():
         if hwnd <= 0 or width <= 0 or height <= 0:
             return None
         try:
-            frame = render(context, hwnd, width, height, x, y) if render_full_content else original(
-                context, hwnd, width, height, x, y, False)
-            if not render_full_content and blank_frame(frame):
+            frame = None if render_full_content else original(context, hwnd, width, height, x, y, False)
+            if render_full_content or blank_frame(frame):
                 frame = render(context, hwnd, width, height, x, y)
-            if blank_frame(frame):
-                context._zzz_capture_error = '截图黑屏，等待有效画面；不会据此操作游戏'
-                return None
+                if blank_frame(frame):
+                    context._zzz_capture_error = '截图黑屏，等待有效画面；不会据此操作游戏'
+                    return None
             context._zzz_capture_error = ''
             return frame
         except Exception as error:

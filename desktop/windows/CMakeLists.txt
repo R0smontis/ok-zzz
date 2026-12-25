@@ -75,6 +75,14 @@ set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
 
+# Python uses this helper on its capture thread, independently of the UI.
+if(FLUTTER_TARGET_PLATFORM STREQUAL "windows-x64")
+  add_library(ok_zzz_pixels SHARED "frame_pixels.cpp")
+  apply_standard_settings(ok_zzz_pixels)
+  install(TARGETS ok_zzz_pixels RUNTIME DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   COMPONENT Runtime)
 

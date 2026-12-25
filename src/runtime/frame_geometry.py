@@ -1,9 +1,37 @@
 """Canonical recognition pixels and current client pixels share one transform."""
+import ctypes
+import weakref
+from collections import deque
 from dataclasses import dataclass
+from functools import lru_cache
 
 import cv2
 import numpy as np
 from numpy.lib.array_utils import byte_bounds
+
+
+_RGB_SHAPE = (1080, 1920, 3)
+_RgbOwner = ctypes.c_uint8 * (1080 * 1920 * 3)
+_idle_rgb = deque(maxlen=1)
+
+
+def _recycle_rgb(storage):
+    if not _idle_rgb:
+        storage.fill(0)
+        _idle_rgb.append(storage)
+
+
+def _rgb_buffer():
+    """One spare allocation. An outstanding frame never blocks the next capture."""
+    try:
+        storage = _idle_rgb.pop()
+    except IndexError:
+        storage = np.empty(_RGB_SHAPE, np.uint8)
+    # A worker may retain only a crop, a reshaped view or a buffer export.
+    # Recycle on release of the shared buffer owner, not the top-level array.
+    owner = _RgbOwner.from_buffer(storage)
+    weakref.finalize(owner, _recycle_rgb, storage).atexit = False
+    return np.ndarray(_RGB_SHAPE, np.uint8, buffer=owner)
 
 
 @dataclass(frozen=True)
@@ -59,6 +87,16 @@ def bgra_view(frame):
     return np.lib.stride_tricks.as_strided(frame, (*frame.shape[:2], 4), frame.strides, writeable=False)
 
 
+def copy_bgr(frame, *, downscale_to=None):
+    """Own a BGR snapshot without materializing a strided WGC slice in NumPy."""
+    packed = bgra_view(frame)
+    if downscale_to is not None:
+        # INTER_AREA treats channels independently. Drop alpha on the smaller image.
+        image = cv2.resize(frame if packed is None else packed, downscale_to, interpolation=cv2.INTER_AREA)
+        return image if packed is None else cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
+    return frame.copy() if packed is None else cv2.cvtColor(packed, cv2.COLOR_BGRA2BGR)
+
+
 def mask_uid(frame):
     """Black out the in-game UID area in place (1920×1080 reference: x 1814–1920, y 1059–1080)."""
     if frame is None or frame.ndim < 2:
@@ -77,9 +115,37 @@ def resize_for_recognition(frame, width=1920, height=1080):
     return cv2.resize(frame, (width, height), interpolation=interpolation)
 
 
+@lru_cache(maxsize=1)
+def _frame_converter():
+    """Load only the versioned converter shipped next to the desktop executable."""
+    from src.desktop.host import executable
+
+    try:
+        library = ctypes.CDLL(str(executable().with_name('ok_zzz_pixels.dll')))
+        convert = library.NormalizeBgra1080V1
+    except (OSError, AttributeError):
+        # Source-only runs and older desktop bundles use OpenCV.
+        return None
+    convert.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_ssize_t, ctypes.c_void_p)
+    convert.restype = ctypes.c_int
+    return convert
+
+
 def normalize_bgr(frame, width=1920, height=1080):
     bgra = bgra_view(frame)
     if bgra is not None:
+        # bgra_view has checked the pixel layout and the final alpha byte.
+        # The converter accepts a padded row pitch and owns no frame references.
+        h, w = bgra.shape[:2]
+        if (w, h) == (width, height) == (1920, 1080):
+            return cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGB, dst=_rgb_buffer())
+        if ((width, height) == (1920, 1080) and (w, h) in ((2560, 1440), (3840, 2160))
+                and bgra.strides[0] >= w * 4):
+            convert = _frame_converter()
+            if convert is not None:
+                rgb = _rgb_buffer()
+                if convert(bgra.ctypes.data, w, h, bgra.strides[0], rgb.ctypes.data):
+                    return rgb
         # For 4K -> 1080p INTER_AREA averages independent 2x2 blocks. Resize
         # the packed pixels first so the channel swap touches only 1/4 as many.
         if bgra.shape[:2] == (height * 2, width * 2):

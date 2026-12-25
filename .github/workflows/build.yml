@@ -76,6 +76,9 @@ jobs:
         shell: pwsh
         run: ./tools/build_desktop.ps1
 
+      - name: Compare packaged frame converter with OpenCV
+        run: python -m pytest -q -p no:cacheprovider tests/test_frame_normalize.py -k packaged_converter
+
       - name: Stage Windows interface
         if: github.event_name == 'push' && github.ref_type == 'tag'
         uses: actions/upload-artifact@v4

@@ -48,6 +48,28 @@ def test_cached_template_preserves_exact_correlation_and_decision(length, kind):
     assert ctx.get_max_corr(other, audio) == reference(ctx, other, audio)
 
 
+def test_spectrum_reuses_only_the_fixed_template_and_tracks_window_length():
+    ctx = context()
+    ctx.init_audio_template()
+    rng = np.random.default_rng(35)
+    template = ctx._audio_template
+    for length in (16000, len(template) - 1, len(template), len(template) + 1, 24000, 16000):
+        first = rng.normal(size=length)
+        assert ctx.get_max_corr(template, first) == reference(ctx, template, first)
+        cached = ctx._audio_template_fft
+        assert not cached[-1].flags.writeable
+        second = rng.normal(size=length)
+        assert ctx.get_max_corr(template, second) == reference(ctx, template, second)
+        assert ctx._audio_template_fft is cached
+
+    # A replacement of the same length must not reuse the previous spectrum.
+    ctx._audio_template = rng.normal(size=len(template))
+    ctx._audio_template_scaled = module.scale_by_std(ctx._audio_template)
+    ctx._audio_template_scaled.setflags(write=False)
+    assert ctx.get_max_corr(ctx._audio_template, second) == reference(ctx, ctx._audio_template, second)
+    assert ctx._audio_template_fft is not cached
+
+
 def test_template_is_not_available_until_filtering_finishes(monkeypatch):
     ctx = context()
     entered, release = threading.Event(), threading.Event()
