@@ -9,8 +9,34 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
+def _check_log_export(root):
+    from zipfile import ZipFile
+
+    import cv2
+    import numpy as np
+    from src.diagnostics.log_export import export_logs
+
+    (root / 'logs').mkdir()
+    (root / 'logs/runtime.log').write_text('status token=PRIVATE', encoding='utf-8')
+    (root / 'screenshots').mkdir()
+    image = np.full((180, 320, 3), 120, np.uint8)
+    (root / 'screenshots/test.png').write_bytes(cv2.imencode('.png', image)[1].tobytes())
+    archive = root / 'export.zip'
+    export_logs(root, archive)
+    with ZipFile(archive) as bundle:
+        assert bundle.read('logs/runtime.log') == b'status token=***'
+        data = bundle.read('screenshots/0001.png')
+        masked = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        assert masked[0, 0].min() == 120 and masked[-1, -1].max() == 0
+
+
 def run_package_check():
     os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+    import ssl
+    import requests
+    import certifi
+    import PIL
+    assert ssl.create_default_context(cafile=requests.certs.where()).cert_store_stats()['x509_ca']
     from src.controls.win32_compat import install_win32_compat
     install_win32_compat()
     from PySide6.QtWidgets import QApplication
@@ -75,6 +101,7 @@ def run_package_check():
     ui_executor.get_all_tasks = lambda: ui_executor.onetime_tasks+ui_executor.trigger_tasks
     og.executor = ui_executor
     with tempfile.TemporaryDirectory(prefix='.package-check-', dir=str(root)) as folder:
+        _check_log_export(Path(folder))
         from ok.ui.qt.settings.GlobalConfigCard import GlobalConfigCard
         for option in config['global_configs']:
             settings = Config(option.name, option.default_config, folder=folder)
@@ -282,6 +309,7 @@ def run_package_check():
         assert (3840,2160) in config['supported_resolution']['resize_to']
     print('PACKAGE_CHECK=' + json.dumps({'status': 'ok', 'frozen': bool(getattr(sys, 'frozen', False)),
                                         'root': str(root), 'applications': checked,
+                                        'certifi': certifi.__version__, 'pillow': PIL.__version__,
                                         'models': model_check,
                                         'background_input': background_input_check,
                                         'live_debug': live_debug_check,
@@ -295,7 +323,7 @@ def run_package_check():
                                                'debug_sidebar':'passed', 'gamepad_interaction':'passed',
                                                'win32_overlay_compat':'passed'},
                                         'window_resolutions': geometry_sizes,
-                                        'diagnostics': {'video': recording_info['video'],
+                                        'diagnostics': {'log_export': 'passed', 'video': recording_info['video'],
                                                         'default_duration': recording_info['requested_duration'],
                                                         'recording_controls': recording_controls,
                                                         'pause_resume': 'passed',

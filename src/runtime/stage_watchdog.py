@@ -102,9 +102,12 @@ def capture_stall(op, detail, package):
     from ok import og
     from ok.core.events import communicate
     from onedragon.utils import os_utils
-    from src.diagnostics.error_report import registry, build_report, sanitize_config, sanitize_text, _tail
+    from src.diagnostics.error_report import (
+        registry, build_report, sanitize_config, sanitize_text, sanitized_log_tail, _session_secrets,
+    )
     from src.diagnostics.recorder import recorder, record_event, runtime_snapshot
     root = Path(os_utils.get_work_dir())
+    secrets = _session_secrets(root)
     message = f"阶段长时间未推进：{detail['operation']} / {detail['stage']}（{detail['elapsed_seconds']}秒）"
     log.error(message)
     executor = og.executor
@@ -113,14 +116,15 @@ def capture_stall(op, detail, package):
     frame = getattr(executor, '_frame', None)
     folder = root / 'debug' / 'stalls' / str(time.time_ns())
     folder.mkdir(parents=True)
-    (folder / 'incident.json').write_text(json.dumps(sanitize_config(runtime), ensure_ascii=False), encoding='utf-8')
+    (folder / 'incident.json').write_text(json.dumps(sanitize_config(runtime, secrets), ensure_ascii=False),
+                                          encoding='utf-8')
     stacks = ''.join(f'\nThread {ident}\n' + ''.join(traceback.format_stack(stack))
                      for ident, stack in sys._current_frames().items())
-    (folder / 'threads.log').write_text(sanitize_text(stacks), encoding='utf-8')
+    (folder / 'threads.log').write_text(sanitize_text(stacks, secrets), encoding='utf-8')
     for source in ('runtime.log', 'ok-script.log'):
-        text = _tail(root / 'logs' / source)
+        text = sanitized_log_tail(root / 'logs' / source, secrets)
         if text is not None:
-            (folder / source).write_text(sanitize_text(text), encoding='utf-8')
+            (folder / source).write_text(text, encoding='utf-8', newline='')
     try:
         if not recorder.active and not recorder.paused:
             recorder.start(root, duration=60, mode='截图', image_interval=1,

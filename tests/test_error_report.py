@@ -74,6 +74,56 @@ def test_url_embedded_push_secrets_are_masked(line, hidden):
     assert '***' in error_report.sanitize_text(line)
 
 
+@pytest.mark.parametrize('line', [
+    'Proxy-Authorization: Basic PRIVATE\n',
+    'Cookie: first=one; second=PRIVATE',
+    'https://user:PRIVATE@proxy.example:443/model.zip',
+    'https://files.example/model?signature=PRIVATE&expires=42',
+    'webhook_url=https://bot.example/custom/PRIVATE',
+    '{"ocr_text": "a PRIVATE value", "status": "retry"}',
+    '{"accessToken": "PRIVATE", "输入": "PRIVATE", "status": "retry"}',
+    'password="PRIVATE',
+    "token='PRIVATE\\",
+])
+def test_redaction_keeps_following_record(line):
+    result = error_report.sanitize_text(line + '\nINFO next')
+    assert 'PRIVATE' not in result and '***' in result and result.endswith('INFO next')
+    if line.startswith('{'):
+        assert json.loads(result.splitlines()[0])['status'] == 'retry'
+
+
+def test_masked_numeric_and_quoted_ids_preserve_structured_logs():
+    record = {'uid': '123456789', 'user_id': 123456789, 'phone': 13812345678,
+              'text': 'a "quoted" value', 'status': 'ready'}
+    assert json.loads(error_report.sanitize_text(json.dumps(record))) == {
+        'uid': '***', 'user_id': '***', 'phone': '***', 'text': '***', 'status': 'ready'}
+    assert error_report.sanitize_text('用户 UID：123456789') == '用户 UID：***'
+    assert error_report.sanitize_config({'识别文本': 'PRIVATE', '输入': 'PRIVATE'}) == {
+        '识别文本': '***', '输入': '***'}
+
+
+def test_report_names_and_contents_exclude_current_session(tmp_path):
+    session = tmp_path / 'debug/live/session.json'
+    session.parent.mkdir(parents=True)
+    session.write_text('{"token":"PRIVATE_SESSION"}', encoding='utf-8')
+    failure = error_report.Failure(time=123456, task_name='task PRIVATE_SESSION', message='PRIVATE_SESSION')
+    report = build_report(failure, tmp_path)
+    assert 'PRIVATE_SESSION' not in report.name
+    with zipfile.ZipFile(report) as z:
+        for name in z.namelist():
+            assert 'PRIVATE_SESSION' not in name
+            assert b'PRIVATE_SESSION' not in z.read(name)
+
+
+def test_log_tail_redacts_before_clipping_and_preserves_utf8(tmp_path):
+    path = tmp_path / 'test.log'
+    path.write_bytes('password=PRIVATE\n中文'.encode('utf-8'))
+    assert error_report.sanitized_log_tail(path, size=14) == 'ord=***\n中文'
+    assert error_report.sanitized_log_tail(path, size=5) == '文'
+    path.write_bytes(b'password=' + b'x' * 5000 + b'PRIVATE\nnext')
+    assert error_report.sanitized_log_tail(path, size=16) == 'next'
+
+
 def test_issue_link_is_prefilled_and_short(tmp_path):
     failure = error_report.Failure(time=1792400000, task_name='🐉 一条龙日常', message='失败：' + 'x' * 2000)
     url = issue_url(failure, 'https://github.com/R0smontis/ok-zzz/', tmp_path/'r.zip', 'v0.2.2')

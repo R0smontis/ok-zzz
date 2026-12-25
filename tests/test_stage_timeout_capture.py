@@ -16,7 +16,9 @@ def test_stall_saves_logs_notifies_and_optionally_packages(tmp_path, monkeypatch
     from onedragon.utils import os_utils
     from src.diagnostics import recorder as module
     (tmp_path / 'logs').mkdir()
-    (tmp_path / 'logs/runtime.log').write_text('ERROR stuck token=PRIVATE\n', encoding='utf-8')
+    (tmp_path / 'debug/live').mkdir(parents=True)
+    (tmp_path / 'debug/live/session.json').write_text('{"token":"SESSIONVALUE"}', encoding='utf-8')
+    (tmp_path / 'logs/runtime.log').write_text('ERROR stuck token=PRIVATE trace SESSIONVALUE\n', encoding='utf-8')
     monkeypatch.setattr(os_utils, 'get_work_dir', lambda: str(tmp_path))
     executor = SimpleNamespace(_frame=np.zeros((1080, 1920, 3), np.uint8))
     monkeypatch.setattr(og, 'executor', executor)
@@ -35,7 +37,7 @@ def test_stall_saves_logs_notifies_and_optionally_packages(tmp_path, monkeypatch
     assert json.loads(incident.read_text(encoding='utf-8'))['stage_timeout']['stage'] == '开始挑战'
     assert (incident.parent / 'threads.log').is_file()
     log = (incident.parent / 'runtime.log').read_text(encoding='utf-8')
-    assert 'PRIVATE' not in log and 'stuck' in log
+    assert 'PRIVATE' not in log and 'SESSIONVALUE' not in log and 'stuck' in log
     recorder.start.assert_called_once()
     assert any(args[2] is True and '开始挑战' in args[0] for args in notices)
     archives = list((tmp_path / 'debug/reports').glob('*.zip'))
@@ -43,4 +45,5 @@ def test_stall_saves_logs_notifies_and_optionally_packages(tmp_path, monkeypatch
     if package:
         with zipfile.ZipFile(archives[0]) as archive:
             assert 'stage-timeout/threads.log' in archive.namelist()
+            assert b'SESSIONVALUE' not in archive.read('stage-timeout/runtime.log')
             assert any(name.endswith('/logs/runtime.log') for name in archive.namelist())

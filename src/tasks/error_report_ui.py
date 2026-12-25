@@ -88,11 +88,9 @@ def open_report_dialog(parent, failure):
                       isClosable=True, position=InfoBarPosition.TOP, duration=8000, parent=parent)
         return None
     box = MessageBox(BUTTON_TEXT, (
-        f'已在本机生成错误报告：\n{archive}\n\n'
-        '点击「前往提交」会打开 GitHub 新建问题页面（已填好错误信息）和报告所在文件夹，'
-        '请把 ZIP 拖到问题描述里再提交；需要登录 GitHub 账号。\n\n'
-        '报告包含：失败时的游戏画面（UID 已遮挡）、最近日志（已移除用户目录与密钥）、'
-        '该任务的设置、软件版本与系统信息。不包含账号、密码和游戏账号配置。'), parent)
+        f'已在本机生成错误报告\n{archive}\n\n'
+        '报告可能包含游戏画面、日志、任务设置和系统信息。上传前请检查个人信息。\n\n'
+        '打开 GitHub 问题页面和报告文件夹？报告需手动上传。'), parent)
     box.yesButton.setText('前往提交')
     box.cancelButton.setText('取消')
     if box.exec():

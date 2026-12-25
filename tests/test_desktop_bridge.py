@@ -207,6 +207,7 @@ def test_status_log_is_redacted_and_sent_once(monkeypatch):
     bridge = object.__new__(Desktop)
     bridge.status = Mock(return_value={'paused': True})
     bridge.init = Mock(return_value={'tasks': []})
+    bridge.live = SimpleNamespace(token='SESSIONVALUE')
     monkeypatch.setattr(logging_bridge, '_pending_logs', deque(maxlen=logging_bridge.LOG_CAPACITY))
     handler = logging_bridge.RuntimeStatusHandler()
     handler.handle(logging.LogRecord('ok', logging.INFO, __file__, 1, 'DeviceManager:update_pc_device pc_device: {}', (), None))
@@ -214,11 +215,27 @@ def test_status_log_is_redacted_and_sent_once(monkeypatch):
     first, = bridge.call({'action': 'init'})['logs']
     assert first['text'] == '应用已启动' and first['level'] == logging.INFO
     assert len(first['time']) == 8
-    handler.handle(logging.LogRecord('ok', logging.WARNING, __file__, 1, 'token=PRIVATE_TOKEN UID=123456789', (), None))
+    handler.handle(logging.LogRecord('ok', logging.WARNING, __file__, 1,
+                                     'token=PRIVATE_TOKEN UID=123456789 trace SESSIONVALUE', (), None))
     record, = bridge.call({'action': 'status'})['logs']
     assert record['level'] == logging.WARNING
-    assert 'PRIVATE_TOKEN' not in record['text'] and '123456789' not in record['text']
+    assert record['text'] == 'token=*** UID=*** trace ***'
     assert not bridge.call({'action': 'status'})['logs']
+
+
+def test_log_view_masks_session_and_bounds_lines(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    desktop = object.__new__(Desktop)
+    assert desktop.call({'action': 'log'}) == {'text': '暂无日志'}
+    session = tmp_path / 'debug/live/session.json'
+    session.parent.mkdir(parents=True)
+    session.write_text('{"token":"SESSIONVALUE"}', encoding='utf-8')
+    path = tmp_path / 'logs/ok-script.log'
+    path.parent.mkdir()
+    path.write_text('old\n' * 300 + 'session SESSIONVALUE\n输入:PRIVATE\n', encoding='utf-8')
+    result = desktop.call({'action': 'log'})['text']
+    assert len(result.splitlines()) == 250
+    assert result.endswith('session ***\n输入:***')
 
 
 def test_settings_never_return_credentials_and_keep_webhook_switch():

@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 
 from src.diagnostics.incident import collector, sensitive_capture
-from src.diagnostics.error_report import sanitize_config, sanitize_text, _session_secrets
+from src.diagnostics.error_report import sanitize_config, sanitize_text, sanitized_log_tail, _session_secrets
 
 
 TAIPEI = timezone(timedelta(hours=8))
@@ -318,16 +318,9 @@ class DiagnosticRecorder:
         secrets = _session_secrets(s['root'])
         for source, name in (('logs/ok-script.log', 'ok-script'), ('.log/log.txt', 'game-engine')):
             try:
-                with (s['root'] / source).open('rb') as stream:
-                    stream.seek(0, 2)
-                    stream.seek(max(0, stream.tell() - LOG_TAIL_BYTES))
-                    text = stream.read(LOG_TAIL_BYTES).decode('utf-8', errors='replace')
-                    data = sanitize_text(text, secrets).encode('utf-8')
-                    if len(data) > LOG_TAIL_BYTES:
-                        data = data[:LOG_TAIL_BYTES]
-                        while data and (data[-1] & 0xc0) == 0x80:
-                            data = data[:-1]
-                    (folder / f'{name}-{suffix}.log').write_bytes(data)
+                text = sanitized_log_tail(s['root'] / source, secrets, LOG_TAIL_BYTES)
+                if text is not None:
+                    (folder / f'{name}-{suffix}.log').write_text(text, encoding='utf-8', newline='')
             except OSError:
                 pass
 

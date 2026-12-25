@@ -19,7 +19,9 @@ import zipfile
 import weakref
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
+from stat import S_ISREG
 from urllib.parse import quote
 
 LOG_TAIL_BYTES = 512 * 1024
@@ -32,11 +34,25 @@ LOG_SOURCES = (('logs/ok-script.log', 'ok-script.log'), ('logs/runtime.log', 'ru
 # start with one, such as the daily's 「账号 01 执行计划」 (2026-10-28 report).
 SECRET_KEY = re.compile(
     r'(account|password|passwd|pwd|token|secret|cookie|authorization|phone|mobile|api[_-]?key|'
-    r'webhook(?:_url)?|账号|密码|手机号?)$|(?:^|[_-])key$', re.I)
+    r'webhook(?:_url)?|signature|账号|密码|手机号?)$|(?:^|[_-])(?:key|sig)$', re.I)
+LOG_KEYS = ('password', 'passwd', 'pwd', 'token', 'secret', 'cookie', 'authorization', 'account',
+            'phone', 'mobile', 'access_token', 'accesstoken', 'refreshtoken', 'api_key', 'api-key',
+            'apikey', 'key', 'signature', 'sig', 'webhook', 'webhook_url', '账号', '密码', '手机号', '手机')
+TEXT_KEYS = ('text', 'user_input', 'typed_text', 'input_text', 'ocr_text', 'recognized_text',
+             '识别文本', '输入内容', '输入文本', '输入')
+PRIVATE_FIELDS = frozenset((*TEXT_KEYS, 'uid', 'user_id', 'content', 'args', 'kwargs', '文本'))
+QUOTED_KEYS = tuple(key + quote for key in TEXT_KEYS for quote in ('"', "'"))
+LOG_KEY_PATTERN = '|'.join(LOG_KEYS)
+QUOTED_KEY_PATTERN = '|'.join(QUOTED_KEYS)
 SECRET_VALUE = re.compile(
-    r'(?i)(?P<prefix>(?<![a-z])(?:password|passwd|pwd|token|secret|cookie|authorization|'
-    r'account|phone|mobile|access_token|api[_-]?key|apikey|key|账号|密码|手机号?)["\']?\s*[:=：]\s*)'
-    r'(?P<value>"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|(?:bearer\s+)?[^\s"\',}&]+)')
+    rf'(?im)(?P<prefix>(?<![a-z])(?:(?:{LOG_KEY_PATTERN})["\']?|{QUOTED_KEY_PATTERN})[ \t]*[:=：][ \t]*)'
+    r'(?P<value>"(?:\\.|[^"\\\n])*(?:"|\\?$)|\'(?:\\.|[^\'\\\n])*(?:\'|\\?$)|'
+    r'(?:(?:bearer|basic)[ \t]+)?[^\s"\',}&]+)')
+UID_VALUE = re.compile(r'(?i)(\b(?:uid|user_id)|用户[ \t]*UID)(["\']?[ \t]*[:=：]?[ \t]*)(["\']?)\d{5,}')
+INPUT_LINE = re.compile(r'(?im)^([^"\n]*?(?:输入(?:文本|内容)?|识别文本|'
+                        r'(?=[a-z])(?:typed_text|input_text|user_input|ocr_text|recognized_text|\btext))[ \t]*[:=：]).*$')
+HTTP_HEADER = re.compile(r'(?im)^([^"\n]*?\b(?:cookie|authorization)[ \t]*[:=][ \t]*).+$')
+URL_USERINFO = re.compile(r'(?i)(\b(?:https?|socks[45]h?)://)[^/?#\s"\']+@')
 WEBHOOK_PATH = re.compile(
     r'(?i)(/(?:open-apis/bot/v2/hook|webhooks?|hooks?|services)/)[^\s"\'<>?\\]+')
 TELEGRAM_BOT = re.compile(r'(?i)/bot\d+:[a-z0-9_%+-]+')
@@ -45,7 +61,18 @@ TELEGRAM_BOT = re.compile(r'(?i)/bot\d+:[a-z0-9_%+-]+')
 def _mask_secret(match) -> str:
     value = match.group('value')
     quote = value[0] if value.startswith(('"', "'")) else ''
-    return match.group('prefix') + quote + '***' + quote
+    prefix = match.group('prefix')
+    if not quote and '"' in prefix:
+        quote = '"'
+    return prefix + quote + '***' + quote
+
+
+def _mask_uid(match) -> str:
+    key, separator, quote = match.groups()
+    # A numeric JSON field needs a quoted replacement. Existing quotes stay in place.
+    if separator.startswith('"') and not quote:
+        return key + separator + '"***"'
+    return key + separator + quote + '***'
 
 
 @dataclass
@@ -193,24 +220,42 @@ def _plain(mapping) -> dict:
         return {str(k): str(v) for k, v in dict(mapping).items()}
 
 
+@lru_cache(maxsize=4)
+def _home_pattern(home):
+    variants = {home, home.replace('\\', '/'), home.replace('\\', '\\\\')}
+    return re.compile('|'.join(map(re.escape, variants)), re.I)
+
+
 def sanitize_text(text: str, secrets=()) -> str:
     """Remove the user's home path, known secrets and password/token-like values from log text."""
     text = str(text).replace('\r\n', '\n').replace('\r', '\n')
-    home = os.path.expanduser('~')
-    for variant in {home, home.replace('\\', '/'), home.replace('\\', '\\\\')}:
-        if variant and len(variant) > 3:
-            text = re.sub(re.escape(variant), '%USERPROFILE%', text, flags=re.I)
+    if '/' in text or '\\' in text:
+        home = os.path.expanduser('~')
+        if len(home) > 3:
+            text = _home_pattern(home).sub('%USERPROFILE%', text)
     for secret in secrets:
         if secret and len(secret) >= 8:
             text = text.replace(secret, '***')
-    text = SECRET_VALUE.sub(_mask_secret, text)
-    text = WEBHOOK_PATH.sub(r'\1***', text)
-    text = TELEGRAM_BOT.sub('/bot***', text)
-    text = re.sub(r'(?i)(\b(?:uid|user_id)["\']?\s*[:=：]?\s*|用户\s*UID\s*[:=：]?\s*)\d{5,}',
-                  r'\1***', text)
+    lower = text.lower()
+    if 'uid' in lower or 'user_id' in lower:
+        text = UID_VALUE.sub(_mask_uid, text)
+    if '/' in text:
+        if '://' in text and '@' in text:
+            text = URL_USERINFO.sub(r'\1***@', text)
+        text = WEBHOOK_PATH.sub(r'\1***', text)
+        text = TELEGRAM_BOT.sub('/bot***', text)
+    if not (':' in text or '=' in text or '：' in text):
+        return text
+    if 'cookie' in lower or 'authorization' in lower:
+        text = HTTP_HEADER.sub(r'\1***', text)
+    # Full exports scan many megabytes of ordinary status lines. Only parse values
+    # when the batch contains a candidate key, using the same keys as the matcher.
+    if any(key in lower for key in LOG_KEYS) or any(key in lower for key in QUOTED_KEYS):
+        text = SECRET_VALUE.sub(_mask_secret, text)
     # Log tails may contain text sent to the game. Preserve the event, never its contents.
-    return re.sub(r'(?im)^([^"\n]*?(?:输入文本|输入内容|typed_text|input_text|user_input|ocr_text|'
-                  r'recognized_text|识别文本|输入|\btext)\s*[:=：]).*$', r'\1***', text)
+    if not ('输入' in text or '识别文本' in text or 'text' in lower or 'user_input' in lower):
+        return text
+    return INPUT_LINE.sub(r'\1***', text)
 
 
 def sanitize_config(value, secrets=()):
@@ -218,9 +263,7 @@ def sanitize_config(value, secrets=()):
         return [sanitize_config(v, secrets) for v in value]
     if isinstance(value, dict):
         return {sanitize_text(k, secrets) if isinstance(k, str) else k:
-                ('***' if (SECRET_KEY.search(str(k)) or re.fullmatch(
-                    r'(?i)(?:uid|user_id|user_input|input_text|typed_text|ocr_text|recognized_text|'
-                    r'text|content|args|kwargs|输入文本|输入内容|文本)', str(k)))
+                ('***' if (SECRET_KEY.search(str(k)) or str(k).lower() in PRIVATE_FIELDS)
                     and v not in ('', None) else sanitize_config(v, secrets))
                 for k, v in value.items()}
     if isinstance(value, str):
@@ -233,21 +276,37 @@ def sanitize_config(value, secrets=()):
 def _session_secrets(root: Path):
     try:
         data = json.loads((root/'debug/live/session.json').read_text(encoding='utf-8'))
-        return [str(data.get('token') or '')]
+        return [str(data.get('token') or '')] if isinstance(data, dict) else []
     except (OSError, ValueError):
         return []
 
 
-def _tail(path: Path, size=LOG_TAIL_BYTES) -> str | None:
+def is_local_file(path: Path) -> bool:
+    """Skip links and files that rotated away between enumeration and reading."""
     try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return S_ISREG(info.st_mode) and info.st_nlink == 1
+
+
+def sanitized_log_tail(path: Path, secrets=(), size=LOG_TAIL_BYTES) -> str | None:
+    """Read a bounded lookback so a cut credential is never treated as a fresh log line."""
+    limit = size + 4096
+    try:
+        if path.parent.is_symlink() or path.parent.is_junction() or not is_local_file(path):
+            return None
         with path.open('rb') as stream:
             stream.seek(0, 2)
-            stream.seek(max(0, stream.tell() - size))
-            data = stream.read(size)
+            start = max(0, stream.tell() - limit)
+            stream.seek(start)
+            data = stream.read(limit)
     except OSError:
         return None
-    text = data.decode('utf-8', errors='replace')
-    return text.split('\n', 1)[-1] if len(data) == size else text  # Drop a cut first line.
+    if start:
+        data = data.partition(b'\n')[2]
+    text = sanitize_text(data.decode('utf-8', errors='replace'), secrets)
+    return text.encode('utf-8')[-size:].decode('utf-8', errors='ignore')
 
 
 def _slug(text):
@@ -284,7 +343,8 @@ def _write_report(failure, root, version, *, automatic):
     import cv2
     root = Path(root)
     stamp = datetime.fromtimestamp(failure.time).strftime('%Y%m%d-%H%M%S')
-    slug = _slug(sanitize_text(failure.task_name))
+    secrets = _session_secrets(root)
+    slug = _slug(sanitize_text(failure.task_name, secrets))
     suffix = '-incident' if automatic else ''
     reports = root / 'debug' / 'reports'
     folder = reports / f'{stamp}-{slug}{suffix}'
@@ -295,7 +355,6 @@ def _write_report(failure, root, version, *, automatic):
     (folder / 'logs').mkdir(parents=True, exist_ok=True)
     if automatic:
         (folder/'automatic-incident.json').write_text('{}', encoding='utf-8')
-    secrets = _session_secrets(root)
     contents = []
     from src.diagnostics.incident import sensitive_capture
     if failure.frame is not None and sensitive_capture.allows(failure.frame):
@@ -306,11 +365,11 @@ def _write_report(failure, root, version, *, automatic):
             (folder/'screenshot.jpg').write_bytes(encoded.tobytes())
             contents.append('失败时游戏画面（UID 已遮挡）')
     for source, name in LOG_SOURCES:
-        text = _tail(root/source)
+        text = sanitized_log_tail(root/source, secrets)
         if text is not None:
-            (folder/'logs'/name).write_text(sanitize_text(text, secrets), encoding='utf-8')
+            (folder/'logs'/name).write_text(text, encoding='utf-8', newline='')
     if any((folder/'logs').iterdir()):
-        contents.append('最近的软件日志（已移除用户目录与密钥）')
+        contents.append('最近的软件日志（已遮挡用户目录与常见凭据）')
     message = sanitize_text(failure.message, secrets)
     report = sanitize_config({'time': datetime.fromtimestamp(failure.time).isoformat(timespec='seconds'),
               'task': failure.task_name, 'task_class': failure.task_class, 'error': message,
@@ -324,12 +383,12 @@ def _write_report(failure, root, version, *, automatic):
     if incident is not None:
         write_incident(folder, incident, secrets)
         contents.append('故障前300秒的采样关键帧、运行事件、系统性能与线程堆栈（仅本机保存）')
-    contents.append('任务设置与运行状态、软件版本与系统信息（不含账号密码）')
+    contents.append('任务设置与运行状态、软件版本与系统信息')
     (folder/'说明.md').write_text(
         f'# ok-zzz 错误报告\n\n- 时间：{report["time"]}\n- 任务：{report["task"]}\n'
         f'- 版本：{report["system"]["version"] or "未知"}\n- 系统：{report["system"]["os"]}\n\n## 错误\n\n{message}\n\n'
         '## 包含内容\n\n' + ''.join(f'- {item}\n' for item in contents) +
-        '\n不包含账号、密码、游戏账号配置和实时调试会话。\n', encoding='utf-8')
+        '\n未附加游戏账号配置文件或实时调试会话文件。分享前请检查日志和画面中的个人信息。\n', encoding='utf-8')
     archive = folder.with_suffix('.zip')
     temporary = archive.with_suffix('.zip.tmp')
     try:
@@ -361,6 +420,5 @@ def issue_url(failure: Failure, repository: str, archive: Path | None = None, ve
             f'**版本**：{version or "未知"}\n**系统**：{platform.platform()}\n\n'
             f'**错误信息**\n```\n{message}\n```\n\n'
             '**发生前在做什么**（选填）：\n\n'
-            f'**错误报告**：请把 `{archive_name}` 拖到这里上传'
-            '（已自动打开所在文件夹；画面已遮挡 UID，不含账号密码）。\n')
+            f'**错误报告**：请先检查日志和画面中的个人信息，再拖入 `{archive_name}`。\n')
     return f'{repository.rstrip("/")}/issues/new?title={quote(title)}&body={quote(body)}'

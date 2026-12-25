@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import re
 import threading
-from zipfile import ZipFile, ZIP_DEFLATED
 from types import SimpleNamespace
 
 from ok import og
@@ -26,9 +25,10 @@ FOLDERS = {'logs': 'logs', 'config': 'config', 'screenshots': 'screenshots',
            'reports': 'debug/reports', 'releases': 'debug/releases', 'debug': 'debug', 'root': '.'}
 
 
-def display_logs():
+def display_logs(live=None):
     """只传递本批新增记录，框架启动时的设备字典留在原始日志中。"""
     from src.diagnostics.error_report import sanitize_text
+    secrets = (getattr(live, 'token', None),)
     result = []
     for created, level, text in take_runtime_logs():
         if match := re.fullmatch(r'update:(.+?) did not produce a frame within ([\d.]+)s', text):
@@ -48,7 +48,7 @@ def display_logs():
             else:
                 text = text.removeprefix('globals:').replace('一条龙:', '一条龙 · ', 1)
         result.append(dict(time=datetime.fromtimestamp(created).strftime('%H:%M:%S'), level=level,
-                           text=' '.join(sanitize_text(text).splitlines())))
+                           text=' '.join(sanitize_text(text, secrets).splitlines())))
     return result
 
 
@@ -95,6 +95,7 @@ class Desktop:
     first_setup = None
     restart_for_admin = False
     binding_key = False
+    live = None
 
     def __init__(self, engine):
         self.engine = engine
@@ -113,7 +114,6 @@ class Desktop:
         self.updates = Updates(engine.config['version'], engine.exit_event)
         self.exporting = False
         self.gui = GuiCalls()
-        self.live = None
         self._monitor_lock = threading.Lock()
         self.down = False
         communicate.notification.connect(self.notify)
@@ -255,17 +255,14 @@ class Desktop:
 
     def export_logs(self):
         from ok.util.file import get_downloads_folder
+        from src.diagnostics.log_export import export_logs
         try:
             folder = Path(get_downloads_folder())
             folder.mkdir(parents=True, exist_ok=True)
             archive = folder / datetime.now().strftime('ok-zzz-log-%Y%m%d-%H%M%S-%f.zip')
-            with ZipFile(archive, 'x', ZIP_DEFLATED) as output:
-                for root in ('logs', 'screenshots'):
-                    for f in Path(root).rglob('*'):
-                        if f.is_file() and not f.is_symlink():
-                            output.write(f)
+            export_logs(Path.cwd(), archive)
             self.notify(str(archive), '日志已导出')
-        except OSError as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             self.notify(str(exc), '导出日志失败', True)
         finally:
             self.exporting = False
@@ -346,12 +343,12 @@ class Desktop:
     def call(self, msg):
         action, key = msg['action'], msg.get('id')
         if action == 'status':
-            return dict(self.status(msg.get('preview')), logs=display_logs())
+            return dict(self.status(msg.get('preview')), logs=display_logs(self.live))
         if action == 'thumbnail':
             from src.desktop.preview import thumbnail
             return {'frame': thumbnail(self.executor, msg.get('boxes') is True)}
         if action == 'init':
-            result = dict(self.init(), logs=display_logs())
+            result = dict(self.init(), logs=display_logs(self.live))
             if self.first_setup == 'admin' or (self.first_setup == 'driver' and self.vigem_bus != 'running'):
                 result['firstSetup'] = self.first_setup
             return result
@@ -450,13 +447,12 @@ class Desktop:
                 self.engine.headless_app.set_overlay_setting('boxes', enabled)
             self.gui.call(toggle_boxes)
         elif action == 'log':
-            from src.diagnostics.error_report import sanitize_text
+            from src.diagnostics.error_report import _session_secrets, sanitized_log_tail
             path = Path('logs/ok-script.log')
-            if not path.exists():
+            text = sanitized_log_tail(path, _session_secrets(Path.cwd()), 65536)
+            if text is None:
                 return dict(text='暂无日志')
-            with path.open('rb') as log:
-                log.seek(max(0, path.stat().st_size - 65536))
-                return dict(text=sanitize_text('\n'.join(log.read().decode('utf-8', errors='replace').splitlines()[-250:])))
+            return dict(text='\n'.join(text.splitlines()[-250:]))
         elif action == 'exportLogs':
             if not self.exporting:
                 self.exporting = True

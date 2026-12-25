@@ -25,7 +25,8 @@ def test_no_source_file_is_ignored():
 
 
 def test_runtime_output_folders_stay_ignored():
-    paths = ['debug/live/session.json', 'build/ok-zzz/x.toc', 'dist/ok-zzz/ok-zzz.exe']
+    paths = ['debug/live/session.json', 'build/ok-zzz/x.toc', 'dist/ok-zzz/ok-zzz.exe',
+             '20261224-202035-一条龙日常-incident.zip']
     assert _check_ignore(paths) == paths
 
 
@@ -126,6 +127,21 @@ def _locked():
     text = (ROOT / 'requirements.lock.txt').read_text(encoding='utf-8')
     return {m.group(1).lower().replace('_', '-'): m.group(2)
             for m in re.finditer(r'^([A-Za-z0-9_.-]+)==(\S+)', text, re.M)}
+
+
+def test_locked_versions_meet_runtime_requirements():
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    locked = _locked()
+    for line in (ROOT / 'requirements.txt').read_text(encoding='utf-8').splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        requirement = Requirement(line)
+        if requirement.marker and not requirement.marker.evaluate({'sys_platform': 'win32'}):
+            continue
+        version = locked[canonicalize_name(requirement.name)]
+        assert version in requirement.specifier, f'{line} 与锁定版本 {version} 不一致'
 
 
 def test_user_lock_is_complete_for_a_no_deps_install():
