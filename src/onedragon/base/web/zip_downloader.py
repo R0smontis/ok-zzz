@@ -41,6 +41,7 @@ class ZipDownloader(CommonDownloader):
             with tempfile.TemporaryDirectory(dir=target.parent) as temp:
                 archive = Path(temp) / target.name
                 if not http_utils.download_file(save_file_path=str(archive), progress_signal=progress_signal,
+                                                max_bytes=file_utils.MAX_MODEL_ARCHIVE_BYTES,
                                                 status_callback=status_callback, **kwargs):
                     return False
                 if status_callback:

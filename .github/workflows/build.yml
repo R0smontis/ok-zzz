@@ -106,7 +106,7 @@ jobs:
           cache-dependency-path: requirements.lock.txt
       - name: Check tag and publishing branch
         id: release_version
-        run: python tools/check_release.py "${{ github.ref_name }}" --tagged
+        run: python tools/check_release.py "$env:GITHUB_REF_NAME" --tagged
       - uses: ./.github/actions/install-vigembus
       - uses: actions/download-artifact@v4
         with:

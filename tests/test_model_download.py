@@ -12,7 +12,7 @@ import pytest
 from onedragon.base.config.basic_model_config import BasicModelConfig
 from onedragon.base.web.common_downloader import CommonDownloaderParam
 from onedragon.base.web.zip_downloader import ZipDownloader
-from onedragon.utils import http_utils, os_utils, yolo_config_utils
+from onedragon.utils import file_utils, http_utils, os_utils, yolo_config_utils
 from zzz_od.yolo.flash_classifier import FlashClassifier
 
 
@@ -39,6 +39,62 @@ def downloader(folder, sources=('primary', 'backup')):
 
 
 GOOD = archive(**{'model.onnx': b'weights', 'labels.csv': b'labels'})
+
+
+def test_only_declared_model_files_are_installed(tmp_path, monkeypatch):
+    data = archive(**{'model.onnx': b'weights', 'labels.csv': b'labels',
+                      'notes.txt': b'new', 'docs/readme.txt': b'optional'})
+    (tmp_path / 'notes.txt').write_bytes(b'old')
+    monkeypatch.setattr(urllib.request, 'urlopen', Mock(return_value=response(data)))
+    assert downloader(tmp_path).download()
+    assert (tmp_path / 'notes.txt').read_bytes() == b'old'
+    assert not (tmp_path / 'docs').exists()
+
+
+@pytest.mark.parametrize('limit,value', [
+    ('MAX_MODEL_ENTRIES', 1), ('MAX_MODEL_UNPACKED_BYTES', 12), ('MAX_MODEL_ARCHIVE_BYTES', len(GOOD) - 1),
+])
+def test_model_limits_apply_to_cache_and_download(tmp_path, monkeypatch, limit, value):
+    monkeypatch.setattr(file_utils, limit, value)
+    (tmp_path / 'flash.zip').write_bytes(GOOD)
+    (tmp_path / 'labels.csv').write_bytes(b'old')
+    network = Mock(return_value=response(GOOD))
+    monkeypatch.setattr(urllib.request, 'urlopen', network)
+    assert not downloader(tmp_path, ('primary',)).download()
+    network.assert_called_once()
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == {'flash.zip': GOOD, 'labels.csv': b'old'}
+
+
+def test_ambiguous_model_archive_falls_back_before_publishing(tmp_path, monkeypatch):
+    data = archive(**{'model.onnx': b'first', 'MODEL.ONNX': b'second', 'labels.csv': b'labels'})
+    monkeypatch.setattr(urllib.request, 'urlopen', Mock(side_effect=[response(data), response(GOOD)]))
+    errors = []
+    assert downloader(tmp_path).download(on_source_failure=errors.append)
+    assert errors == ['primary']
+    assert (tmp_path / 'model.onnx').read_bytes() == b'weights'
+
+
+@pytest.mark.parametrize('length', [None, '99', '2', '-1'])
+def test_download_limit_preserves_old_file_with_or_without_length(tmp_path, monkeypatch, length):
+    target = tmp_path / 'resource'
+    target.write_bytes(b'old')
+    stream = response(b'12345')
+    stream.headers = {} if length is None else {'Content-Length': length}
+    monkeypatch.setattr(urllib.request, 'urlopen', Mock(return_value=stream))
+    assert not http_utils.download_file('https://models.example/resource', str(target), max_bytes=4)
+    assert list(tmp_path.iterdir()) == [target] and target.read_bytes() == b'old'
+
+
+def test_download_callbacks_and_logs_do_not_echo_private_urls(tmp_path, monkeypatch):
+    url = 'https://models.example/flash.zip?signature=privatevalue'
+    monkeypatch.setattr(urllib.request, 'urlopen', Mock(side_effect=OSError(url)))
+    log = Mock()
+    monkeypatch.setattr(http_utils, 'log', log)
+    messages = []
+    assert not http_utils.download_file(url, str(tmp_path / 'flash.zip'),
+                                        progress_callback=lambda _, msg: messages.append(msg))
+    assert 'privatevalue' not in str(messages) + str(log.mock_calls)
+    assert 'OSError' in messages[-1]
 
 
 def test_local_model_archive_repairs_a_zero_byte_model_without_network(tmp_path, monkeypatch):

@@ -17,7 +17,7 @@ from zlib import error as ZlibError
 import requests
 import psutil
 
-from src.runtime.bundle import validate_member
+from src.runtime.bundle import check_file_parents, checked_files, validate_member
 
 REPO = 'R0smontis/ok-zzz'
 API = f'https://api.github.com/repos/{REPO}/releases'
@@ -103,6 +103,7 @@ def _reuse_files(bundle, installed, names, remaining):
         remaining -= path.stat().st_size
         if remaining < 0:
             raise ValueError('更新包过大')
+    check_file_parents(names)
     return files
 
 
@@ -122,30 +123,23 @@ def _copy_verified(source, target, expected, stop):
 
 
 def extract(archive, destination, tag, *, installed=None, stop=None):
+    app = destination / 'app'
     with ZipFile(archive) as bundle:
-        entries = bundle.infolist()
-        remaining = MAX_UNPACKED - sum(f.file_size for f in entries)
-        if remaining < 0:
-            raise ValueError('更新包过大')
-        names = set()
-        for member in entries:
-            if member.filename != REUSE or installed is None:
-                validate_member(member.filename, ('app',))
-            name = member.filename.casefold()
-            if name in names:
-                raise ValueError('更新包路径重复')
-            names.add(name)
+        files = checked_files(bundle, roots=('app',), manifest=REUSE if installed is not None else None,
+                              max_entries=50000, max_bytes=MAX_UNPACKED)
         reuse = {}
         if installed is not None:
-            reuse = _reuse_files(bundle, installed, names, remaining)
+            remaining = MAX_UNPACKED - sum(f.file_size for f in files.values())
+            reuse = _reuse_files(bundle, installed, set(files), remaining)
+        # Never merge a download with an existing app or a previous partial extraction.
+        app.mkdir(parents=True)
         for name, digest in reuse.items():
-            _copy_verified(installed / name, destination / 'app' / name, digest, stop)
-        for member in entries:
+            _copy_verified(installed / name, app / name, digest, stop)
+        for member in files.values():
             if stop and stop.is_set():
                 raise InterruptedError
             if member.filename != REUSE:
                 bundle.extract(member, destination)
-    app = destination / 'app'
     if (not all((app / f).is_file() for f in (EXE, '_internal/python312.dll', 'flutter_ui/ok_zzz.exe',
                                               'flutter_ui/data/app.so'))
             or (app / MARKER).read_text(encoding='utf8').strip() != tag):

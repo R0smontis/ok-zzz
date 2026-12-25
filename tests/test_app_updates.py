@@ -61,7 +61,8 @@ def test_bad_download_is_rejected(tmp_path, monkeypatch, data):
         u.download(asset, tmp_path / 'download', Mock(), threading.Event())
 
 
-@pytest.mark.parametrize('path', ['app/../escape', 'app/windows\\..\\escape', 'C:/not-app', 'app/file:bad', '/abs'])
+@pytest.mark.parametrize('path', ['app/../escape', 'app/windows\\..\\escape', 'C:/not-app', 'app/file:bad',
+                                  '/abs', 'app/TEST', 'app/TEST/sub/file', 'reuse.json'])
 def test_extract_rejects_invalid_paths_before_writing(tmp_path, path):
     archive = tmp_path / 'package.zip'
     with ZipFile(archive, 'w') as z:
@@ -75,6 +76,28 @@ def test_extract_rejects_invalid_paths_before_writing(tmp_path, path):
 def test_wrong_version_is_rejected(tmp_path):
     with pytest.raises(ValueError, match='版本'):
         u.extract(BytesIO(bundle('v1.0.0')), tmp_path, 'v1.1.0')
+
+
+def test_existing_installation_is_never_used_as_a_staging_directory(tmp_path):
+    app = u.extract(BytesIO(bundle('v1.0.0')), tmp_path, 'v1.0.0')
+    with pytest.raises(FileExistsError):
+        u.extract(BytesIO(bundle('v1.1.0')), tmp_path, 'v1.1.0')
+    assert (app / u.MARKER).read_text() == 'v1.0.0'
+
+
+def test_patch_reuse_cannot_overlap_an_archive_directory(tmp_path):
+    installed = tmp_path / 'installed'
+    library = installed / '_internal/reuse.dll'
+    library.parent.mkdir(parents=True)
+    library.write_bytes(b'original')
+    stream = BytesIO(bundle('v1.1.0'))
+    with ZipFile(stream, 'a') as z:
+        z.writestr('app/_internal/REUSE.dll/extra', b'extra')
+        z.writestr(u.REUSE, json.dumps({'_internal/reuse.dll': sha256(b'original').hexdigest()}))
+    with pytest.raises(ValueError, match='路径冲突'):
+        u.extract(stream, tmp_path / 'stage', 'v1.1.0', installed=installed)
+    assert not (tmp_path / 'stage').exists()
+    assert library.read_bytes() == b'original'
 
 
 @pytest.mark.parametrize('fail_at', [None, 'incoming', 'app'])
@@ -256,6 +279,21 @@ def patch_release(updater, tag):
     record['assets'].append(meta)
     assert len(patch) < len(full)
     return record, patch, full
+
+
+def test_patch_includes_pillow_extensions_when_upgrading_from_pillow_12(tmp_path):
+    from tools.build_archives import build_archives
+
+    installed = u.extract(BytesIO(bundle('v1.0.0')), tmp_path / 'old', 'v1.0.0')
+    source = u.extract(BytesIO(bundle('v1.1.0')), tmp_path / 'build', 'v1.1.0')
+    extension = '_internal/PIL/_imaging.cp312-win_amd64.pyd'
+    for app, content in ((installed, b'Pillow 12'), (source, b'Pillow 13')):
+        (app / extension).parent.mkdir()
+        (app / extension).write_bytes(content)
+    build_archives(source, tmp_path)
+    staged = u.extract(tmp_path / u.PATCH, tmp_path / 'stage', 'v1.1.0', installed=installed)
+    assert (staged / extension).read_bytes() == b'Pillow 13'
+    assert (installed / extension).read_bytes() == b'Pillow 12'
 
 
 @pytest.mark.parametrize('tag,mode', [('v1.1.0', 'incremental'), ('v0.9.0', 'incremental'),

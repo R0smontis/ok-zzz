@@ -36,6 +36,8 @@ def download_file(
     progress_signal: dict[str, str | None] | None = None,
     progress_callback: Callable[[float, str], None] | None = None,
     status_callback: Callable[[HttpDownloadProgress], None] | None = None,
+    *,
+    max_bytes: int | None = None,
 ) -> bool:
     """下载文件。
 
@@ -47,6 +49,7 @@ def download_file(
         progress_signal: 兼容旧调用方的取消信号。
         progress_callback: 兼容旧调用方的进度回调。
         status_callback: 结构化下载进度回调。
+        max_bytes: 下载大小上限，响应未声明总长度时仍然生效。
 
     Returns:
         下载是否成功。
@@ -135,7 +138,7 @@ def download_file(
         if progress_signal and progress_signal.get('signal') == 'cancel':
             raise DownloadCancelledError('下载已取消')
         save_path.parent.mkdir(parents=True, exist_ok=True)
-        msg = f"{gt('开始下载')} {download_url}"
+        msg = f"{gt('开始下载')} {save_path.name}"
         log.info(msg)
         if progress_callback is not None:
             progress_callback(0, msg)
@@ -144,13 +147,15 @@ def download_file(
 
         url = urllib.parse.urlparse(download_url)
         if url.scheme not in ('http', 'https'):
-            raise ValueError(f"不支持的下载协议：{download_url}")
+            raise ValueError('不支持的下载协议')
 
         request = urllib.request.Request(download_url)
         # 读超时保持较短，避免网络停滞时取消请求长时间无响应。
         with open_url(request, timeout=5) as response:
             download_started_at = time.monotonic()
             total_size = int(response.headers.get('Content-Length', '0') or 0)
+            if total_size < 0 or (max_bytes is not None and total_size > max_bytes):
+                raise DownloadIncompleteError('下载文件大小超出允许范围')
             downloaded_bytes = 0
             chunk_size = 1024 * 64
 
@@ -164,8 +169,11 @@ def download_file(
                     if not chunk:
                         break
 
-                    file.write(chunk)
                     downloaded_bytes += len(chunk)
+                    if ((max_bytes is not None and downloaded_bytes > max_bytes)
+                            or (total_size and downloaded_bytes > total_size)):
+                        raise DownloadIncompleteError('下载文件大小超出允许范围')
+                    file.write(chunk)
                     report_download_progress(downloaded_bytes, total_size)
 
             if progress_signal and progress_signal.get('signal') == 'cancel':
@@ -208,12 +216,14 @@ def download_file(
     except Exception as e:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
-        msg = f"{gt('下载失败')} {e}"
+        # 网络异常的原始文本和回溯可能包含带凭据的代理地址或签名参数。
+        reason = str(e) if isinstance(e, (DownloadIncompleteError, DownloadTooSlowError)) else type(e).__name__
+        msg = f"{gt('下载失败')} {reason}"
         if progress_callback is not None:
             progress_callback(0, msg)
         if status_callback is not None:
             status_callback(HttpDownloadProgress(phase='failed', message=msg))
-        log.error(msg, exc_info=True)
+        log.error(msg)
         return False
 
 

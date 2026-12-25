@@ -16,7 +16,9 @@ def build_archives(app, output):
                 continue
             name = path.relative_to(app).as_posix()
             full.write(path, 'app/' + name)
-            if reusable(name):
+            # v0.2.23 ships Pillow 12. Reusing its extensions with Pillow 13
+            # would force the updater to download the full archive as well.
+            if reusable(name) and not name.startswith('_internal/PIL/'):
                 with path.open('rb') as stream:
                     reuse[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
             else:
