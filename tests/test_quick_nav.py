@@ -87,6 +87,25 @@ def test_missing_point_sweeps_both_ways_then_fails_without_choosing():
     assert set(pressed(op)) == {'xbox_dpad_right', 'xbox_dpad_left'} and 'xbox_a' not in pressed(op)
 
 
+def test_bakery_loop_uses_map_after_two_passes_despite_ocr_changes(monkeypatch):
+    source, screen = fixture('map-quick-nav-region', '布亚斯特城区', '吼吼饼铺')
+    op = Transport.__new__(Transport)
+    op.ctx, op.area_name, op.tp_name = source.ctx, source.area_name, source.tp_name
+    op.ctx.controller.background_mode = True
+    op._after_round_wait = lambda **_: None
+    op.last_screenshot = screen
+    grid = dict(dialog=False, tiles=[('布亚斯特城区', Point(100, 200), True)])
+    monkeypatch.setattr('src.navigation.map.quick_nav_state', lambda *args, **kwargs: grid)
+    for frame in range(6):
+        names = ['片刻闲', '贝克箱德街' if frame < 3 else '贝克福德街', '奥蕾莉亚学院']
+        grid['points'] = [(name, Point(600 + 300 * i, 1030), i == frame % 3) for i, name in enumerate(names)]
+        result = op.do_transport()
+        assert result.result == R.WAIT
+        assert getattr(op, '_icon_fallback', False) == (frame == 5)
+    assert '改用地图图标' in result.status
+    assert pressed(op) == ['xbox_dpad_right'] * 5
+
+
 def test_unknown_region_fails_without_input():
     op, screen = fixture('map-quick-nav', '不存在的区域', '随便观')
     assert quick_nav(op, screen).is_fail

@@ -58,6 +58,15 @@ class SuibianTempleBooBox(ZOperation):
         self.current_bangboo_pos: Rect | None = None  # 当前选择的邦布位置
         self.current_bangboo_price: str = ''  # 当前选择的邦布的价格 购买后/点击刷新后 重置
         self._skip_click_count: int = 0
+
+    def execute(self):
+        if getattr(self.ctx.controller, 'background_mode', False):
+            from src.navigation.suibian import SuibianPadFlow
+            from src.navigation.suibian_shops import shop_step
+            return SuibianPadFlow(self.ctx, self.op_name, shop_step, shop='邦巢', config=self.config,
+                                  bought=0, skipped=set()).execute()
+        return ZOperation.execute(self)
+
     @operation_node(name='前往邦巢', is_start_node=True, node_max_retry_times=5)
     def goto_boo_box(self) -> OperationRoundResult:
         current_screen_name = self.check_and_update_current_screen(self.last_screenshot, screen_name_list=['随便观-邦巢'])

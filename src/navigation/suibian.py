@@ -366,13 +366,34 @@ def neighbourhood_focused(screen, label):
     x, y = label.center.x, label.center.y
     top, bottom = slice_bounds(screen.shape[0], y-300, y-20)
     part = screen[top:bottom]
-    yellow = (part[:, :, 0] > 200) & (part[:, :, 1] > 190) & (part[:, :, 2] < 90)
+    yellow = focus_mask(part)
 
     def edge(dx):
         x0, x1 = slice_bounds(screen.shape[1], x+dx-5, x+dx+5)
         column = yellow[:, x0:x1]
         return bool(column.size) and float(np.mean(column)) > .25
     return edge(-162) and edge(162)
+
+
+def open_neighbourhood(op, screen, rows, name):
+    if is_entry(rows):
+        if bump(op, '_street_opens', 3):
+            return op.round_fail('手柄打开邻里街坊未生效')
+        pad(op.ctx, 'start')
+        return op.round_wait('手柄打开邻里街坊', wait=1.5)
+    tiles = [r for r in rows if 640 < r.center.y < 720 and _text(r.data) in ('饮茶仙', '好物铺', '德丰大押', '邦巢')]
+    wanted = [r for r in tiles if _text(r.data) == name]
+    focused = [r for r in tiles if neighbourhood_focused(screen, r)]
+    if len(tiles) < 2 or len(wanted) != 1 or len(focused) != 1:
+        return op.round_retry('邻里街坊焦点未核验，未操作', wait=.6)
+    if bump(op, '_street_moves', 6):
+        return op.round_fail(f'手柄选择{name}未生效')
+    if focused[0] is wanted[0]:
+        pad(op.ctx, 'a')
+        op.shop_opened = True
+        return op.round_wait(f'手柄打开{name}', wait=1.5)
+    pad(op.ctx, 'dpad_left' if wanted[0].center.x < focused[0].center.x else 'dpad_right')
+    return op.round_wait(f'手柄选择{name}', wait=.6)
 
 
 def yum_cha_step(op, screen):
@@ -400,24 +421,11 @@ def yum_cha_step(op, screen):
         if getattr(op, '_yum_result', None) is not None:
             pad(op.ctx, 'b')
             return op.round_wait('关闭邻里街坊', wait=1)
-        wanted = next((r for r in tiles if _text(r.data) == '饮茶仙'), None)
-        focused = [r for r in tiles if neighbourhood_focused(screen, r)]
-        if wanted is None or len(focused) != 1:
-            return op.round_retry('邻里街坊焦点未核验，未操作', wait=.6)
-        if bump(op,'_yum_moves', 6):
-            return op.round_fail('手柄选择饮茶仙未生效')
-        if focused[0] is wanted:
-            pad(op.ctx, 'a')
-            return op.round_wait('手柄打开饮茶仙', wait=1.5)
-        pad(op.ctx, 'dpad_left' if wanted.center.x < focused[0].center.x else 'dpad_right')
-        return op.round_wait('手柄选择饮茶仙', wait=.6)
+        return open_neighbourhood(op, screen, rows, '饮茶仙')
     if is_entry(rows):
         if getattr(op, '_yum_result', None) is not None:
             return op.round_success(op._yum_result)
-        if bump(op,'_yum_opens', 3):
-            return op.round_fail('手柄打开邻里街坊未生效')
-        pad(op.ctx, 'start')
-        return op.round_wait('手柄打开邻里街坊', wait=1.5)
+        return open_neighbourhood(op, screen, rows, '饮茶仙')
     return op.round_wait('等待饮茶仙画面', wait=.8)
 
 

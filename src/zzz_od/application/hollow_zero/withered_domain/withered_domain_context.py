@@ -116,7 +116,7 @@ class WitheredDomainContext:
                         node.path_first_need_step_node = node
                         node.path_step_cnt = 999
                         node.path_node_cnt = 1
-                        log.info(f"优先级 [空白已通行]")
+                        log.debug("优先级 [空白已通行]")
                         self.invalid_map_times = 0
                         return node
             # 没有识别到[当前]节点的话 就不需要寻路移动了
@@ -131,7 +131,7 @@ class WitheredDomainContext:
                                                        target_entry_list=self._get_go_in_1_step())
         target = self.try_target_node(current_map, target)
         if target is not None:
-            log.info(f"优先级 [一步]")
+            log.debug("优先级 [一步]")
             return target
 
         go_priority_list = self._get_waypoint()
@@ -141,7 +141,7 @@ class WitheredDomainContext:
             target = self.try_target_node(current_map, target)
             if target is None:
                 continue
-            log.info(f"优先级 [途经]")
+            log.debug("优先级 [途经]")
             return target
 
         # 是一定能走到的出口
@@ -155,14 +155,14 @@ class WitheredDomainContext:
             target = hollow_pathfinding.get_route_by_entry(current_map, to_go, self._visited_nodes)
             target = self.try_target_node(current_map, target)
             if target is not None:
-                log.info(f"优先级 [终点]")
+                log.debug("优先级 [终点]")
                 return target
 
             # 如果之前走过，但走不到 说明可能中间有格子识别错了 这种情况就一格一格地走
             target = hollow_pathfinding.get_route_by_entry(current_map, to_go, [])
             target = self.try_target_node(current_map, target)
             if target is not None:
-                log.info(f"优先级 [终点]")
+                log.debug("优先级 [终点]")
                 target.path_go_way = 0
                 return target
 
@@ -171,7 +171,7 @@ class WitheredDomainContext:
                                                         target_entry_list=self.data_service.get_no_battle_list())
         target = self.try_target_node(current_map, target)
         if target is not None:
-            log.info(f"优先级 [随机一步]")
+            log.debug("优先级 [随机一步]")
             return target
 
         # 没有匹配到特殊点的时候 按副本类型走特定方向
@@ -186,14 +186,14 @@ class WitheredDomainContext:
         target = hollow_pathfinding.get_route_by_direction(current_map, direction)
         target = self.try_target_node(current_map, target)
         if target is not None:
-            log.info(f"优先级 [方向]")
+            log.debug("优先级 [方向]")
             return target
 
         # 兜底 走一步能到的
         target = hollow_pathfinding.get_route_in_1_step(current_map, self._visited_nodes)
         target = self.try_target_node(current_map, target)
         if target is not None:
-            log.info(f"优先级 [兜底]")
+            log.debug("优先级 [兜底]")
             return target
 
         # 最终兜底 在[当前]节点四周随便移动一格
@@ -223,7 +223,7 @@ class WitheredDomainContext:
             fake_node.path_first_need_step_node = fake_node
             fake_node.path_step_cnt = 999
             fake_node.path_node_cnt = 1
-            log.info(f"优先级 [随机相邻]")
+            log.debug("优先级 [随机相邻]")
             return fake_node
 
     def try_target_node(self, current_map: HollowZeroMap, target: HollowZeroMapNode) -> Optional[HollowZeroMapNode]:
@@ -335,10 +335,15 @@ class WitheredDomainContext:
         """
         前往下一层了 更新信息
         """
-        self._visited_nodes.clear()
         if self.level_info is not None:
             self.level_info.to_next_level()
+        self._clear_map_state()
+
+    def _clear_map_state(self) -> None:
+        self._visited_nodes.clear()
         self.last_target_node = None
+        self._last_current_node = None
+        self.invalid_map_times = 0
         self.map_service.clear_map_result()
 
     def init_level_info(self, mission_type_name: str, mission_name: str,
@@ -523,6 +528,7 @@ class WitheredDomainContext:
         :return:
         """
         self.map_service.init_event_yolo()
+        self._clear_map_state()
         self.init_level_info(mission_type_name, mission_name, level, phase)
         self.agent_list = None
 

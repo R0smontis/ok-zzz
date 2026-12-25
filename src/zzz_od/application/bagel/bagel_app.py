@@ -242,9 +242,11 @@ class BagelApp(ZApplication):
             log.warning('本次未确认保存现场截图。请查看相关日志。')
         finally:
             if not result.success:
-                log.error('停止原因：%s；详情：%s', result.status, result.data)
+                if result.data is not None:
+                    log.info('贝果停止详情：%s', result.data)
                 log.info(usage.stop_guidance(result.status))
-                usage.log_feedback()
+                if not self.is_intentional_stop(result.status):
+                    usage.log_feedback()
             self._finish_stats(result)
             self._map_layers = None
             self._recording_locator = None

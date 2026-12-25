@@ -20,8 +20,8 @@ def apply_battle_assistant_input_mode(ctx: ZContext, activate: bool = True) -> t
         gamepad_type = ctx.game_config.background_gamepad_type
 
         if not pc_button_utils.is_vgamepad_installed():
-            from src.controls.interaction import BACKGROUND_UNAVAILABLE
-            return False, BACKGROUND_UNAVAILABLE
+            from src.controls.interaction import background_unavailable
+            return False, background_unavailable()
 
         if gamepad_type == GamepadTypeEnum.DS4.value.value:
             ctx.controller.enable_background_mode(GamepadTypeEnum.DS4.value.value)

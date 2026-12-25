@@ -126,6 +126,15 @@ class IntelBoardApp(ZApplication):
 
         return self.round_retry('未找到筛选按钮', wait=1)
 
+    @node_from(from_name='打开筛选', success=False, status=STATUS_NO_SITE)
+    @operation_node(name='未加入站点返回大世界')
+    def leave_unavailable_board(self) -> OperationRoundResult:
+        # 保留无法执行的原因，避免周期记录把未接取委托计为完成。
+        result = BackToNormalWorld(self.ctx).execute()
+        if not result.success:
+            return self.round_fail(f'{self.STATUS_NO_SITE}，返回大世界失败：{result.status}')
+        return self.round_fail(self.STATUS_NO_SITE)
+
     @node_from(from_name='打开筛选')
     @operation_node(name='重置筛选')
     def reset_filter(self) -> OperationRoundResult:

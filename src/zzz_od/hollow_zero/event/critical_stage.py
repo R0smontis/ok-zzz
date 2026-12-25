@@ -55,5 +55,7 @@ class CriticalStage(ZOperation):
     @node_from(from_name='自动战斗', status='普通战斗-完成')
     @operation_node(name='通关次数')
     def add_times(self) -> OperationRoundResult:
-        self.run_record.add_times()
+        # 手柄在实际退出结算后统一计次，支持从结算页恢复。
+        if not getattr(self.ctx.controller, 'background_mode', False):
+            self.run_record.add_times()
         return self.round_success()

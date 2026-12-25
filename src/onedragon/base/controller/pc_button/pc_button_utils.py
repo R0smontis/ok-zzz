@@ -71,7 +71,13 @@ def get_keyboard_button(key: str) -> Union[keyboard.KeyCode, keyboard.Key, str]:
         return key
 
 
-@lru_cache
+def retry_failed_vgamepad_import() -> None:
+    """Allow a new attempt after installing the driver without reopening an active bus."""
+    global _VGAMEPAD_INSTALLED
+    if _VGAMEPAD_INSTALLED is False:
+        _VGAMEPAD_INSTALLED = None
+
+
 def is_vgamepad_installed() -> bool:
     """
     是否安装了虚拟手柄库

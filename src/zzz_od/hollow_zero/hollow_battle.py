@@ -46,6 +46,7 @@ class HollowBattle(ZOperation):
         )
 
         self.is_critical_stage: bool = is_critical_stage  # 是否关键进展
+        self._next_completion_check = 0.
         self.move_times: int = 0  # 向前移动的次数
         self.turn_times: int = 0  # 转动的次数
         self.last_distance: Optional[float] = None  # 上次移动前的距离
@@ -173,6 +174,15 @@ class HollowBattle(ZOperation):
         if self.ctx.auto_battle_context.last_check_end_result is not None:
             self.ctx.auto_battle_context.stop_auto_battle()
             return self.round_success(status=self.ctx.auto_battle_context.last_check_end_result)
+
+        # 从战斗画面接续时可能错过守门人入口，也需要低频复核最终结算。
+        if (getattr(getattr(self.ctx, 'controller', None), 'background_mode', False)
+                and self.last_screenshot_time >= self._next_completion_check):
+            from src.navigation.common import mission_completed
+            self._next_completion_check = self.last_screenshot_time + (2 if self.is_critical_stage else 5)
+            if mission_completed(self.ctx, self.last_screenshot):
+                self.ctx.auto_battle_context.stop_auto_battle()
+                return self.round_success(status='普通战斗-完成')
 
         if self.ctx.auto_battle_context.with_distance_times >= 5:
             self.ctx.auto_battle_context.stop_auto_battle()

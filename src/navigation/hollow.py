@@ -21,6 +21,13 @@ def zone_map(rows) -> bool:
     return '奖励进度' in words and ('资质考核' in words or '旧都列车' in words)
 
 
+def returned_to_zones(op, screen):
+    # 手柄按 B 完成后直接回到区域图，左上角没有鼠标界面的「街区」。
+    if zone_map(ocr_rows(op, screen)):
+        return op.round_success('已返回枯萎之都区域图')
+    return op.round_by_find_area(screen, '零号空洞-入口', '街区', retry_wait=1)
+
+
 def mission_list(rows) -> bool:
     return (any(_text(r.data) == '下一步' and r.center.y > 980 for r in rows)
             and sum('-' in _text(r.data) and 1100 < r.center.x < 1500 for r in rows) >= 2)

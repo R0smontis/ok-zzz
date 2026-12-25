@@ -12,9 +12,69 @@ from src.navigation.suibian import (SuibianPadFlow, adventure_locations, adventu
                                     auto_manage_step, duration_tiles, entry_tile_focused, is_entry,
                                     card_focused, craft_step, manage_page, neighbourhood_focused, sales_step, slot_focused,
                                     yum_cha_step)
+from src.navigation.suibian_shops import shop_step
 from test_lost_void_background_menus import operation
 
 BASE = Path(__file__).parent / 'fixtures/suibian'
+
+
+def shop_fixture(shop, rows):
+    op = operation(SuibianPadFlow)
+    op.shop, op.shop_opened, op.bought, op.skipped = shop, True, 0, set()
+    op.config = SimpleNamespace(boo_box_adventure_price='S4', boo_box_craft_price='S4', boo_box_sell_price='S4')
+    op.ctx.ocr_service = SimpleNamespace(get_ocr_result_list=lambda image, rect: [
+        SimpleNamespace(data=t, center=SimpleNamespace(x=x, y=y)) for t, x, y in rows
+        if rect.x1 <= x < rect.x2 and rect.y1 <= y < rect.y2])
+    return op
+
+
+@pytest.mark.parametrize('item,quantity,cost,ok', [
+    ('邦布能源插件', 157, 78500, True), ('货架', 157, 78500, False),
+    ('邦布能源插件', 157, 78000, False), ('邦布能源插件', 158, 79000, False),
+    ('邦布能源插件', 1, 500, False),
+])
+def test_good_goods_checks_item_quantity_and_total_before_confirm(item, quantity, cost, ok):
+    labels = ['兌換确认', f'{item}×1', f'兌换数量×{quantity}', '日剩余×299', f'78721/{cost}', '确认']
+    op = shop_fixture('好物铺', [(label, 960, 520) for label in labels])
+    op.quote = op.adjusted = True
+    shop_step(op, op.last_screenshot)
+    assert pressed(op) == (['xbox_a'] if ok else [])
+    if ok:
+        shop_step(op, op.last_screenshot)
+        assert pressed(op) == ['xbox_a']
+
+
+def boo_fixture(price='30000'):
+    rows = [('聘用', 1622, 916), ('刷新18/20', 1347, 915), ('200', 1346, 859), (price, 1624, 858),
+            ('[售卖]元宝', 809, 163), ('OFF', 1780, 160), ('00108625', 1639, 51)]
+    for i, value in enumerate(('1500', '1500', price, '1500', '2000', '1500')):
+        rows.append((value, 1264+(i%3)*218, 459+(i//3)*265))
+    op = shop_fixture('邦巢', rows)
+    for x in (1688-101, 1688+101):
+        op.last_screenshot[285:425, x-2:x+3] = (220, 210, 0)
+    return op
+
+
+@pytest.mark.parametrize('limit,allowed', [('S4', True), ('S2', False), ('NONE', False)])
+def test_boo_box_checks_focused_type_and_hiring_threshold(limit, allowed):
+    op = boo_fixture()
+    op.config.boo_box_sell_price = limit
+    shop_step(op, op.last_screenshot)
+    assert pressed(op) == (['xbox_a'] if allowed else [])
+
+
+def test_boo_box_no_repeat_refresh_until_counter_decreases():
+    op = boo_fixture('1500')
+    for _ in range(2):
+        shop_step(op, op.last_screenshot)
+    assert pressed(op) == ['xbox_rb']
+
+
+def test_boo_box_does_not_refresh_when_all_types_disabled():
+    op = boo_fixture('1500')
+    op.config.boo_box_adventure_price = op.config.boo_box_sell_price = op.config.boo_box_craft_price = 'NONE'
+    shop_step(op, op.last_screenshot)
+    assert pressed(op) == ['xbox_b']
 
 
 def frame(name, op=None, **state):

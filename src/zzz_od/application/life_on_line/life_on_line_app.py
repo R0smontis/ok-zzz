@@ -4,6 +4,7 @@
 # 路径: zzz_od/application/life_on_line/life_on_line_app.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 import time
+from pathlib import Path
 from typing import ClassVar
 
 from onedragon.base.operation.application import application_const
@@ -11,6 +12,10 @@ from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_notify import NotifyTiming, node_notify
 from onedragon.base.operation.operation_round_result import OperationRoundResult
+from onedragon.utils import os_utils
+from src.controls.gamepad import press as pad
+from src.navigation import hdd, life_on_line
+from src.navigation.common import mission_completed
 from zzz_od.application.life_on_line import life_on_line_const
 from zzz_od.application.life_on_line.life_on_line_config import LifeOnLineConfig
 from zzz_od.application.life_on_line.life_on_line_run_record import LifeOnLineRunRecord
@@ -20,7 +25,7 @@ from zzz_od.operation.back_to_normal_world import BackToNormalWorld
 from zzz_od.operation.hdd.enter_hdd_mission import EnterHddMission
 from zzz_od.operation.key_sim_runner import KeySimRunner
 from zzz_od.operation.transport import Transport
-from zzz_od.operation.wait_normal_world import WaitNormalWorld
+from zzz_od.operation.wait_normal_world import WaitNormalWorld, wait_world_round
 
 
 class LifeOnLineApp(ZApplication):
@@ -108,12 +113,19 @@ class LifeOnLineApp(ZApplication):
     @operation_node(name='等待战斗画面加载', node_max_retry_times=60)
     def wait_battle_screen(self) -> OperationRoundResult:
         self.chosen_team = True
+        self._cleanup = None
+        self._finish_presses = 0
         return self.round_by_find_area(self.last_screenshot, '战斗画面', '按键-普通攻击',
                                        retry_wait=0.5)
 
     @node_from(from_name='等待战斗画面加载')
-    @operation_node(name='模拟按键')
+    @operation_node(name='模拟按键', node_max_retry_times=10, timeout_seconds=240)
     def run_key_sim(self) -> OperationRoundResult:
+        if getattr(self.ctx.controller, 'background_mode', False):
+            if self._cleanup is None and not Path(os_utils.get_work_dir(), 'config/key_sim/真拿命验收.yml').is_file():
+                self._cleanup = life_on_line.Cleanup()
+            if self._cleanup is not None:
+                return self._cleanup.step(self, self.last_screenshot)
         op = KeySimRunner(self.ctx, '真拿命验收')
         return self.round_by_op_result(op.execute())
 
@@ -124,6 +136,12 @@ class LifeOnLineApp(ZApplication):
         if result.is_success:
             return self.round_success()
 
+        if getattr(self.ctx.controller, 'background_mode', False):
+            arrived, _ = life_on_line.locate_npc(self, self.last_screenshot)
+            if not arrived:
+                return self.round_retry('等待高坂交互提示', wait=.5)
+            pad(self.ctx, 'a')
+            return self.round_retry('等待高坂对话', wait=1)
         self.ctx.controller.interact(press=True, press_time=0.2, release=True)
 
         return self.round_retry(wait=1)
@@ -131,6 +149,12 @@ class LifeOnLineApp(ZApplication):
     @node_from(from_name='通关交互')
     @operation_node(name='对话', node_max_retry_times=30)
     def talk_after_mission(self) -> OperationRoundResult:
+        if getattr(self.ctx.controller, 'background_mode', False):
+            if mission_completed(self.ctx, self.last_screenshot):
+                return self.round_success('委托完成', wait=1.5)
+            if self.round_by_find_area(self.last_screenshot, '真拿命验收', '对话人').is_success:
+                pad(self.ctx, 'a')
+            return self.round_retry('等待委托完成', wait=.8)
         result = self.round_by_find_area(self.last_screenshot, '战斗画面', '战斗结果-完成')
         if result.is_success:
             return self.round_success(wait=1)
@@ -151,6 +175,24 @@ class LifeOnLineApp(ZApplication):
     @node_from(from_name='对话')
     @operation_node(name='完成', node_max_retry_times=60)
     def click_finished(self) -> OperationRoundResult:
+        if getattr(self.ctx.controller, 'background_mode', False):
+            if mission_completed(self.ctx, self.last_screenshot):
+                if self._finish_presses >= 3:
+                    return self.round_fail('手柄完成委托未生效')
+                pad(self.ctx, 'b')
+                self._finish_presses += 1
+                return self.round_wait('手柄完成委托，等待返回', wait=2)
+            if not self._finish_presses:
+                return self.round_retry('等待完成按钮', wait=.5)
+            state = hdd.hdd_state(self, self.last_screenshot)
+            if state and state['page'] in ('hub', 'missions'):
+                self.is_over_night = False
+            elif wait_world_round(self, check_once=True).is_success:
+                self.is_over_night = True
+            else:
+                return self.round_retry('等待返回HDD或大世界', wait=.8)
+            self.run_record.add_times()
+            return self.round_success('已返回大世界' if self.is_over_night else '已返回HDD')
         result = self.round_by_find_area(self.last_screenshot, 'HDD', '街区')
         if result.is_success:
             self.is_over_night = False
@@ -197,6 +239,8 @@ class LifeOnLineApp(ZApplication):
     @node_from(from_name='通关交互', success=False)
     @operation_node(name='交互失败')
     def fail_to_interact(self) -> OperationRoundResult:
+        if getattr(self.ctx.controller, 'background_mode', False):
+            return self.round_fail('未进入高坂对话，请接管')
         result = self.round_by_find_area(self.last_screenshot, '恶名狩猎', '退出战斗')
         if result.is_success:
             return self.round_success(wait=1)  # 稍微等一下让按钮可按

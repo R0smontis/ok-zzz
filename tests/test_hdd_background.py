@@ -10,11 +10,157 @@ import pytest
 from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
 from src.navigation.hdd import hdd_state, enter_hdd, choose_chapter
+from src.navigation.life_on_line import Cleanup, barrel_x, objective
 from zzz_od.application.life_on_line.life_on_line_app import LifeOnLineApp
 from zzz_od.operation.hdd.enter_hdd_mission import EnterHddMission
 from test_lost_void_background_menus import operation
 
 BASE = Path(__file__).parent / 'fixtures/hdd'
+
+
+def battle_op(*texts):
+    op = operation(LifeOnLineApp)
+    rows = [SimpleNamespace(data=t, center=SimpleNamespace(x=950)) for t in texts]
+    op.ctx.ocr_service = SimpleNamespace(get_ocr_result_list=Mock(return_value=rows))
+    return op
+
+
+@pytest.mark.parametrize('text', ['80/80', '您已清理81/80个侵蚀物资', '您已清理80/100个侵蚀物资'])
+def test_unverified_battle_does_not_move_or_interact(text):
+    op = battle_op(text)
+    assert Cleanup().step(op, op.last_screenshot).result == R.RETRY
+    op.round_by_find_area = Mock(return_value=op.round_fail())
+    assert op.interact_after_mission().result == R.RETRY
+    assert not op.ctx.controller.mock_calls
+
+
+def test_cleanup_stalled_battle_requests_pause_and_does_not_count():
+    op = battle_op('您已清理58/80个侵蚀物资')
+    cleanup = Cleanup()
+    cleanup.best, cleanup.stalled = 58, 17
+    assert cleanup.step(op, op.last_screenshot).is_fail
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
+
+
+def test_cleanup_releases_movement_even_if_attack_fails():
+    op = battle_op('您已清理0/80个侵蚀物资')
+    op.ctx.controller.normal_attack.side_effect = RuntimeError
+    with pytest.raises(RuntimeError):
+        Cleanup().step(op, op.last_screenshot)
+    op.ctx.controller.move_w.assert_called_with(release=True)
+
+
+def test_cleanup_continues_after_fifty_steps_when_progressing_and_reverses_if_stuck():
+    op = battle_op('您已清理59/80个侵蚀物资')
+    cleanup = Cleanup()
+    cleanup.steps, cleanup.best = 50, 49
+    assert cleanup.step(op, op.last_screenshot).result == R.WAIT
+    op.ctx.controller.btn_press.assert_not_called()
+    cleanup.stalled = 2
+    assert cleanup.step(op, op.last_screenshot).result == R.WAIT
+    op.ctx.controller.move_a.assert_called_with(release=True)
+    cleanup.stalled = 5
+    assert cleanup.step(op, op.last_screenshot).result == R.WAIT
+    op.ctx.controller.move_s.assert_called_with(press=True, press_time=1.2)
+
+
+def test_cleanup_finds_barrels_only_after_stalling_and_checks_direction_again():
+    op = battle_op('您已清理75/80个侵蚀物资')
+    screen = op.last_screenshot
+    screen[420:510, 940:1140] = (68, 125, 188)  # 远处建筑
+    screen[730:750, 810:840] = (68, 125, 188)
+    screen[656:712, 686:821] = (61, 87, 124)  # 塔架阴影
+    assert barrel_x(screen) is None
+    screen[572:650, 1390:1470] = (68, 125, 188)
+    assert barrel_x(screen) == 1430
+    cleanup = Cleanup()
+    assert cleanup.step(op, screen).result == R.WAIT
+    op.ctx.controller.btn_press.assert_not_called()
+    cleanup.stalled = 2
+    op.ctx.controller.reset_mock()
+    assert cleanup.step(op, screen).result == R.WAIT
+    assert op.ctx.controller.btn_press.call_args.args == ('xbox_rs_right',)
+    op.ctx.controller.move_w.assert_called_with(release=True)
+    assert op.ctx.controller.normal_attack.called
+    op.ctx.controller.reset_mock()
+    screen[572:650, 1390:1470] = 0
+    screen[572:650, 910:990] = (68, 125, 188)
+    assert cleanup.step(op, screen).result == R.WAIT
+    op.ctx.controller.move_w.assert_called_with(release=True)
+
+
+def test_cleanup_scans_after_wall_stall_without_attacking_blindly():
+    op = battle_op('您已清理75/80个侵蚀物资')
+    cleanup = Cleanup()
+    cleanup.best, cleanup.stalled = 75, 6
+    assert cleanup.step(op, op.last_screenshot).result == R.WAIT
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_rs_right', press_time=.48)
+    op.ctx.controller.normal_attack.assert_not_called()
+    for _ in range(4):
+        assert cleanup.step(op, op.last_screenshot).result == R.WAIT
+    assert cleanup.stalled == 7 and cleanup.steps == 1
+    assert op.ctx.controller.btn_press.call_count == 4
+    assert op.ctx.controller.normal_attack.called
+
+
+def test_cleanup_follows_only_one_distance_and_requires_npc():
+    op = battle_op('您已清理80/80个侵蚀物资', '17.6m')
+    cleanup = Cleanup()
+    assert cleanup.step(op, op.last_screenshot).result == R.WAIT
+    op.ctx.controller.move_w.assert_called_once_with(press=True, press_time=1.8)
+    rows = op.ctx.ocr_service.get_ocr_result_list.return_value
+    assert objective(rows * 2) is None
+    rows[1].data = '高饭'
+    assert cleanup.step(op, op.last_screenshot).is_success
+    op.ctx.controller.normal_attack.assert_not_called()
+
+
+def test_completion_requires_result_button_then_actual_return():
+    op = battle_op('MISSION COMPLETE')
+    op.run_record, op._finish_presses = Mock(), 0
+    assert op.click_finished().result == R.RETRY
+    op.ctx.controller.btn_press.assert_not_called()
+    rows = op.ctx.ocr_service.get_ocr_result_list.return_value
+    rows.append(SimpleNamespace(data='完成'))
+    for _ in range(2):
+        assert op.click_finished().result == R.WAIT
+    op.run_record.add_times.assert_not_called()
+    op.ctx.ocr_service = fixture('mission-list').ctx.ocr_service
+    assert op.click_finished().is_success and not op.is_over_night
+    op.run_record.add_times.assert_called_once_with()
+
+
+def test_sidestep_around_tower_is_followed_by_forward_movement():
+    op = battle_op('您已清理80/80个侵蚀物资', '8.3m')
+    cleanup = Cleanup()
+    cleanup.last_distance = 8.3
+    assert cleanup.step(op, op.last_screenshot).result == R.WAIT
+    op.ctx.controller.move_a.assert_called_once()
+    op.ctx.ocr_service.get_ocr_result_list.return_value[-1].data = '8.9m'
+    assert cleanup.step(op, op.last_screenshot).result == R.WAIT
+    op.ctx.controller.move_w.assert_called_once()
+
+
+def test_small_marker_is_retried_on_another_crop_of_the_same_frame():
+    op = battle_op('32.2m')
+    read = op.ctx.ocr_service.get_ocr_result_list
+    read.side_effect = [[], read.return_value]
+    assert Cleanup().approach(op, op.last_screenshot).result == R.WAIT
+    assert [c.kwargs['rect'].x1 for c in read.call_args_list] == [100, 320]
+    op.ctx.controller.move_w.assert_called_once()
+
+
+def test_offscreen_marker_requires_unique_direction():
+    op = battle_op('37.4m')
+    read = op.ctx.ocr_service.get_ocr_result_list
+    read.return_value[0].center.x = 543
+    read.side_effect = [[], [], read.return_value, read.return_value, [], [], read.return_value, []]
+    cleanup = Cleanup()
+    assert cleanup.approach(op, op.last_screenshot).result == R.RETRY
+    op.ctx.controller.btn_press.assert_not_called()
+    assert cleanup.approach(op, op.last_screenshot).result == R.WAIT
+    op.ctx.controller.btn_press.assert_called_once()
+    op.ctx.controller.move_w.assert_not_called()
 
 
 def fixture(name, cls=EnterHddMission):
@@ -156,3 +302,23 @@ def test_next_is_the_menu_button_until_deployment_shows():
     op.ctx.controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
     op = fixture('deployment')
     assert press_next(op, op.last_screenshot).is_success
+
+
+def test_life_on_line_cyan_selection_and_split_ocr():
+    op = fixture('hdd-3-combat-list')
+    op.mission_name = '作战真拿命验收'
+    def row(text, x, y):
+        return SimpleNamespace(data=text, center=Rect(x, y, x + 40, y + 32).center)
+
+    # 实机同一行的委托类型、名称和全搜集标记分开，下一步有时漏识别。
+    op.ctx.ocr_service.get_ocr_result_list.return_value = [
+        row('[恶战】指引：零号空洞的挑战', 992, 214), row('[作战】', 990, 828),
+        row('真・拿命验收', 1082, 826), row('全搜集', 1502, 828),
+        row('Fairy代行模式', 1210, 1014), row('委托详情', 1444, 1014)]
+    screen = op.last_screenshot
+    screen[180:880, 1180:1500] = 0
+    screen[818:870, 1180:1450] = (0, 171, 230)
+    assert op.choose_mission().is_success
+    screen[205:254, 1180:1450] = (220, 50, 0)
+    assert op.choose_mission().result == R.RETRY
+    op.ctx.controller.btn_press.assert_not_called()

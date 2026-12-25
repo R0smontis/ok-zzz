@@ -221,6 +221,7 @@ class Operation(OperationBase):
 
         # 初始化相关属性
         self.operation_start_time: float = now
+        self._last_round_log = None
         self.pause_start_time: float = now
         self.current_pause_time: float = 0
         self.pause_total_time: float = 0
@@ -452,8 +453,7 @@ class Operation(OperationBase):
                     from_node_name = 'none' if self._previous_node is None else self._previous_node.cn
                     round_result_status = 'none' if round_result is None else coalesce_gt(round_result.status, round_result.status_display, model='ui')
                     arrow = f"{from_node_name} -> {node_name}" if self._previous_node is not None else node_name
-                    log.info('%s 节点 %s 返回状态 %s%s', self.display_name, arrow, round_result_status,
-                             self._round_kind_text(round_result))
+                    self._log_round(arrow, round_result_status, round_result)
                     self._report_round_progress(node_name, round_result_status, round_result)
                     self._emit_debug_round_trace(
                         from_node_name=from_node_name,
@@ -653,6 +653,26 @@ class Operation(OperationBase):
         return (result.status in self.LOGIN_REQUIRED_STATUSES and self._current_node is not None
                 and self._current_node.cn == '检测游戏窗口' and self.op_to_enter_game is not None)
 
+    def _log_round(self, arrow, status, result):
+        """Keep transitions, periodic progress and final attempts at normal verbosity."""
+        kind = result.result if result is not None else None
+        retry = kind == OperationRoundResultEnum.RETRY
+        key = (arrow, status, kind)
+        write = log.info
+        previous = getattr(self, '_last_round_log', None)
+        self._last_round_log = None
+        if retry and self.node_retry_times >= self.node_max_retry_times:
+            write = log.warning
+        elif retry or kind == OperationRoundResultEnum.WAIT:
+            now = time.monotonic()
+            if (previous and key == previous[0] and now - previous[1] < 10
+                    and not (retry and (self.node_retry_times + 1) % 10 == 0)):
+                write = log.debug
+                self._last_round_log = previous
+            else:
+                self._last_round_log = (key, now)
+        write('%s 节点 %s 返回状态 %s%s', self.display_name, arrow, status, self._round_kind_text(result))
+
     def _round_kind_text(self, round_result: OperationRoundResult | None) -> str:
         """ok-zzz: 日志里标明本轮是重试、等待还是失败，以及重试到第几次。"""
         if round_result is None:
@@ -806,6 +826,10 @@ class Operation(OperationBase):
         """
         return f'指令[ {self.op_name} ]'
 
+    @staticmethod
+    def is_intentional_stop(status: str | None) -> bool:
+        return status == '人工结束' or str(status).startswith('调试演练停止于')
+
     def after_operation_done(self, result: OperationResult):
         """处理操作完成后的处理。
 
@@ -815,15 +839,18 @@ class Operation(OperationBase):
         # 注销必须发生在注册时使用的总线上，否则每个执行过的指令都会被永久持有（连同截图）
         self.ctx.run_context.event_bus.unlisten_all_event(self)
         self.ctx.unlisten_all_event(self)
+        stopped = self.is_intentional_stop(result.status)
         if result.success:
             log.info('%s 执行成功 返回状态 %s', self.display_name, coalesce_gt(result.status, '成功', model='ui'))
+        elif stopped:
+            log.info('%s 已停止：%s', self.display_name, result.status)
         else:
             log.error('%s 执行失败 返回状态 %s', self.display_name, coalesce_gt(result.status, '失败', model='ui'))
         self._emit_debug_timeline(
             category="operation",
             title=self.display_name,
             detail=f"完成: {coalesce_gt(result.status, '成功' if result.success else '失败', model='ui')}",
-            level="INFO" if result.success else "ERROR",
+            level="INFO" if result.success or stopped else "ERROR",
         )
 
         if self.op_callback is not None:

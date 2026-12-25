@@ -42,8 +42,8 @@ class ZPcController(PcControllerBase):
         if getattr(self.game_config, '_framework_background_mode', False):
             self.enable_background_mode(self.game_config.background_gamepad_type)
             if not self.background_mode:
-                from src.controls.interaction import BACKGROUND_UNAVAILABLE
-                raise RuntimeError(BACKGROUND_UNAVAILABLE)
+                from src.controls.interaction import background_unavailable
+                raise RuntimeError(background_unavailable())
         else:
             self.enable_foreground_mode()
             if activate:

@@ -8,7 +8,7 @@ import pytest
 
 from onedragon.base.matcher.match_result import MatchResult
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
-from src.navigation.hollow_events import advance_dialogue, event_option, free_resonium, pending_option
+from src.navigation.hollow_events import advance_dialogue, dialogue_transition, event_option, free_resonium, pending_option
 from zzz_od.hollow_zero.event.choose_resonium import ChooseResonium
 from zzz_od.hollow_zero.event.resonium_utils import choose_resonium_by_priority
 from zzz_od.hollow_zero.game_data.hollow_zero_resonium import Resonium
@@ -59,6 +59,12 @@ def test_resonium_delimiter_prevents_category_text_from_changing_the_match(title
     assert service.match_resonium_by_ocr_full(title) is exact
 
 
+@pytest.mark.parametrize('title', ['紧急撤离点', '事件应急撒离点'])
+def test_emergency_exit_can_keep_the_team_with_either_event_title(title):
+    event = SERVICE.get_normal_event_by_name(title)
+    assert event.options[0].ocr_word == '不需要按下按钮'
+
+
 def test_dialogue_advances_only_with_verified_right_paragraph_a():
     op, image, _ = frame('hollow-board-map-ready')
     assert advance_dialogue(op, image).result == R.RETRY and pressed(op) == []
@@ -73,6 +79,66 @@ def test_unknown_highlighted_option_is_not_paragraph_continuation():
     assert pressed(op) == []
 
 
+def test_dialogue_return_to_board_or_supply_requires_previous_paragraph():
+    op, screen, rows = frame('hollow-board-map-ready')
+    assert dialogue_transition(op, screen) is None
+    op._pad_dialogue_steps = 1
+    assert dialogue_transition(op, screen).status == '已返回空洞棋盘'
+    rows[:] = [r for r in rows if r.data == '背包']
+    assert dialogue_transition(op, screen) is None
+    rows.extend(MatchResult(1, x, 780, 130, 30, data=word) for x, word in
+                zip((460, 880, 1270), ('回复生命值', '获得齿轮硬币', '降低压力值')))
+    assert dialogue_transition(op, screen).status == '已进入补给选择'
+    _, options, _ = frame('hollow-researcher-menu', op)
+    assert dialogue_transition(op, options) is None
+    assert pressed(op) == []
+
+
+def test_door_dialogue_yields_clear_panel_to_corruption_handler_without_input():
+    op, screen, _ = frame('hollow-single-blocked')
+    assert dialogue_transition(op, screen) is None
+    op._pad_dialogue_steps = 4
+    assert dialogue_transition(op, screen).status == '已进入侵蚀清除'
+    assert dialogue_transition(op, screen * 0) is None
+    assert pressed(op) == []
+
+
+@pytest.mark.parametrize('name', ['hollow-corruption-popup', 'hollow-corruption-popup-2'])
+def test_door_dialogue_exits_on_corruption_notice_only_with_focused_confirm(name):
+    op, screen, rows = frame(name)
+    op._pad_dialogue_steps = 1
+    assert dialogue_transition(op, screen).status == '已进入侵蚀提示'
+    assert dialogue_transition(op, screen * 0) is None
+    rows[:] = [r for r in rows if '受到侵蚀' not in r.data]
+    assert dialogue_transition(op, screen) is None
+    assert pressed(op) == []
+
+
+def test_researcher_yields_resonium_confirmation_without_pressing_dialogue_button():
+    op, screen, rows = frame('hollow-loot-confirm')
+    op._pad_dialogue_steps = 7
+    assert dialogue_transition(op, screen).status == '已进入鸣徽确认'
+    assert dialogue_transition(op, screen * 0) is None
+    rows[:] = [r for r in rows if not r.data.startswith('[')]
+    assert dialogue_transition(op, screen) is None
+    assert pressed(op) == []
+
+
+def test_safe_carriage_dialogue_hands_catalyst_cards_back_without_extra_press():
+    op, screen, rows = frame('hollow-board-initial')
+    header = next(r for r in rows if r.data.startswith('请选'))
+    header.data = '请选择要催化的鸣徽'
+    assert dialogue_transition(op, screen) is None
+    op._pad_dialogue_steps = 1
+    assert dialogue_transition(op, screen).status == '已进入鸣徽选择'
+    header.data = '请选择助战邦布'
+    assert dialogue_transition(op, screen) is None
+    header.data = '请选择要催化的鸣徽'
+    rows[:] = [r for r in rows if r.data != '选择']
+    assert dialogue_transition(op, screen) is None
+    assert pressed(op) == []
+
+
 def test_configured_event_option_uses_unique_focus_and_waits_for_real_result():
     op, image, rows = frame('hollow-researcher-menu')
     wanted = next(row for row in rows if row.data == '接受他的好意')
@@ -82,6 +148,30 @@ def test_configured_event_option_uses_unique_focus_and_waits_for_real_result():
     _, next_image, _ = frame('hollow-opening-reward', op)
     assert pending_option(op, next_image).result == R.WAIT
     assert pending_option(op, next_image).is_success
+    assert pressed(op) == ['xbox_a']
+
+
+@pytest.mark.parametrize('option', ['进入守门人决斗', '进入危险目标决斗'])
+def test_duel_loading_requires_two_new_text_frames_after_black_screen(option):
+    op, image, rows = frame('hollow-researcher-menu')
+    wanted = next(row for row in rows if row.data == '接受他的好意')
+    assert event_option(op, image, option, wanted.rect).result == R.WAIT
+    rows.clear()
+    for _ in range(14):
+        assert pending_option(op, image).result == R.WAIT
+    _, next_image, _ = frame('hollow-opening-reward', op)
+    assert pending_option(op, next_image).result == R.WAIT
+    assert pending_option(op, next_image).status == option
+    assert pressed(op) == ['xbox_a']
+
+
+def test_visible_duel_option_still_fails_without_another_press():
+    op, image, rows = frame('hollow-researcher-menu')
+    wanted = next(row for row in rows if row.data == '接受他的好意')
+    assert event_option(op, image, '进入守门人决斗', wanted.rect).result == R.WAIT
+    for _ in range(7):
+        assert pending_option(op, image).result == R.WAIT
+    assert pending_option(op, image).is_fail
     assert pressed(op) == ['xbox_a']
 
 
@@ -152,6 +242,21 @@ def test_non_resonium_cards_fall_back_to_the_focused_card_and_verify_change():
     _, image, _ = frame('hollow-resumed-board', op)
     assert default_card(op, image).result == R.WAIT
     assert default_card(op, image).is_success
+    assert pressed(op) == ['xbox_a']
+
+
+def test_assist_bangboo_is_recognized_before_resonium_retries():
+    op, image, rows = frame('hollow-assist-bangboo')
+    op.ctx.controller.background_mode = True
+    header = next(r for r in rows if r.data == '请选择助战邦布')
+    header.data = '选择'
+    assert op.choose_one().result == R.RETRY and pressed(op) == []
+    header.data = '请选择助战邦布'
+    assert op.choose_one().result == R.WAIT
+    assert op.choose_one().result == R.WAIT
+    _, op.last_screenshot, _ = frame('hollow-resumed-board', op)
+    assert op.choose_one().result == R.WAIT
+    assert op.choose_one().is_success
     assert pressed(op) == ['xbox_a']
 
 
@@ -248,16 +353,46 @@ def test_prompt_label_alone_locates_the_focused_card_when_ocr_drops_the_glyph():
     assert pressed(op) == ['xbox_a']  # 冻结 is first in priority and focused on the left
 
 
-def test_obtain_popup_matched_as_choice_confirms_its_focused_button():
+@pytest.mark.parametrize('method', ['choose_one', 'choose_default'])
+def test_obtain_popup_matched_as_choice_confirms_its_focused_button(method):
     op, image, _ = frame('hollow-obtain-popup')
     op.ctx.controller.background_mode = True
-    assert op.choose_one().result == R.RETRY
-    assert op.choose_default().result == R.WAIT
+    choose = getattr(op, method)
+    assert choose().result == R.WAIT
     assert pressed(op) == ['xbox_a']
-    assert op.choose_default().result == R.WAIT
+    assert choose().result == R.WAIT
     _, op.last_screenshot, _ = frame('hollow-resumed-board', op)
-    op.choose_default()
-    assert op.choose_default().is_success
+    assert choose().result == R.WAIT
+    assert choose().is_success
+    assert pressed(op) == ['xbox_a']
+
+
+@pytest.mark.parametrize('focused', [True, False])
+def test_plugin_reward_with_selection_footer_does_not_retry_as_resonium(focused):
+    op, image, rows = frame('hollow-obtain-popup')
+    op.ctx.controller.background_mode = True
+    for row in rows:
+        if row.data == '获得':
+            row.data = '获得邦布插件'
+        elif row.data == '确认':
+            row.data = '确定'
+    if not focused:
+        image[640:840] = 0
+    op._pad_dialogue_steps = 1
+    transition = dialogue_transition(op, image)
+    if focused:
+        assert transition.status == '已进入奖励确认'
+    else:
+        assert transition is None
+    assert not pressed(op)
+    result = op.choose_one()
+    if not focused:
+        assert result.result == R.RETRY and not pressed(op)
+        return
+    assert result.result == R.WAIT and '确定' in result.status
+    assert op.choose_one().result == R.WAIT
+    _, op.last_screenshot, _ = frame('hollow-resumed-board', op)
+    assert op.choose_one().result == R.WAIT and op.choose_one().is_success
     assert pressed(op) == ['xbox_a']
 
 
@@ -271,6 +406,34 @@ def test_runner_confirms_a_focused_popup_instead_of_blind_blank_click():
     op2, image, _ = frame('hollow-resumed-board', operation(HollowRunner))
     op2.ctx.controller.background_mode = True
     assert op2._tap_blank() is None and pressed(op2) == []
+
+
+@pytest.mark.parametrize('following', ['hollow-opening-reward', 'hollow-board-initial'])
+def test_runner_settles_confirm_before_dispatching_cards_and_allows_next_same_label_popup(following):
+    from zzz_od.hollow_zero.hollow_runner import HollowRunner
+    op, _, _ = frame('hollow-corruption-popup', operation(HollowRunner))
+    assert op._tap_blank().result == R.WAIT
+    for _ in range(4):
+        assert op.check_screen().result == R.WAIT
+    assert pressed(op) == ['xbox_a', 'xbox_a']
+    frame(following, op)
+    for _ in range(2):
+        assert op.check_screen().result == R.WAIT
+    assert op._pad_button_pending is None
+    frame('hollow-corruption-popup-2', op)
+    assert op._tap_blank().result == R.WAIT
+    assert pressed(op) == ['xbox_a', 'xbox_a', 'xbox_a']
+    assert op._pad_button_pending['waits'] == 0
+
+
+def test_runner_does_not_retry_confirm_if_focus_disappeared():
+    from zzz_od.hollow_zero.hollow_runner import HollowRunner
+    op, image, _ = frame('hollow-corruption-popup', operation(HollowRunner))
+    op._tap_blank()
+    op.last_screenshot = image * 0
+    for _ in range(4):
+        assert op.check_screen().result == R.WAIT
+    assert pressed(op) == ['xbox_a']
 
 
 def test_exit_menu_opens_with_start_then_abandons_with_y():
@@ -350,6 +513,32 @@ def test_shop_skips_unwanted_items():
     from src.navigation.hollow_events import shop_choose
     op, image, _ = frame('hollow-shop-list')
     assert shop_choose(op, image, ['冻结'], True).status == '不购买' and pressed(op) == []
+
+
+def test_shop_ignores_bracketed_skill_description_and_sold_price():
+    from src.navigation.hollow_events import shop_choose, shop_focus_y, shop_items
+    op, image, rows = frame('hollow-shop-list')
+    rows.append(MatchResult(1, 1354, 320, 379, 28, data='[强化特殊技]造成的失衡值提升10%'))
+    assert len(shop_items(op, image)) == 3
+    assert abs(shop_focus_y(op, image) - 277) < 20
+    image[369:399, 1236:1282] = 204
+    assert shop_items(op, image)[0][2] is None
+    assert shop_choose(op, image, ['能量'], True).status == '不购买'
+    assert pressed(op) == []
+
+
+def test_shop_free_offer_uses_gold_zero_and_rechecks_price_before_buying():
+    from src.navigation.hollow_events import shop_buy, shop_choose
+    op, image, rows = frame('hollow-shop-list')
+    price = next(r for r in rows if r.data == '600')
+    rows.append(MatchResult(1, 1290, 370, 46, 24, data='600'))
+    image[370:394, 1290:1336] = 170
+    price.data = '0'
+    assert shop_choose(op, image, ['能量'], True).is_success
+    assert op._pad_shop_target[1] == 0
+    price.data = '600'
+    assert shop_buy(op, image).is_fail
+    assert pressed(op) == []
 
 
 def test_shop_buy_presses_a_once_and_needs_a_visible_change():

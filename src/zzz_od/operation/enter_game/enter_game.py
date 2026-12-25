@@ -43,6 +43,8 @@ class EnterGame(ZOperation):
     MAX_RESOURCE_DOWNLOAD_SECONDS: ClassVar[float] = 1200
     MAX_UPDATE_CHECKS: ClassVar[int] = 12
     MAX_UPDATE_PRESSES: ClassVar[int] = 2
+    MAX_TITLE_PRESSES: ClassVar[int] = 4
+    _title_presses = 0
 
     def __init__(self, ctx: ZContext, switch: bool = False):
         ZOperation.__init__(self, ctx, op_name=gt('进入游戏'), op_callback=self.restore_screenshot_func)
@@ -94,6 +96,7 @@ class EnterGame(ZOperation):
         self.resource_download_start_time = None
         self.interact_ignore_word_list.clear()
         self._update_checks = self._update_presses = self._update_clicks = 0
+        self._title_presses = 0
 
         # B服登录时采用BitBlt截图
         if self.ctx.game_account_config.game_region == GameRegionEnum.CNB.value.value:
@@ -698,6 +701,8 @@ class EnterGame(ZOperation):
             self.last_screenshot,
             include_enter_click=True,
         )
+        if match_word and match_word != '点击进入游戏':
+            self._title_presses = 0
         if match_word is not None:
             if match_word == '资源下载中':
                 return self.wait_resource_download()
@@ -707,8 +712,16 @@ class EnterGame(ZOperation):
                 if getattr(self.ctx.controller, 'background_mode', False):
                     # The title ignores window-message clicks. With keyboard prompts the first A only switches
                     # to controller prompts; the button text stays, so the next round presses again.
+                    if self._title_presses >= self.MAX_TITLE_PRESSES:
+                        # A game opened before the controller was attached may ignore background input.
+                        # Wait for focus without moving the cursor or repeatedly submitting the button.
+                        if not self.ctx.controller.game_win.is_win_active:
+                            return self.round_retry('标题画面未响应，请将游戏切到前台', wait=2)
+                        if self._title_presses >= self.MAX_TITLE_PRESSES + 2:
+                            return self.round_fail('标题画面未响应，请检查游戏窗口和手柄连接')
                     if not pad(self.ctx, 'a'):
                         return self.round_retry('进入游戏手柄确认未送达', wait=1)
+                    self._title_presses += 1
                     click_result = self.round_success()
                 else:
                     click_result = self.round_by_click_area('打开游戏', '点击进入游戏')

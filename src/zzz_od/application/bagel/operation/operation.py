@@ -389,7 +389,10 @@ class BagelOperation(ZOperation):
                 path = screenshot.save_screenshot(
                     self.ctx, self.last_screenshot, self.__class__.__name__,
                 )
-                log.error(f'贝果操作停止：{result.status}；原因：{result.data}；现场截图：{path}')
+                if path:
+                    log.info('贝果现场截图：%s', path)
+                if result.data is not None:
+                    log.info('贝果操作停止详情：%s', result.data)
         except Exception:
             log.error('保存贝果失败截图时发生异常', exc_info=True)
         finally:

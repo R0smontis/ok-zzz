@@ -23,6 +23,17 @@ class EngagementRewardApp(ZApplication):
 
     STATUS_NO_REWARD: ClassVar[str] = '无奖励可领取'
     STATUS_CLAIM_SUCCESS: ClassVar[str] = '日常奖励领取成功'
+    STATUS_PREVIEW: ClassVar[str] = '日常奖励已领取或活跃度未满'
+
+    def _reward_prompt(self):
+        # Only read the action on the verified Daily tab. The compact footer
+        # occasionally reads 跃 as 沃 or 励 as 助, including on incident frames.
+        words = menu_words(self, Rect(750, 970, 1230, 1060))
+        if '领取奖励' in words:
+            return '领取奖励'
+        if any(word in ('活跃奖励', '活跃奖助', '活沃奖励', '活沃奖助') for word in words):
+            return '活跃奖励'
+        return None
 
     def __init__(self, ctx: ZContext):
         """
@@ -37,6 +48,7 @@ class EngagementRewardApp(ZApplication):
         self.timeout_seconds = 120
 
     def handle_init(self):
+        self.result_notice = None
         self._pad_claims=0
         self._pad_reward_seen=False
         self._newsstand_recovery_used = False
@@ -70,10 +82,10 @@ class EngagementRewardApp(ZApplication):
             tab=compendium_tab(self,self.last_screenshot,'快捷手册-日常')
             if not tab.is_success:
                 return tab
-            words=menu_words(self,Rect(750,970,1230,1060))
-            if '活跃奖励' in words:
+            prompt = self._reward_prompt()
+            if prompt == '活跃奖励':
                 return self.round_success(self.STATUS_NO_REWARD)
-            if '领取奖励' not in words:
+            if prompt != '领取奖励':
                 return self.round_retry('未核验活跃度领取提示，未操作',wait=1)
             if self._pad_claims>=4:
                 return self.round_fail('活跃度奖励领取未生效，已停止重复领取')
@@ -91,19 +103,18 @@ class EngagementRewardApp(ZApplication):
                 pad_press(self,'a')
                 return self.round_retry('已核验获得奖励，确认后等待返回日常页',wait=1)
             tab=compendium_tab(self,self.last_screenshot,'快捷手册-日常')
-            footer=menu_words(self,Rect(750,970,1230,1060))
-            if tab.is_success and '活跃奖励' in footer:
+            if tab.is_success and self._reward_prompt() == '活跃奖励':
                 return self.round_success(self.STATUS_CLAIM_SUCCESS if self._pad_reward_seen else self.STATUS_NO_REWARD)
             return self.round_retry('等待实际活跃度奖励结果',wait=1)
         result = self.round_by_find_and_click_area(self.last_screenshot, '快捷手册', '活跃度奖励-确认', success_wait=1, retry_wait=1)
         if result.is_success:
-            return self.round_success('日常奖励领取成功')
+            return self.round_success(self.STATUS_CLAIM_SUCCESS)
 
         result = self.round_by_find_area(self.last_screenshot, '快捷手册', '活跃度奖励-奖励预览')
         if result.is_success:
             result = self.round_by_find_and_click_area(self.last_screenshot, '画面-通用', '关闭', success_wait=1, retry_wait=1)
             if result.is_success:
-                return self.round_success('日常奖励已领取或活跃度未满')
+                return self.round_success(self.STATUS_PREVIEW)
 
         return self.round_fail('未找到确认按钮或奖励预览')
 
@@ -112,7 +123,15 @@ class EngagementRewardApp(ZApplication):
     @operation_node(name='识别活跃度')
     def check_engagement(self) -> OperationRoundResult:
         result = self.round_by_find_area(self.last_screenshot, '快捷手册', '活跃度奖励-4')
-        return self.round_success('活跃度已满') if result.is_success else self.round_fail('活跃度未满')
+        if result.is_success:
+            return self.round_success('活跃度已满')
+        # The fourth milestone measures daily progress, not the result of claiming.
+        previous = self.previous_node
+        if previous.is_success and previous.status in (self.STATUS_CLAIM_SUCCESS, self.STATUS_NO_REWARD,
+                                                       self.STATUS_PREVIEW):
+            self.result_notice = previous.status
+            return self.round_success(previous.status)
+        return self.round_fail('未核验活跃度奖励领取结果')
 
     @node_from(from_name='识别活跃度')
     @node_from(from_name='识别活跃度', success=False)

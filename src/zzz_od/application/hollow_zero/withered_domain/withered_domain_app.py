@@ -70,10 +70,14 @@ class WitheredDomainApp(ZApplication):
     def _background(self) -> bool:
         return bool(getattr(self.ctx.controller, 'background_mode', False))
 
-    def handle_init(self):
+    def _reset_round_state(self):
+        self.level = self.phase = 1
         for key in tuple(self.__dict__):
             if key.startswith(('_hollow_', '_leader_')):
                 self.__dict__.pop(key, None)
+
+    def handle_init(self):
+        self._reset_round_state()
         self.ctx.withered_domain.init_before_run()
         mission_name = self.config.mission_name
         idx = mission_name.find('-')
@@ -235,11 +239,18 @@ class WitheredDomainApp(ZApplication):
             log.error('模型加载失败', exc_info=True)
             return self.round_fail('模型加载失败 请重新下载模型')
         op = HollowRunner(self.ctx)
-        return self.round_by_op_result(op.execute())
+        result = op.execute()
+        if result.success:
+            # 连续挑战复用同一应用。单局的续跑标记及菜单重试次数不能带到下一局。
+            self._reset_round_state()
+        return self.round_by_op_result(result)
 
     @node_from(from_name='选择副本类型', status=STATUS_TIMES_FINISHED)
     @operation_node(name='完成后等待加载', node_max_retry_times=20)
     def wait_back_loading(self) -> OperationRoundResult:
+        if self._background():
+            from src.navigation.hollow import returned_to_zones
+            return returned_to_zones(self, self.last_screenshot)
         return self.round_by_find_area(self.last_screenshot, '零号空洞-入口', '街区', retry_wait=1)
 
     @node_from(from_name='完成后等待加载')

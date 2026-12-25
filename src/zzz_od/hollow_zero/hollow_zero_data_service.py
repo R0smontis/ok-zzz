@@ -104,12 +104,12 @@ class HallowZeroDataService:
             log.error(f'文件读取失败 {file_path}', exc_info=True)
 
     def match_resonium_by_ocr(self, cate_ocr: str, name_ocr: str) -> Optional[Resonium]:
-        log.info('当前识别 %s %s', cate_ocr, name_ocr)
+        log.debug('鸣徽识别：%s %s', cate_ocr, name_ocr)
         category_list = [gt(i, 'game') for i in self.resonium_cate_list]
         results = difflib.get_close_matches(cate_ocr, category_list, n=2, cutoff=0.5)
 
         if results is None or len(results) == 0:
-            log.info('匹配结果 无')
+            log.debug('未匹配鸣徽类型')
             return None
 
         # 强x会同时匹配到强袭和顽强 这里用字符顺序顺序额外判断一下
@@ -135,12 +135,12 @@ class HallowZeroDataService:
         results = difflib.get_close_matches(name_ocr, resonium_name_list, n=1)
 
         if results is None or len(results) == 0:
-            log.info('匹配结果 无')
+            log.debug('未匹配鸣徽名称')
             return None
 
         resonium_idx = resonium_name_list.index(results[0])
         r = resonium_list[resonium_idx]
-        log.info('匹配结果 %s %s', r.category, r.name)
+        log.debug('匹配鸣徽：%s %s', r.category, r.name)
         return r
 
     def match_resonium_by_ocr_full(self, name_full_str: str) -> Optional[Resonium]:

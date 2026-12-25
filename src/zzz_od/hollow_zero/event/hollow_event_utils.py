@@ -211,6 +211,10 @@ def check_event_text_and_run(op: ZOperation, screen: MatLike, handlers: List[Eve
     elif event_mark_handler is not None:
         log.debug('识别事件无选项 %s' % event_mark_handler.target_cn)
         return click_empty(op, bottom_opt_pos)
+    elif background:
+        from src.navigation.hollow_events import dialogue_transition
+        transition = dialogue_transition(op, screen)
+        return transition if transition is not None else click_empty(op, bottom_opt_pos)
     else:
         click_empty(op, bottom_opt_pos)  # 做一个兜底点击 感觉可以跟上面合并
         return op.round_retry('未匹配合适的处理方法', wait=1)
@@ -382,6 +386,14 @@ def check_battle_screen(ctx: ZContext, screen: MatLike) -> str | None:
 
 
 def check_mission_complete(ctx: ZContext, screen: MatLike) -> str | None:
+    if getattr(ctx.controller, 'background_mode', False):
+        from src.navigation.common import mission_completed, norm_text
+        if not mission_completed(ctx, screen):
+            return None
+        rows = ctx.ocr_service.get_ocr_result_list(image=screen, rect=Rect(1280, 350, 1630, 475))
+        if rows and any(norm_text(r.data) == '空洞层数' for r in rows):
+            return HollowZeroSpecialEvent.MISSION_COMPLETE.value.event_name
+        return None
     result = screen_utils.find_area(ctx, screen, '零号空洞-事件', '通关-完成')
 
     if result == FindAreaResultEnum.TRUE:

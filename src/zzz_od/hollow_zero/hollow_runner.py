@@ -126,6 +126,12 @@ class HollowRunner(ZOperation):
 
     @operation_node(name='画面识别', is_start_node=True, node_max_retry_times=60)
     def check_screen(self) -> OperationRoundResult:
+        # 确认弹窗后可能直接切换到鸣徽或棋盘。先在新画面核销上次按键，
+        # 避免下一次同名弹窗继承旧的重试次数。
+        if getattr(self, '_pad_button_pending', None) is not None:
+            popup = self._tap_blank()
+            if popup is not None:
+                return popup
 
         result = hollow_event_utils.check_screen(self.ctx, self.last_screenshot, self._handled_events)
         if result is not None and result not in [
@@ -165,7 +171,7 @@ class HollowRunner(ZOperation):
         # 后台不能盲点空白：只确认带黄色焦点的「确认/确定」弹窗（例如 受到侵蚀、获得）。
         from onedragon.base.geometry.rectangle import Rect
         from src.navigation.hollow_events import bottom_button
-        result = bottom_button(self, self.last_screenshot, ['确认', '确定'], band=Rect(240, 560, 1750, 860))
+        result = bottom_button(self, self.last_screenshot, ['确认', '确定'], band=Rect(240, 450, 1750, 860))
         if result.is_success:
             return self.round_wait(result.status)
         return None if result.result.name == 'RETRY' else result
@@ -400,16 +406,26 @@ class HollowRunner(ZOperation):
     @node_from(from_name='画面识别', status='通关-完成')
     @operation_node(name='通关-完成', node_max_retry_times=60)
     def mission_complete(self) -> OperationRoundResult:
-        if getattr(self.ctx.controller, 'background_mode', False):
-            # 结算页的「完成」是 B 键提示。
-            result = self.round_by_find_area(self.last_screenshot, '零号空洞-事件', '通关-完成')
-            if result.is_success:
-                presses = getattr(self, '_pad_complete_presses', 0)
-                if presses >= 10:
-                    return self.round_fail('手柄确认通关完成未生效')
-                self._pad_complete_presses = presses + 1
-                from src.controls.gamepad import press
-                press(self.ctx, 'b')
+        background = getattr(self.ctx.controller, 'background_mode', False)
+        if background:
+            presses = getattr(self, '_pad_complete_presses', 0)
+            if hollow_event_utils.check_mission_complete(self.ctx, self.last_screenshot) is None:
+                if not presses:
+                    return self.round_retry('等待核验通关结算，未计次', wait=1)
+                from src.navigation.hollow import returned_to_zones
+                returned = returned_to_zones(self, self.last_screenshot)
+                if returned.is_success:
+                    self.run_record.add_times()
+                    self.run_record.add_daily_times()
+                    self._pad_complete_presses = 0
+                return returned
+            if presses >= 10:
+                return self.round_fail('手柄确认通关完成未生效')
+            from src.controls.gamepad import press
+            if not press(self.ctx, 'b'):
+                return self.round_fail('手柄完成按键未送达')
+            self._pad_complete_presses = presses + 1
+            result = self.round_success('已按完成，等待返回')
         else:
             result = self.round_by_find_and_click_area(self.last_screenshot, '零号空洞-事件', '通关-完成')
         if result.is_success:

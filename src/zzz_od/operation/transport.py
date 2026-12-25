@@ -126,8 +126,7 @@ class Transport(ZOperation):
         if getattr(self.ctx.controller, 'background_mode', False):
             from src.navigation.map import ICON_POINTS, leave_quick_nav, quick_nav
             if not getattr(self, '_icon_fallback', False):
-                # 快捷导航 lists every daily point by name (verified 2026-10-12); searching the map
-                # for icons failed when zooming hid 吼吼饼铺.
+                # Some areas have a short looping strip that omits the shop itself.
                 result = quick_nav(self, self.last_screenshot)
                 if result.is_fail and self.tp_name in ICON_POINTS and '没有传送点' in str(result.status):
                     self._icon_fallback = True

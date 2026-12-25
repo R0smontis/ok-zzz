@@ -61,6 +61,33 @@ def test_trigrams_swipe_is_bounded_and_uses_the_real_gesture(monkeypatch):
     assert op.drags[0]['start'].x == 1820 and op.drags[0]['end'].y == 980
 
 
+def test_trigrams_first_reward_waits_through_progress_and_both_confirmations(monkeypatch):
+    rows = ['卦象集录', '占卜']
+    op = _op(rows)
+    monkeypatch.setattr(signin, 'pad', lambda ctx, button: op.presses.append(button))
+    assert signin.trigrams_step(op, None).result == R.WAIT
+    for progress in ['0%'] * 10 + ['34%', '90%', '100%']:
+        rows[:] = ['拨动右摇桿以获取卦象', progress]
+        assert signin.trigrams_step(op, None).result == R.WAIT
+    assert op.presses == ['a'] and not op.drags and not op.claim_reward
+    rows[:] = []
+    assert signin.trigrams_step(op, None).result == R.RETRY
+    for words in (['获得', '60', '菲林', '确认'], ['解卦', '确认', '分享']):
+        rows[:] = words
+        assert signin.trigrams_step(op, None).result == R.WAIT
+    rows[:] = ['卦象集录', '占卜']
+    assert signin.trigrams_step(op, None).result == R.SUCCESS
+    assert op.presses == ['a', 'a', 'a']
+
+
+def test_trigrams_stalled_gamepad_progress_does_not_claim_reward():
+    op = _op(['拨动右摇杆以获取卦象', '0%'])
+    for _ in range(20):
+        assert signin.trigrams_step(op, None).result == R.WAIT
+    assert signin.trigrams_step(op, None).result == R.FAIL
+    assert not op.claim_reward and not op.drags
+
+
 def test_trigrams_confirm_finishes_without_a_second_press(monkeypatch):
     monkeypatch.setattr(signin, 'pad', lambda *a, **kw: None)
     rows = ['确认', '卦象集录']

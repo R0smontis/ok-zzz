@@ -1255,7 +1255,7 @@ class AutoBattleContext:
         if self.ctx.controller is None:
             return
 
-        log.info('松开所有按键')
+        log.debug('松开所有按键')
         self._release_keys()
         self.switch_next(release=True)
         self.switch_prev(release=True)

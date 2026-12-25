@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import cv2
 import pytest
@@ -30,6 +31,52 @@ def pressed(op):
     return [call.args[0] for call in op.ctx.controller.btn_press.call_args_list]
 
 
+@pytest.mark.parametrize('via_entrance,interval', [(True, 2), (False, 5)])
+def test_guardian_battle_checks_completion_even_when_combat_state_has_not_updated(via_entrance, interval):
+    from zzz_od.hollow_zero.hollow_battle import HollowBattle
+    op = operation(HollowBattle)
+    op.is_critical_stage = via_entrance
+    op._next_completion_check = 0
+    op.last_screenshot_time = 10
+    op.ctx.auto_battle_context = Mock(last_check_end_result=None)
+    op.ctx.ocr_service = Mock()
+    op.ctx.ocr_service.get_ocr_result_list.side_effect = [
+        [SimpleNamespace(data='MISSION COMPLETE')], [SimpleNamespace(data='完成')]]
+    assert op.auto_battle().status == '普通战斗-完成'
+    assert op._next_completion_check == 10 + interval
+    op.ctx.auto_battle_context.stop_auto_battle.assert_called_once()
+
+
+def test_completion_needs_hollow_summary_and_actual_zone_return_to_count_once():
+    from zzz_od.hollow_zero.event.critical_stage import CriticalStage
+    from zzz_od.hollow_zero.hollow_runner import HollowRunner
+    op = operation(HollowRunner)
+    op.run_record = Mock()
+    stage = operation(CriticalStage)
+    stage.run_record = op.run_record
+    stage.add_times()
+    rows = [SimpleNamespace(data=w) for w in ('MISSION COMPLETE', '完成')]
+    op.ctx.ocr_service = Mock()
+    op.ctx.ocr_service.get_ocr_result_list.return_value = rows
+    op.round_by_find_area = Mock(return_value=op.round_success())
+    assert op.mission_complete().result == R.RETRY
+    assert pressed(op) == []
+    rows.append(SimpleNamespace(data='空洞层数'))
+    assert op.mission_complete().result == R.WAIT
+    assert pressed(op) == ['xbox_b']
+    op.run_record.add_times.assert_not_called()
+    op.run_record.add_daily_times.assert_not_called()
+    _, op.last_screenshot = frame('hz-wd-entry', op)
+    op.round_by_find_area.reset_mock()
+    assert op.mission_complete().is_success
+    op.round_by_find_area.assert_not_called()
+    assert op.mission_complete().result == R.RETRY
+    op.run_record.add_times.assert_called_once()
+    op.run_record.add_daily_times.assert_called_once()
+    app, app.last_screenshot = frame('hz-wd-entry')
+    assert app.wait_back_loading().is_success
+
+
 @pytest.mark.parametrize('name,button', [('hz-entry', 'xbox_dpad_right'), ('hz-wd-focus', 'xbox_a')])
 def test_entrance_moves_to_withered_domain_then_enters(name, button):
     op, screen = frame(name)
@@ -45,6 +92,43 @@ def test_zone_map_counts_as_arrived_and_steers_to_the_zone():
     op, screen = frame('wd-2')
     assert zone_step(op, screen, '旧都列车').result == R.WAIT
     assert pressed(op) == ['xbox_a']
+
+
+def test_new_hollow_resets_resume_and_menu_attempts_but_retries_stay_bounded(monkeypatch):
+    from zzz_od.application.hollow_zero.withered_domain import withered_domain_app as app
+    op, screen = frame('wd-2')
+    op.ctx.withered_domain = Mock()
+    op.mission_type_name, op.mission_name = '旧都列车', '旧都列车-内部'
+    op.level = op.phase = -1
+    runner = Mock()
+    runner.return_value.execute.return_value = SimpleNamespace(success=True, status='成功', data=None)
+    monkeypatch.setattr(app, 'HollowRunner', runner)
+    for idx in range(4):
+        assert zone_step(op, screen, op.mission_type_name).result == R.WAIT
+        op._leader_pending, op._hollow_resume_pending = 'roxy', True
+        assert op.auto_run().is_success
+        expected = -1 if idx == 0 else 1
+        op.ctx.withered_domain.init_before_hollow_start.assert_called_with(
+            op.mission_type_name, op.mission_name, expected, expected)
+        assert not getattr(op, '_hollow_resume_pending', False)
+        assert not getattr(op, '_leader_pending', None)
+    for _ in range(3):
+        assert zone_step(op, screen, op.mission_type_name).result == R.WAIT
+    assert zone_step(op, screen, op.mission_type_name).is_fail
+
+
+def test_new_hollow_drops_previous_board_and_preserves_requested_level():
+    from zzz_od.application.hollow_zero.withered_domain.withered_domain_context import WitheredDomainContext
+    ctx = object.__new__(WitheredDomainContext)
+    ctx.map_service, ctx.init_level_info = Mock(), Mock()
+    ctx._visited_nodes = [object()]
+    ctx.last_target_node = ctx._last_current_node = object()
+    ctx.invalid_map_times = 4
+    ctx.init_before_hollow_start('旧都列车', '旧都列车-内部', -1, -1)
+    ctx.init_level_info.assert_called_once_with('旧都列车', '旧都列车-内部', -1, -1)
+    ctx.map_service.clear_map_result.assert_called_once()
+    assert ctx._visited_nodes == [] and ctx.invalid_map_times == 0
+    assert ctx.last_target_node is ctx._last_current_node is None
 
 
 def test_mission_list_selects_the_configured_mission():

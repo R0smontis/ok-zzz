@@ -14,10 +14,13 @@ from onedragon.base.geometry.rectangle import Rect
 from onedragon.utils import cv2_utils, os_utils
 from src.controls.gamepad import press as pad
 from src.navigation.common import norm_text, ocr_rows
-from src.navigation.menus import focus_mask
+from src.navigation.menus import focus_mask, label_focused
+from zzz_od.hollow_zero.game_data.hollow_zero_event import HollowZeroSpecialEvent
 
 
 EVENT = Rect(1230, 200, 1920, 955)
+DUELS = {HollowZeroSpecialEvent.CRITICAL_STAGE_ENTRY.value.event_name,
+         HollowZeroSpecialEvent.CRITICAL_STAGE_ENTRY_2.value.event_name}
 
 
 def _text(value):
@@ -72,7 +75,9 @@ def pending_option(op, screen):
             return op.round_success(pending['status'])
     else:
         pending['missing'] = 0
-    if pending['waits'] >= 8:
+    # 守门人入场有一段无文字的黑屏。旧选项消失后延长等待，仍需两帧新内容才放行。
+    limit = 32 if pending['status'] in DUELS and not still_visible else 8
+    if pending['waits'] >= limit:
         return op.round_fail('事件选择后未核验到页面变化，不重复确认')
     return op.round_wait('等待事件选项消失，未重复确认', wait=.5)
 
@@ -111,6 +116,50 @@ def advance_dialogue(op, screen):
     return op.round_wait('手柄继续已核验的事件段落', wait=.8)
 
 
+def _obtain_title(rows):
+    # The vending machine reward also has an “A 选择” footer, just like free cards.
+    return any(abs(r.center.x - 960) < 100 and (
+        (_text(r.data) == '获得' and 380 < r.center.y < 450)
+        or (_text(r.data) == '获得邦布插件' and r.center.y < 540)) for r in rows)
+
+
+def dialogue_transition(op, screen):
+    """末段可能直接切到棋盘或奖励、侵蚀面板，交还上层处理，不再按对话键。"""
+    if not getattr(op, '_pad_dialogue_steps', 0):
+        return None
+    rows = ocr_rows(op, screen, Rect(240, 240, 1750, 1045))
+    if _obtain_title(rows) and any(
+            _text(r.data) in ('确认', '确定') and 640 <= r.center.y < 840 and abs(r.center.x - 960) < 100
+            and label_focused(screen, r.center, 110) for r in rows):
+        return op.round_success('已进入奖励确认')
+    if any(_text(r.data) == '清除' and 640 <= r.center.y < 745 and label_focused(screen, r.center, 95)
+           for r in rows):
+        return op.round_success('已进入侵蚀清除')
+    if (any(_text(r.data).startswith('受到侵蚀') and r.center.y < 560 for r in rows)
+            and any(_text(r.data) == '确认' and 585 < r.center.y < 685 and label_focused(screen, r.center, 95)
+                    for r in rows)):
+        return op.round_success('已进入侵蚀提示')
+    if any(_text(r.data).startswith(('[', '【')) and 460 < r.center.y < 540 for r in rows):
+        if any(_text(r.data) == '确定' and 750 < r.center.y < 875 and abs(r.center.x - 960) < 100
+               and label_focused(screen, r.center, 110) for r in rows):
+            return op.round_success('已进入鸣徽确认')
+        # 安全车厢的最后一段直接进入催化选卡，由选卡操作器核验焦点并选择。
+        if (any(_text(r.data) == '选择' and 725 < r.center.y < 815 for r in rows)
+                and any(_text(r.data).startswith('请选') and '鸣徽' in _text(r.data)
+                        for r in ocr_rows(op, screen, Rect(600, 110, 1320, 220)))):
+            return op.round_success('已进入鸣徽选择')
+    footer = {_text(r.data) for r in rows if r.center.y >= 730}
+    if '背包' not in footer:
+        return None
+    if {'回复生命值', '降低压力值'} <= footer and footer & {'获得齿轮硬币', '获取齿轮硬币'}:
+        return op.round_success('已进入补给选择')
+    if _event_focus(screen) is not None or _a_positions(screen, EVENT):
+        return None
+    if any(_text(r.data).startswith('当前层数') for r in ocr_rows(op, screen, Rect(280, 10, 570, 90))):
+        return op.round_success('已返回空洞棋盘')
+    return None
+
+
 def _selection_a_positions(rows, screen, word='选择'):
     labels = [r for r in rows if _text(r.data) == word and 725 < r.center.y < 815]
     reach = 66 + 22 * len(word)
@@ -127,6 +176,27 @@ def _selection_a_positions(rows, screen, word='选择'):
 
 def free_resonium(op, screen):
     return resonium_card(op, screen, '选择')
+
+
+def choose_free_card(op, screen):
+    # 临时拍档和鸣徽的底部提示均为“选择”。优先完成上次按键的结果核验。
+    if getattr(op, '_pad_default_pending', None) is not None:
+        return default_card(op, screen)
+    if getattr(op, '_pad_button_pending', None) is not None:
+        return confirm_obtain(op, screen)
+    if getattr(op, '_pad_resonium_pending', None) is None:
+        rows = ocr_rows(op, screen, Rect(300, 120, 1630, 830))
+        if _obtain_title(rows):
+            return confirm_obtain(op, screen)
+        if (any(_text(r.data) == '请选择助战邦布' and r.center.y < 200 for r in rows)
+                and any(_text(r.data).startswith('[助战]') and 460 < r.center.y < 530 for r in rows)):
+            return default_card(op, screen)
+    return free_resonium(op, screen)
+
+
+def confirm_obtain(op, screen):
+    # 「获得」弹窗和鸣徽卡片都有「A 选择」，弹窗的焦点在居中的确认按钮。
+    return bottom_button(op, screen, ['确认', '确定'], band=Rect(240, 640, 1750, 840))
 
 
 def resonium_card(op, screen, word, lowest=False):
@@ -179,7 +249,6 @@ def resonium_card(op, screen, word, lowest=False):
 
 def remove_corruption(op, screen):
     """The clear panel fills the active 清除 button yellow; A removes one in-run corruption."""
-    from src.navigation.menus import label_focused
     rows = ocr_rows(op, screen,Rect(240, 640, 1750, 745))
     buttons = [row for row in rows if _text(row.data) == '清除']
     pending = getattr(op, '_pad_clear_pending', None)
@@ -231,22 +300,33 @@ def default_card(op, screen, word='选择'):
     return op.round_wait('手柄选择当前焦点卡片（兜底）', wait=.8)
 
 
+def _corruption_notice(rows):
+    # 连续受到两次侵蚀时，弹窗不关闭，只有标题里的侵蚀名称发生变化。
+    title = ''.join(_text(r.data) for r in sorted(rows, key=lambda r: r.center.x)
+                    if 470 < r.center.y < 520)
+    return title.partition('受到侵蚀')[2].strip('「」【】[]')
+
+
 def bottom_button(op, screen, labels, band=Rect(240, 730, 1750, 900)):
     """A row of buttons where the focused one is filled yellow (及时补给, 确认鸣徽, ...)."""
-    from src.navigation.menus import label_focused
     rows = ocr_rows(op, screen,band)
-    buttons = [r for r in rows if len(_text(r.data)) >= 2]
+    notice = _corruption_notice(rows) if band.y1 < 520 else ''
+    buttons = [r for r in rows if r.center.y >= 560 and len(_text(r.data)) >= 2]
     pending = getattr(op, '_pad_button_pending', None)
     if pending is not None:
         pending['waits'] += 1
-        gone = not any(_text(r.data) == pending['label'] and abs(r.center.x - pending['x']) < 80 for r in buttons)
+        same = [r for r in buttons if _text(r.data) == pending['label']
+                and abs(r.center.x - pending['x']) < 80 and abs(r.center.y - pending['y']) < 40]
+        changed = (len(notice) >= 2 and len(pending['notice']) >= 2
+                   and SequenceMatcher(None, notice, pending['notice']).ratio() < .6)
+        gone = not same or changed
         pending['gone'] = pending['gone'] + 1 if gone else 0
         if pending['gone'] >= 2:
             op._pad_button_pending = None
             return op.round_success(pending['label'])
         if pending['waits'] >= 8:
-            return op.round_fail(f'手柄确认{pending["label"]}未生效，不重复确认')
-        if pending['waits'] == 4 and not gone:
+            return op.round_fail(f'手柄按下「{pending["label"]}」未生效，不重复确认')
+        if pending['waits'] == 4 and not gone and len(same) == 1 and label_focused(screen, same[0].center, 110):
             # Popups ignore presses while they animate in (live 2026-10-14 「受到侵蚀」): one spaced retry.
             pad(op.ctx, 'a')
             return op.round_wait(f'{pending["label"]}未变化，间隔后重按一次', wait=.6)
@@ -258,7 +338,8 @@ def bottom_button(op, screen, labels, band=Rect(240, 730, 1750, 900)):
         return op.round_retry('底部按钮及唯一焦点未核验，未操作', wait=.5)
     if abs(focused[0].center.x - target.center.x) < 60:
         pad(op.ctx, 'a')
-        op._pad_button_pending = dict(label=_text(target.data), x=target.center.x, waits=0, gone=0)
+        op._pad_button_pending = dict(label=_text(target.data), x=target.center.x, y=target.center.y,
+                                      notice=notice, waits=0, gone=0)
         return op.round_wait(f'手柄确认 {_text(target.data)}', wait=.8)
     moves = getattr(op, '_pad_button_moves', 0)
     if moves >= 6:
@@ -379,7 +460,6 @@ def exit_abandon(op, screen):
 
 
 def exit_confirm(op, screen):
-    from src.navigation.menus import label_focused
     confirm, cancel = _dialog(op, screen)
     pending = getattr(op, '_pad_exit_pending', None)
     if pending is not None:
@@ -424,17 +504,28 @@ def option_enabled(screen, rect):
 SHOP_LIST = Rect(1160, 220, 1920, 820)
 
 
+def _active_price(screen, rect):
+    # 可购买的现价为金色（含限免的 0），已购、划线原价和余额不足的红价都不参与。
+    crop = screen[rect.y1:rect.y2, rect.x1:rect.x2]
+    gold = (crop[:, :, 0] > 165) & (crop[:, :, 1] > 105) & (crop[:, :, 2] < 103)
+    return np.count_nonzero(gold) >= 40
+
+
 def shop_items(op, screen):
     """Rows of the 鸣徽交易 list: (title row, resonium or None, price or None).
 
     The price sits under the icon, left of the title (live 2026-10-14)."""
     rows = ocr_rows(op, screen,SHOP_LIST)
-    titles = [r for r in rows if _text(r.data).startswith('[') and r.center.x > 1300]
+    # 「双节棍」的说明以 [强化特殊技] 开头，也会命中括号。只接受三张卡片的标题行。
+    titles = [r for r in rows if _text(r.data).startswith('[') and r.center.x > 1300
+              and any(abs(r.center.y - y) < 25 for y in (277, 470, 662))]
     items = []
     for title in sorted(titles, key=lambda r: r.center.y):
         item = op.ctx.withered_domain.data_service.match_resonium_by_ocr_full(_text(title.data))
-        price = next((int(_text(r.data)) for r in rows if _text(r.data).isdigit()
-                      and 1180 < r.center.x < 1400 and 50 < r.center.y - title.center.y < 160), None)
+        prices = [int(_text(r.data)) for r in rows if _text(r.data).isdigit()
+                  and 1180 < r.center.x < 1400 and 50 < r.center.y - title.center.y < 160
+                  and _active_price(screen, r.rect)]
+        price = prices[0] if len(prices) == 1 else None
         items.append((title, item, price))
     return items
 
@@ -482,9 +573,10 @@ def shop_choose(op, screen, priority, only_priority):
     order = choose_resonium_by_priority([item for _, item, _ in candidates], priority, only_priority=only_priority)
     if not order:
         return op.round_success('不购买')
-    title = candidates[order[0]][0]
+    title, _, price = candidates[order[0]]
     focused = min(items, key=lambda i: abs(i[0].center.y - focus_y))[0]
     if abs(focused.center.y - title.center.y) < 40:
+        op._pad_shop_target = (_text(title.data), price)
         return op.round_success(f'已选中 {_text(title.data)}')
     moves = getattr(op, '_pad_shop_moves', 0)
     if moves >= 8:
@@ -497,14 +589,17 @@ def shop_choose(op, screen, priority, only_priority):
 def shop_buy(op, screen):
     """A buys the focused row; success once a confirmation, a changed list or fewer coins show."""
     pending = getattr(op, '_pad_shop_buy', None)
-    signature = tuple(_text(t.data) for t, _, _ in shop_items(op, screen))
+    items = shop_items(op, screen)
+    signature = tuple(_text(t.data) for t, _, _ in items)
     coins = shop_coins(op, screen)
     if pending is None:
         focus = shop_focus_y(op, screen)
-        items = shop_items(op, screen)
         focused = min(items, key=lambda item: abs(item[0].center.y - focus), default=None) if focus is not None else None
         if focused is None or coins is None or focused[2] is None or focused[2] > coins:
             return op.round_retry('商品焦点、价格或余额未核验，未购买', wait=.6)
+        expected = getattr(op, '_pad_shop_target', None)
+        if expected is not None and (_text(focused[0].data), focused[2]) != expected:
+            return op.round_fail('商品名称或价格发生变化，未购买')
         pad(op.ctx, 'a')
         op._pad_shop_buy = dict(signature=signature, coins=coins, waits=0)
         return op.round_wait('手柄购买当前商品，等待实际结果', wait=1)

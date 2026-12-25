@@ -217,7 +217,7 @@ class TargetStateChecker:
             return None if state_def.clear_on_miss else False
 
         if cv_result.mask_image is None:
-            log.warn(f"状态 {state_def.state_name} 需要CV流水线提供 mask_image 输出，但未找到。")
+            log.warning("状态 %s 缺少识别所需的 mask_image 输出", state_def.state_name)
             return None if state_def.clear_on_miss else False
 
         # 2. 获取参数

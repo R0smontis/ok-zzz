@@ -738,6 +738,7 @@ def quick_nav(op, screen, *, grid=_UNSET):
             op._quick_nav_pending_area = None
             op.__dict__.pop('_quick_nav_strip', None)
             op.__dict__.pop('_quick_nav_strip_direction', None)
+            op.__dict__.pop('_quick_nav_focus_history', None)
             return op.round_wait('点位列表不属于目标区域，返回区域选择', wait=.8)
         op.__dict__.pop('_quick_nav_region_search', None)
         op._quick_nav_pending_area = op.area_name
@@ -750,6 +751,7 @@ def quick_nav(op, screen, *, grid=_UNSET):
             return op.round_wait(f'手柄选择传送点 {op.tp_name}，等待传送确认', wait=1.2)
         wanted = next((p for p in state['points'] if _match(p[0], op.tp_name)), None)
         if wanted is not None:
+            op.__dict__.pop('_quick_nav_focus_history', None)
             direction = 'right' if wanted[1].x > current[1].x else 'left'
         else:
             # Off-screen points scroll in; sweep right first, then left once the strip stops moving.
@@ -758,10 +760,26 @@ def quick_nav(op, screen, *, grid=_UNSET):
             prior, unchanged = getattr(op, '_quick_nav_strip', (None, 0))
             unchanged = unchanged + 1 if seen == prior else 0
             direction = getattr(op, '_quick_nav_strip_direction', 'right')
+            # Short strips wrap instead of stopping at the edge. Require two full
+            # passes over the same visible cards before trying the map icons.
+            if prior is None or len(prior[0]) != len(visible):
+                op._quick_nav_focus_history = []
+            history = op.__dict__.setdefault('_quick_nav_focus_history', [])
+            # OCR on the same card can vary between frames.
+            cursor = state['points'].index(current)
+            if not history or history[-1] != cursor:
+                history.append(cursor)
+            count = len(visible)
+            del history[:-2 * count]
+            if (count >= 2 and len(history) >= 2 * count
+                    and history[-count:] == history[-2 * count:-count]
+                    and len(set(history[-count:])) == count):
+                return op.round_fail(f'{op.area_name} 中没有传送点 {op.tp_name}：{", ".join(visible)}')
             if unchanged >= 6:
                 if direction == 'left':
                     return op.round_fail(f'{op.area_name} 中没有传送点 {op.tp_name}：{", ".join(visible)}')
                 direction, unchanged = 'left', 0
+                history.clear()
             op._quick_nav_strip = (seen, unchanged)
             op._quick_nav_strip_direction = direction
         if not _press(op, 'dpad_' + direction):

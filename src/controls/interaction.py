@@ -5,6 +5,11 @@ task and assistant sends input through ZzzController. The selected class is the 
 input setting: applications, 一条龙 and all resident assistants follow it.
 Capture is independent of input focus for resident game assistants.
 """
+from contextlib import ExitStack
+import logging
+
+import win32service
+import winerror
 from ok.device.interaction import PynputInteraction, PostMessageInteraction
 
 
@@ -27,7 +32,38 @@ class Pynput(PassiveCapture, PynputInteraction):
 # ForegroundPostMessage, PyDirect) fall back to: background never takes over the mouse.
 INTERACTIONS = [BackgroundGamepad, Pynput]
 
-BACKGROUND_UNAVAILABLE = '后台模式需要虚拟手柄：请安装 ViGEmBus 驱动，或在首页切换到前台模式'
+BACKGROUND_UNAVAILABLE = '虚拟手柄不可用，请在「游戏连接」检查 ViGEmBus 状态或切换到前台模式'
+
+
+def vigem_bus_status() -> str:
+    """Query the kernel driver without importing vgamepad, which opens a bus connection."""
+    try:
+        with ExitStack() as handles:
+            manager = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)
+            handles.callback(win32service.CloseServiceHandle, manager)
+            try:
+                driver = win32service.OpenService(manager, 'ViGEmBus', win32service.SERVICE_QUERY_STATUS)
+            except win32service.error as exc:
+                if exc.winerror == winerror.ERROR_SERVICE_DOES_NOT_EXIST:
+                    return 'missing'
+                raise
+            handles.callback(win32service.CloseServiceHandle, driver)
+            state = win32service.QueryServiceStatus(driver)[1]
+            return 'running' if state == win32service.SERVICE_RUNNING else 'stopped'
+    except win32service.error as exc:
+        logging.getLogger(__name__).warning('无法查询 ViGEmBus 驱动状态: %s', exc)
+        return 'unknown'
+
+
+def background_unavailable() -> str:
+    status = vigem_bus_status()
+    if status == 'missing':
+        return '未安装 ViGEmBus，请在「游戏连接」查看安装指引或切换到前台模式'
+    if status == 'stopped':
+        return 'ViGEmBus 已安装但未运行，请在「游戏连接」查看排查指引'
+    if status == 'running':
+        return 'ViGEmBus 已安装，虚拟手柄初始化失败，请重新检测或重启助手'
+    return BACKGROUND_UNAVAILABLE
 
 # Bumped when the meaning of the saved start page choice changes.
 INTERACTION_SCHEME = 2

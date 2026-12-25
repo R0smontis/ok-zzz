@@ -8,7 +8,7 @@ with a focused 确认 that A accepts.
 from onedragon.base.geometry.point import Point
 from onedragon.base.geometry.rectangle import Rect
 from src.controls.gamepad import press as pad
-from src.navigation.common import in_rect, norm_text, ocr_rows
+from src.navigation.common import bump, in_rect, norm_text, ocr_rows
 from src.navigation.menus import CENTER_REWARD_BUTTON, label_focused, obtained_confirm
 
 DIALOGUE_OPTIONS = ('叫醒他', '叫醒嗷呜', '只是来看刮刮卡和报纸')
@@ -55,6 +55,11 @@ def trigrams_step(op, screen):
     if '确认' in texts:
         op.claim_reward = True
         return _press(op, 'a', '_trigram_confirms', 3, '手柄确认卦象结果')
+    if any('拨动右摇杆以获取卦象' in t.replace('桿', '杆') for t in texts):
+        # 手柄实机静置约 10 秒后进度自动填满，不能在 0% 时耗尽画面识别重试。
+        if bump(op, '_trigram_progress', 20):
+            return op.round_fail('等待卦象进度超时')
+        return op.round_wait('等待卦象进度', wait=1)
     if any('滑动屏幕以获取卦象' in t for t in texts):
         return _trigram_swipe(op)
     # issue #1：旧代码还要求同帧读到「占卜」，少一个词就永远「未识别卦象集录画面」。前台路径

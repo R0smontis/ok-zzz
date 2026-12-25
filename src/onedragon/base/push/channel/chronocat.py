@@ -123,9 +123,9 @@ class Chronocat(PushChannel):
 
                 if self._send_message(api_url, headers, data):
                     success_count += 1
-                    log.info(f"Chronocat QQ个人消息:{user_id} 推送成功")
+                    log.info("Chronocat 个人消息推送成功")
                 else:
-                    log.error(f"Chronocat QQ个人消息:{user_id} 推送失败")
+                    log.error("Chronocat 个人消息推送失败")
 
             # 发送群消息 (chatType=2)
             for group_id in group_ids:
@@ -142,9 +142,9 @@ class Chronocat(PushChannel):
 
                 if self._send_message(api_url, headers, data):
                     success_count += 1
-                    log.info(f"Chronocat QQ群消息:{group_id} 推送成功")
+                    log.info("Chronocat 群消息推送成功")
                 else:
-                    log.error(f"Chronocat QQ群消息:{group_id} 推送失败")
+                    log.error("Chronocat 群消息推送失败")
 
             if success_count == 0:
                 return False, "所有消息推送失败"

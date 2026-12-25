@@ -251,11 +251,14 @@ def merge_map(ctx: ZContext, map_list: List[HollowZeroMap]):
     将多个地图合并成一个
     """
     nodes: List[HollowZeroMapNode] = []
-    max_check_time: Optional[float] = None
+    max_check_time = max((m.check_time for m in map_list), default=None)
 
     # 每个地图的节点取出来后去重合并
     for m in map_list:
         for node in m.nodes:
+            # 过场偶尔把电视墙底座识别为未知格。新帧没再看到时不能保留这条捷径。
+            if node.entry.entry_name == '未知' and node.check_time < max_check_time:
+                continue
             to_merge: Optional[HollowZeroMapNode] = None
             for existed in nodes:
                 if is_same_node_pos(node, existed):
@@ -280,9 +283,6 @@ def merge_map(ctx: ZContext, map_list: List[HollowZeroMap]):
                     to_merge.entry = node.entry
             else:
                 nodes.append(node)
-
-        if max_check_time is None or m.check_time > max_check_time:
-            max_check_time = m.check_time
 
     return construct_map_from_nodes(ctx, nodes, max_check_time)
 

@@ -111,6 +111,7 @@ class ApplicationRunContext:
         self.last_application_result = None
         # ok-zzz: 运行中的界面任务订阅进度（当前应用、节点状态），None 时不推送。
         self.progress_listener: Callable[[str, str], None] | None = None
+        self.daily_app_ids: tuple[str, ...] | None = None
         self._progress_values: dict[str, str] = {}
         self.default_group_apps: list[ApplicationFactory] = []
 

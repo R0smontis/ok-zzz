@@ -611,9 +611,8 @@ def escape_stuck(op, screen):
     Verified live 2026-10-14: in the battle HUD START opens the main menu (View does not),
     and 脱离卡死 teleports to a safe spot at once, without a confirmation dialog.
     """
-    from src.navigation.redemption import GRID_HALF_WIDTH, MORE_GRID, more_panel_open
-    if more_panel_open(op, screen):
-        result = grid_target(op, screen, '脱离卡死', MORE_GRID, half_width=GRID_HALF_WIDTH)
+    if any(norm_text(r.data) == '更多功能' for r in ocr_rows(op, screen, Rect(480, 180, 800, 250))):
+        result = grid_target(op, screen, '脱离卡死', Rect(500, 300, 1420, 880), half_width=79)
         if result.is_success:
             op._pad_escape_sent = True
             return op.round_wait('手柄脱离卡死，等待实际画面', wait=2)

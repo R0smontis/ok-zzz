@@ -26,7 +26,8 @@ def hdd_state(op, screen):
     words = {_text(r.data) for r in rows}
     if {'战斗设置', '预备编队', '出战'} <= words:
         return dict(page='deployment', rows=rows)
-    if any(_text(r.data) == '下一步' and r.center.y > 980 for r in rows) and any(
+    footer = {_text(r.data) for r in rows if r.center.y > 980}
+    if ('下一步' in footer or {'委托详情', 'Fairy代行模式'} <= footer) and any(
             950 < r.center.x < 1600 and 180 < r.center.y < 900 and '【' in _text(r.data).replace('[', '【')
             for r in rows):
         return dict(page='missions', rows=rows)
@@ -135,11 +136,11 @@ def choose_mission_type(op, screen):
 
 
 def _mission_key(value):
-    return re.sub(r'[\[\]【】\s·:：]', '', value)
+    return re.sub(r'[\[\]【】\s·・:：]', '', value)
 
 
 def mission_rows(screen, rows):
-    """(name, centre, selected) for each commission row; the selected row has a red fill."""
+    """The selected commission has a red (恶战) or cyan (作战) background."""
     lines = []
     for r in sorted((r for r in rows if 950 < r.center.x < 1600 and 180 < r.center.y < 880), key=lambda r: r.center.y):
         if lines and abs(lines[-1][1] - r.center.y) < 30:
@@ -149,15 +150,16 @@ def mission_rows(screen, rows):
     result = []
     for parts, y in lines:
         name = _mission_key(''.join(_text(p.data) for p in sorted(parts, key=lambda p: p.center.x)))
-        band = screen[max(0, int(y) - 18):int(y) + 18, 1180:1500].astype(int)
+        band = screen[max(0, int(y) - 18):int(y) + 18, 1180:1500]
         red = (band[:, :, 0] > 170) & (band[:, :, 1] < 120) & (band[:, :, 2] < 100)
+        cyan = (band[:, :, 0] < 100) & (band[:, :, 1] > 120) & (band[:, :, 2] > 160)
         if any('一' <= c <= '鿿' for c in name):
-            result.append((name, parts[0].center, float(np.mean(red)) > .3))
+            result.append((name, parts[0].center, max(np.mean(red), np.mean(cyan)) > .3))
     return result
 
 
 def choose_mission(op, screen):
-    """Mission list: move the red selection to op.mission_name; the list scrolls with the focus."""
+    """Move the selection to op.mission_name. The list scrolls with the focus."""
     state = hdd_state(op, screen)
     if state is None or state['page'] != 'missions':
         if bump(op,'_hdd_list_waits', 6):

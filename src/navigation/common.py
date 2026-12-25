@@ -20,7 +20,6 @@ OCR_FIXES = {
     'hollow': (('枯菱', '枯萎'), ('廈', '厦'), ('・', '-'), ('·', '-')),
     'hollow_events': (('【', '['), ('】', ']')),
     'map': (('「', ''), ('」', '')),
-    'redemption': (('兌', '兑'), ('換', '换')),
     # 2026-11-01: OCR read 「儲蓄电量×24」 on the quick-use page and the restore stopped.
     'restore_charge': (('儲', '储'), ('電', '电'), ('兌', '兑'), ('換', '换'), ('數', '数'),
                        ('確', '确'), ('認', '认'), ('復', '复'), ('費', '费')),
@@ -40,6 +39,16 @@ def ocr_rows(op, screen, rect=None, **kwargs):
     rows = op.ctx.ocr_service.get_ocr_result_list(
         image=screen, rect=WHOLE_SCREEN if rect is None else rect, **kwargs)
     return rows if isinstance(rows, (list, tuple)) else []
+
+
+def mission_completed(ctx, screen):
+    """手柄结算页同时核对左上角标题和右下角完成键，避开旁边的规则说明。"""
+    def labels(rect):
+        rows = ctx.ocr_service.get_ocr_result_list(image=screen, rect=rect)
+        return [norm_text(r.data) for r in rows] if isinstance(rows, (list, tuple)) else []
+
+    header = ''.join(labels(Rect(25, 15, 560, 108)))
+    return 'MISSIONCOMPLETE' in header.upper() and '完成' in labels(Rect(1720, 970, 1915, 1056))
 
 
 def bump(op, name, limit):
