@@ -13,6 +13,7 @@ if __name__ == '__main__':
             from src.config import version
             from src.desktop.host import executable
             from src.desktop.updates import MARKER
+            from src.runtime.bundle import verify_resources
             import ok
             import cv2
             import onnxruntime
@@ -20,6 +21,7 @@ if __name__ == '__main__':
             for name in ('flutter_windows.dll', 'file_selector_windows_plugin.dll', 'data/app.so', 'data/icudtl.dat'):
                 if not (ui / name).is_file():
                     raise FileNotFoundError(name)
+            verify_resources(Path(sys.executable).parent)
             tag = Path(sys.executable).with_name(MARKER).read_text(encoding='utf8').strip()
             raise SystemExit(0 if tag == 'v' + version.lstrip('v') else 1)
         except Exception:

@@ -26,7 +26,7 @@ try {
     [IO.File]::WriteAllText("$app/ok-zzz-version.txt", "v$version", [Text.UTF8Encoding]::new($false))
     $check = Start-Process -WindowStyle Hidden -FilePath "$app/ok-zzz.exe" -ArgumentList '--verify-update' -WorkingDirectory $app -PassThru
     if (!$check.WaitForExit(90000) -or $check.ExitCode) { throw 'Standalone verification failed' }
-    & $Python -c "import zipfile, pathlib; root=pathlib.Path('dist/ok-zzz'); z=zipfile.ZipFile('dist/ok-zzz-windows-x64.zip','w',zipfile.ZIP_DEFLATED,compresslevel=5); [z.write(p,'app/'+p.relative_to(root).as_posix()) for p in sorted(root.rglob('*')) if p.is_file()];z.close()"
+    & $Python -m tools.build_archives
     if ($LASTEXITCODE) { throw 'Update ZIP build failed' }
     & $MakeNSIS /V2 "/DROOT=$root" "/DAPP_VERSION=$version" deploy/ok-zzz.nsi
     if ($LASTEXITCODE) { throw "NSIS failed ($LASTEXITCODE)" }

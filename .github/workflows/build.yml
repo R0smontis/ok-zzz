@@ -130,9 +130,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-assets
+          compression-level: 0
           path: |
             dist/ok-zzz-windows-x64-setup.exe
             dist/ok-zzz-windows-x64.zip
+            dist/ok-zzz-windows-x64-update.zip
           if-no-files-found: error
           retention-days: 7
           overwrite: true
@@ -159,7 +161,7 @@ jobs:
       - name: Verify assets and generate release checksums
         working-directory: release-assets
         run: |
-          files=(ok-zzz-windows-x64-setup.exe ok-zzz-windows-x64.zip)
+          files=(ok-zzz-windows-x64-setup.exe ok-zzz-windows-x64.zip ok-zzz-windows-x64-update.zip)
           for file in "${files[@]}"; do
             test -s "$file" || { echo "Missing or empty: $file"; exit 1; }
           done
@@ -182,4 +184,4 @@ jobs:
           esac
           gh release create "$GITHUB_REF_NAME" --verify-tag "$channel" \
             --title "$TITLE" --notes-file "docs/releases/$GITHUB_REF_NAME.md" \
-            release-assets/{ok-zzz-windows-x64-setup.exe,ok-zzz-windows-x64.zip,win32_sha256.txt}
+            release-assets/{ok-zzz-windows-x64-setup.exe,ok-zzz-windows-x64.zip,ok-zzz-windows-x64-update.zip,win32_sha256.txt}

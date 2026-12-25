@@ -23,6 +23,8 @@ def prepare_runtime_directory():
     work.mkdir(parents=True, exist_ok=True)
     if sys.stderr is None or sys.stdout is None:
         ensure_output_streams(work / 'logs/startup.log')
+    from src.runtime.bundle import seed_resources
+    seed_resources(installation, work)
     # Configs are copied only when absent, including settings from older releases.
     # Bundled assets refresh on upgrade; downloaded models remain untouched.
     for folder in ('config', 'configs', 'assets', 'icons', 'i18n'):
@@ -64,6 +66,15 @@ def ensure_output_streams(output_path=None):
         return
     path = Path(output_path or 'logs/startup.log')
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Libraries keep references to this stream. Rotate before handing it out,
+    # never replace an arbitrary --check-package-output file.
+    if path.name == 'startup.log' and path.parent.name == 'logs':
+        try:
+            if path.exists() and path.stat().st_size >= 4 * 1024 * 1024:
+                path.replace(path.with_suffix('.log.1'))
+        except OSError:
+            # A second running instance can still own the file on Windows.
+            pass
     stream = path.open('a', encoding='utf-8', buffering=1)
     if output_path is not None or sys.stdout is None:
         sys.stdout = stream

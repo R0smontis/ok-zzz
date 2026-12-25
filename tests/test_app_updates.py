@@ -1,6 +1,7 @@
 """Offline checks for the Windows standalone update protocol."""
 from hashlib import sha256
 from io import BytesIO
+import json
 import os
 from pathlib import Path
 import threading
@@ -77,14 +78,16 @@ def test_wrong_version_is_rejected(tmp_path):
 
 
 @pytest.mark.parametrize('fail_at', [None, 'incoming', 'app'])
-def test_replace_or_rollback_preserves_user_files(tmp_path, fail_at):
+def test_replace_or_rollback_preserves_user_files(tmp_path, fail_at, monkeypatch):
     def check(app):
         if app.name == fail_at:
             raise RuntimeError('verification failed')
     config = tmp_path / 'config'
     config.write_text('saved')
     active = u.extract(BytesIO(bundle('v1.0.0')), tmp_path, 'v1.0.0')
-    candidate = u.extract(BytesIO(bundle('v1.1.0')), tmp_path / 'download', 'v1.1.0')
+    temp = tmp_path / '.ok-zzz-update-test'
+    candidate = u.extract(BytesIO(bundle('v1.1.0')), temp, 'v1.1.0')
+    (temp / '.owner').write_text('1234')
     if fail_at:
         with pytest.raises(RuntimeError):
             u.switch(tmp_path, candidate, check)
@@ -93,6 +96,10 @@ def test_replace_or_rollback_preserves_user_files(tmp_path, fail_at):
     assert (active / u.MARKER).read_text() == ('v1.0.0' if fail_at else 'v1.1.0')
     assert config.read_text() == 'saved'
     assert not list(tmp_path.glob('.switch-*'))
+    assert (temp / 'incoming').exists() == bool(fail_at)
+    monkeypatch.setattr(u.psutil, 'pid_exists', lambda pid: False)
+    u.clean_staging(tmp_path)
+    assert not temp.exists() and (active / u.EXE).is_file()
 
 
 @pytest.fixture
@@ -190,3 +197,140 @@ def test_manual_check_uses_selected_branch_when_automatic_is_off(installed, monk
     run_update(installed)
     assert installed.status()['versions'] == [expected]
     assert not installed.stage and not installed.enabled
+
+
+def test_source_check_and_verified_download_never_swap_checkout(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(u.sys, 'frozen', False, raising=False)
+    updater = u.Updates('1.0.0', threading.Event())
+    assert not updater.installed and not updater.enabled
+    updater.configure(False, 'beta')
+    tag = 'v0.9.0-beta.1'
+    data = bundle(tag)
+    get = Mock(side_effect=[response(payload=[release(tag, data)]), response(data=data)])
+    monkeypatch.setattr(u.requests, 'get', get)
+    spawn = Mock()
+    monkeypatch.setattr(u.subprocess, 'Popen', spawn)
+    run_update(updater)
+    assert updater.status()['versions'] == [tag]
+    run_update(updater, tag)
+    assert updater.status()['exported'] and not updater.stage
+    assert next(Path('debug/releases').glob('*.zip')).read_bytes() == data
+    with pytest.raises(ValueError):
+        updater.apply(True)
+    updater.close()
+    spawn.assert_not_called()
+
+
+def test_pending_update_can_be_discarded_before_repair_or_downgrade(installed, monkeypatch):
+    data = bundle('v1.1.0')
+    get = Mock(side_effect=[response(payload=[release('v1.1.0', data)]), response(data=data)])
+    monkeypatch.setattr(u.requests, 'get', get)
+    run_update(installed, automatic=True)
+    stage = installed.stage
+    assert stage.is_dir() and installed.status()['ready']
+    installed.discard()
+    assert not stage.exists() and not installed.stage and not installed.automatic
+    assert installed.status()['versions'] == ['v1.1.0']
+    assert (installed.root / 'app' / u.MARKER).read_text() == 'v1.0.0'
+
+
+def patch_release(updater, tag):
+    from tools.build_archives import build_archives
+
+    # Use the production builder, including a changed UI, a stable library and
+    # a file that only exists in the installed, older release.
+    app = updater.root / 'app'
+    payload = os.urandom(8192)
+    (app / '_internal/python312.dll').write_bytes(payload)
+    (app / 'obsolete').write_text('old')
+    source = u.extract(BytesIO(bundle(tag)), updater.root / 'build', tag)
+    (source / '_internal/python312.dll').write_bytes(payload)
+    (source / 'flutter_ui/data/app.so').write_bytes(b'new UI')
+    build_archives(source, updater.root)
+    full = (updater.root / u.ASSET).read_bytes()
+    patch = (updater.root / u.PATCH).read_bytes()
+    record = release(tag, full)
+    meta = release(tag, patch)['assets'][0]
+    meta.update(name=u.PATCH, browser_download_url=meta['browser_download_url'].replace(u.ASSET, u.PATCH))
+    record['assets'].append(meta)
+    assert len(patch) < len(full)
+    return record, patch, full
+
+
+@pytest.mark.parametrize('tag,mode', [('v1.1.0', 'incremental'), ('v0.9.0', 'incremental'),
+                                     ('v1.0.0', 'repair'), ('v1.1.0', 'missing'),
+                                     ('v1.1.0', 'corrupt'), ('v1.1.0', 'bad patch'),
+                                     ('v1.1.0', 'self-test')])
+def test_incremental_install_or_clean_full_fallback(installed, monkeypatch, tag, mode):
+    record, patch, full = patch_release(installed, tag)
+    library = installed.root / 'app/_internal/python312.dll'
+    if mode == 'missing':
+        library.unlink()
+    if mode == 'corrupt':
+        library.write_bytes(b'X' * library.stat().st_size)
+    if mode == 'bad patch':
+        patch = patch[:-1] + b'X'
+    if mode == 'self-test':
+        monkeypatch.setattr(u, 'verify', Mock(side_effect=[RuntimeError('bad patch'), None]))
+    replies = [response(payload=[record])]
+    if mode != 'repair':
+        replies.append(response(data=patch))
+    if mode != 'incremental':
+        replies.append(response(data=full))
+    get = Mock(side_effect=replies)
+    monkeypatch.setattr(u.requests, 'get', get)
+    run_update(installed)
+    run_update(installed, tag)
+    assert installed.stage and installed.stage.parent.parent == installed.root
+    assert get.call_count == len(replies)
+    assert get.call_args.args[0].endswith(u.PATCH if mode == 'incremental' else u.ASSET)
+    with ZipFile(BytesIO(full)) as expected:
+        assert {p.relative_to(installed.stage.parent).as_posix(): p.read_bytes()
+                for p in installed.stage.rglob('*') if p.is_file()} == {
+                    name: expected.read(name) for name in expected.namelist()}
+    assert (installed.root / 'app/obsolete').read_text() == 'old'
+    if library.exists():
+        assert not library.samefile(installed.stage / '_internal/python312.dll')
+
+
+def test_cancel_during_patch_never_falls_back_to_full(installed, monkeypatch):
+    record, _, _ = patch_release(installed, 'v1.1.0')
+    monkeypatch.setattr(u.requests, 'get', Mock(return_value=response(payload=[record])))
+    run_update(installed)
+    download = Mock(side_effect=InterruptedError)
+    monkeypatch.setattr(u, 'download', download)
+    run_update(installed, 'v1.1.0')
+    assert download.call_count == 1 and download.call_args.args[1].name == u.PATCH
+    assert not installed.stage and not list(installed.root.glob('.ok-zzz-update-*'))
+
+
+@pytest.mark.parametrize('name', ['_internal/../escape.dll', '_internal/con.dll', '_internal/path:ads.dll',
+                                  '_internal/PYTHON312.DLL', 'ok-zzz.exe', 'config/game.yml'])
+def test_patch_paths_and_destination_collisions_are_rejected(tmp_path, name):
+    stream = BytesIO(bundle('v1.1.0'))
+    with ZipFile(stream, 'a') as z:
+        z.writestr(u.REUSE, json.dumps({name: '0' * 64}))
+    with pytest.raises(ValueError):
+        u.extract(stream, tmp_path, 'v1.1.0', installed=tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize('locked', [False, True])
+def test_switch_moves_available_payload_and_copies_locked_folders(tmp_path, monkeypatch, locked):
+    app = u.extract(BytesIO(bundle('v1.0.0')), tmp_path, 'v1.0.0')
+    stage = u.extract(BytesIO(bundle('v1.1.0')), tmp_path / 'download', 'v1.1.0')
+    original = Path.rename
+
+    def rename(path, target):
+        if locked and path == stage / 'flutter_ui':
+            raise PermissionError('locked')
+        return original(path, target)
+
+    monkeypatch.setattr(Path, 'rename', rename)
+    u.switch(tmp_path, stage, check=Mock())
+    assert (app / u.MARKER).read_text() == 'v1.1.0'
+    assert (app / 'flutter_ui/data/app.so').is_file()
+    assert (stage / 'flutter_ui').exists() is locked
+    assert not (app / u.EXE).samefile(stage / u.EXE)
+    assert not (app / '_internal/python312.dll').samefile(stage / '_internal/python312.dll')

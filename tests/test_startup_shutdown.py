@@ -95,6 +95,22 @@ def test_windowed_startup_keeps_diagnostics_with_missing_stdio(tmp_path, monkeyp
         stream.close()
 
 
+def test_startup_rollover_preserves_previous_session(monkeypatch, tmp_path):
+    from src.runtime.startup import ensure_output_streams
+    path = tmp_path / 'logs/startup.log'
+    path.parent.mkdir()
+    path.write_bytes(b'a' * (4 * 1024 * 1024))
+    monkeypatch.setattr(sys, 'stdout', None)
+    monkeypatch.setattr(sys, 'stderr', None)
+    ensure_output_streams(path)
+    try:
+        print('new')
+        assert path.read_text().strip() == 'new'
+        assert path.with_suffix('.log.1').stat().st_size == 4 * 1024 * 1024
+    finally:
+        sys.stdout.close()
+
+
 def test_existing_console_output_is_preserved(monkeypatch):
     from src.runtime.startup import ensure_output_streams
     output, error = Mock(), Mock()
