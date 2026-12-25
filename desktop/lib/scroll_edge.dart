@@ -33,6 +33,8 @@ class _ScrollEdgeState extends State<_ScrollEdge>
   );
   AxisDirection edge = AxisDirection.up;
   Timer? release;
+  double distance = 0;
+  static const maxDistance = 420.0;
 
   @override
   void dispose() {
@@ -41,15 +43,35 @@ class _ScrollEdgeState extends State<_ScrollEdge>
     super.dispose();
   }
 
-  void pulse(ScrollMetrics metrics, bool pastEnd) {
+  void pulse(ScrollMetrics metrics, bool pastEnd, double delta) {
     if (metrics.maxScrollExtent <= metrics.minScrollExtent) return;
     final side = pastEnd
         ? metrics.axisDirection
         : flipAxisDirection(metrics.axisDirection);
+    // A mouse often reports identical steps. Treat closely spaced steps and
+    // small trackpad/drag updates towards the same edge as one push.
+    final pushing = edge == side && release?.isActive == true;
+    final carry = pushing ? distance * .9 : 0.0;
+    distance = (carry + delta.abs()).clamp(0.0, maxDistance);
+    final target = .16 + .84 * Curves.easeOut.transform(distance / maxDistance);
     if (edge != side) setState(() => edge = side);
     release?.cancel();
-    amount.forward();
-    release = Timer(const Duration(milliseconds: 105), amount.reverse);
+    // A trackpad can restart the animation before its first non-zero tick
+    // on every frame. Advance partway immediately when retargeting it.
+    if (pushing && amount.isAnimating) {
+      amount.value += (target - amount.value) * .25;
+    }
+    amount.animateTo(target, duration: amount.duration, curve: Curves.easeOut);
+    release = Timer(const Duration(milliseconds: 105), fade);
+  }
+
+  void fade() {
+    release?.cancel();
+    amount.animateBack(
+      0,
+      duration: amount.reverseDuration,
+      curve: Curves.easeOut,
+    );
   }
 
   static bool blocked(ScrollPosition position, double delta) {
@@ -90,6 +112,7 @@ class _ScrollEdgeState extends State<_ScrollEdge>
         pulse(
           position,
           (delta > 0) != axisDirectionIsReversed(position.axisDirection),
+          delta,
         );
     });
   }
@@ -100,10 +123,10 @@ class _ScrollEdgeState extends State<_ScrollEdge>
       onNotification: (event) {
         if (event.depth != 0) return false;
         if (event is OverscrollNotification && event.dragDetails != null) {
-          pulse(event.metrics, event.overscroll > 0);
-        } else if (event is ScrollUpdateNotification && amount.value > 0) {
-          release?.cancel();
-          if (amount.status != AnimationStatus.reverse) amount.reverse();
+          pulse(event.metrics, event.overscroll > 0, event.overscroll);
+        } else if (event is ScrollUpdateNotification &&
+            release?.isActive == true) {
+          fade();
         }
         return false;
       },
@@ -126,13 +149,11 @@ class _EdgeArc extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (amount.value == 0 || size.isEmpty) return;
-    final strength = Curves.easeOut.transform(amount.value);
+    final strength = amount.value;
     final vertical = axisDirectionToAxis(edge) == Axis.vertical;
-    final span = ((vertical ? size.width : size.height) * .35).clamp(
-      0.0,
-      140.0,
-    );
-    final thickness = 14 * strength;
+    final span = vertical ? size.width : size.height;
+    final thickness = 30 * strength;
+    final opacity = .48 * (strength * 4).clamp(0.0, 1.0);
     final center = switch (edge) {
       AxisDirection.up => Offset(size.width / 2, 0),
       AxisDirection.down => Offset(size.width / 2, size.height),
@@ -147,8 +168,7 @@ class _EdgeArc extends CustomPainter {
         width: vertical ? span : thickness,
         height: vertical ? thickness : span,
       ),
-      Paint()
-        ..color = const Color(0xffb3b3b3).withValues(alpha: .48 * strength),
+      Paint()..color = const Color(0xffb3b3b3).withValues(alpha: opacity),
     );
     canvas.restore();
   }

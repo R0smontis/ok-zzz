@@ -150,7 +150,7 @@ void main() {
   });
 
   testWidgets(
-    'Wheel past either limit draws a short fading arc only at that edge',
+    'Full-width edge arcs deepen with wheel distance and repeated ticks',
     (tester) async {
       tester.view.physicalSize = const Size(1100, 760);
       tester.view.devicePixelRatio = 1;
@@ -185,7 +185,7 @@ void main() {
       final area = tester.getRect(list);
       final position = tester.state<ScrollableState>(list).position;
       expect(position.maxScrollExtent, greaterThan(0));
-      Future<List<int>> samples() async {
+      Future<List<List<int>>> samples() async {
         final boundary =
             key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
         return (await tester.runAsync(() async {
@@ -193,27 +193,33 @@ void main() {
           final bytes = (await image.toByteData())!;
           int channel(int x, int y) =>
               bytes.getUint8((image.width * y + x) * 4);
-          final x = area.center.dx.round();
-          final top = area.top.ceil() + 2;
-          final bottom = area.bottom.floor() - 3;
           final result = [
-            channel(x, top),
-            channel(x, bottom),
-            channel(x + 100, top),
-            channel(x + 100, bottom),
+            for (final top in [true, false])
+              for (final fraction in [.05, .5, .95])
+                [
+                  for (var depth = 0; depth < 18; depth++)
+                    channel(
+                      (area.left + area.width * fraction).round(),
+                      top
+                          ? area.top.ceil() + depth
+                          : area.bottom.floor() - 1 - depth,
+                    ),
+                ],
           ];
           image.dispose();
           return result;
         }))!;
       }
 
+      Future<void> sendWheel(double delta) => tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: area.center,
+          scrollDelta: Offset(0, delta),
+        ),
+      );
+
       Future<void> wheel(double delta) async {
-        await tester.sendEventToBinding(
-          PointerScrollEvent(
-            position: area.center,
-            scrollDelta: Offset(0, delta),
-          ),
-        );
+        await sendWheel(delta);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 90));
       }
@@ -221,13 +227,44 @@ void main() {
       for (final edge in [0, 1]) {
         final before = await samples();
         final offset = position.pixels;
-        await wheel(edge == 0 ? -120 : 120);
-        final active = await samples();
-        expect(position.pixels, offset);
-        expect(active[edge], lessThan(before[edge] - 10));
-        for (final i in [1 - edge, 2, 3]) {
-          expect(active[i], before[i]);
+        final direction = edge == 0 ? -1.0 : 1.0;
+        Future<int> thickness(double delta, {bool repeat = false}) async {
+          await wheel(direction * delta);
+          if (repeat) await wheel(direction * delta);
+          final active = await samples();
+          expect(position.pixels, offset);
+          int depth(int column) {
+            final i = edge * 3 + column;
+            expect(
+              active[(1 - edge) * 3 + column],
+              before[(1 - edge) * 3 + column],
+            );
+            return [
+              for (var y = 0; y < active[i].length; y++)
+                if ((active[i][y] - before[i][y]).abs() > 10) y,
+            ].length;
+          }
+
+          final center = depth(1);
+          expect(depth(0), inExclusiveRange(0, center));
+          expect(depth(2), inExclusiveRange(0, center));
+          await tester.pump(const Duration(milliseconds: 130));
+          await tester.pumpAndSettle();
+          expect(await samples(), before);
+          return center;
         }
+
+        final normal = await thickness(120);
+        expect(await thickness(30), lessThan(normal));
+        expect(await thickness(300), greaterThan(normal));
+        expect(await thickness(120, repeat: true), greaterThan(normal));
+        // Continuous trackpad input must be visible before the gesture ends.
+        for (var i = 0; i < 10; i++) {
+          await sendWheel(direction * 8);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        final middle = edge * 3 + 1;
+        expect((await samples())[middle], isNot(equals(before[middle])));
         await tester.pump(const Duration(milliseconds: 130));
         await tester.pumpAndSettle();
         expect(await samples(), before);
