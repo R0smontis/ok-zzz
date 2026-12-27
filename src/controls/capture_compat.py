@@ -421,6 +421,34 @@ def install_wgc_blank_frame_guard():
     WindowsGraphicsCaptureMethod.do_get_frame = capture
 
 
+def _retry_wgc_session(executor, method, hwnd):
+    # ok-script skips get_frame() when the pool is missing. Only retry a failed
+    # rebuild of the selected window, never a cold start or an explicit close.
+    with method.get_frame_lock:
+        window = method.hwnd_window
+        if (executor.method is not method or method.frame_pool is not None
+                or method._zzz_retry_hwnd != hwnd or method.exit_event.is_set()
+                or not window or not window.exists or window.hwnd != hwnd or not _window_shown(hwnd)):
+            return
+        manager = executor.device_manager
+        device = manager.get_preferred_device() or {}
+        choice = manager.get_preferred_capture()
+        methods = manager.windows_capture_config.get('capture_method', [])
+        if (device.get('device') != 'windows' or device.get('real_hwnd') != hwnd
+                or selected_capture(choice, methods) != 'WGC'
+                or executor.interaction is None or not executor.interaction.should_capture()):
+            return
+        # start_or_stop enforces the framework's per-window restart cooldown.
+        if method.start_or_stop():
+            method._zzz_retry_hwnd = 0
+            method.last_frame_time = time.time()
+            from ok import Logger
+            Logger.get_logger(__name__).info('WGC 截图会话已重建，等待新画面')
+        else:
+            # ok-script closes partial resources on each failed creation.
+            method._zzz_retry_hwnd = hwnd
+
+
 def install_executor_frozen_capture_guard():
     """Reject frozen frames before cached-frame trigger tasks can consume them."""
     from ok.task.TaskExecutor import TaskExecutor
@@ -429,15 +457,34 @@ def install_executor_frozen_capture_guard():
     if getattr(original, '_zzz_frozen_frame_guard', False) is True:
         return
 
+    can_capture = TaskExecutor.can_capture
+    request = threading.local()
+
+    @functools.wraps(can_capture)
+    def check_capture(executor):
+        if getattr(request, 'executor', None) is executor:
+            method = executor.method
+            hwnd = getattr(method, '_zzz_retry_hwnd', 0)
+            if hwnd:
+                _retry_wgc_session(executor, method, hwnd)
+        return can_capture(executor)
+
     @functools.wraps(original)
     def next_frame(executor, *args, **kwargs):
         # Keep capture and validation ordered with direct live preview captures.
         with _capture_frame_lock(executor):
-            frame = original(executor, *args, **kwargs)
+            # Status and preview queries must not start a native session.
+            previous = getattr(request, 'executor', None)
+            request.executor = executor
+            try:
+                frame = original(executor, *args, **kwargs)
+            finally:
+                request.executor = previous
             return frame if _accept_captured_frame(
                 executor, frame, getattr(executor, 'method', None)) else None
 
     next_frame._zzz_frozen_frame_guard = True
+    TaskExecutor.can_capture = check_capture
     TaskExecutor.next_frame = next_frame
 
 
@@ -450,9 +497,8 @@ def install_wgc_close_outside_lock():
     rebound and trigger tasks had no frames). Detach under the lock, release after it: a blocked
     callback then finds no frame pool and returns.
 
-    start_or_stop() closes a changed target (resized window or new hwnd) while already holding the
-    same RLock, so close() alone cannot drop it (2026-11-17: every live resize froze capture).
-    Close a changed target before entering start_or_stop instead.
+    Keep a resized window's session on its original thread. Close a replaced target before the
+    framework takes its RLock, otherwise close() cannot drop the outer lock.
 
     Frame-pool recreation can fail with RPC_E_WRONG_THREAD in a free-threaded FrameArrived callback.
     Cancel that request there; start_or_stop rebuilds the capture after the callback releases its frame.
@@ -494,6 +540,8 @@ def install_wgc_close_outside_lock():
                 method.capture_hwnd = 0
                 method.capture_target_signature = None
                 method._zzz_rebuild_size = None
+                method._zzz_reset_device = False
+                method._zzz_retry_hwnd = 0
             if pool is not None:
                 release(pool.Close, 'frame pool')
             if session is not None:
@@ -506,12 +554,48 @@ def install_wgc_close_outside_lock():
 
     def start_or_stop(method, *args, **kwargs):
         window = method.hwnd_window
-        target_changed = (method.frame_pool is not None and window is not None
-                          and method.capture_target_signature != window.capture_target_signature)
-        rebuild_size = None if target_changed else getattr(method, '_zzz_rebuild_size', None)
-        if target_changed or rebuild_size is not None:
+        signature = window.capture_target_signature if window is not None else None
+        changed = method.frame_pool is not None and method.capture_target_signature != signature
+        if not changed and getattr(method, '_zzz_rebuild_size', None) is None:
+            return original_start(method, *args, **kwargs)
+
+        # Wait for FrameArrived to release its checked-out frame. Recreate and
+        # Close must run outside the callback lock, with frame requests serialized.
+        with method.get_frame_lock:
+            with method.lock:
+                previous = method.capture_target_signature
+                hwnd = method.capture_hwnd
+                size = getattr(method, '_zzz_rebuild_size', None)
+                reset_device = getattr(method, '_zzz_reset_device', False)
+                method._zzz_rebuild_size = None
+                method._zzz_reset_device = False
+            # Geometry can be reported by the window watcher before or after
+            # ContentSize. Keep the session when HWND, parent and children agree.
+            same_window = (hwnd and hwnd == getattr(window, 'hwnd', 0) and previous and signature
+                           and previous[:2] == signature[:2] and previous[-1] == signature[-1])
+            if size is not None and (size.Width <= 0 or size.Height <= 0):
+                if same_window and not reset_device:
+                    return False
+                size = None
+            if same_window and not reset_device:
+                try:
+                    if size is not None:
+                        native_reset(method, size)
+                        method.last_size = size
+                    method.capture_target_signature = signature
+                except Exception as error:
+                    module.logger.warning(f'WGC 调整截图尺寸失败，重新创建会话：{error}')
+                else:
+                    return original_start(method, *args, **kwargs)
             module.logger.info('rebuild WGC capture outside the frame callback')
             method.close()
+            rebuild_size = size if not changed or same_window else None
+            started = restart(method, rebuild_size, *args, **kwargs)
+            if not started and hwnd and hwnd == getattr(window, 'hwnd', 0) and not method.exit_event.is_set():
+                method._zzz_retry_hwnd = hwnd
+            return started
+
+    def restart(method, rebuild_size, *args, **kwargs):
         started = original_start(method, *args, **kwargs)
         if started and rebuild_size is not None and method.frame_pool is not None:
             # Item.Size can be DPI-scaled; use the actual frame dimensions on the new pool's owner.
@@ -527,6 +611,7 @@ def install_wgc_close_outside_lock():
     def reset_framepool(method, size, reset_device=False):
         with method.lock:
             method._zzz_rebuild_size = size
+            method._zzz_reset_device = reset_device
             method._frame_cancel_generation += 1
             method.frame_requested.clear()
             method.frame_event.set()

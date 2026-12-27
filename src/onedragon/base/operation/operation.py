@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 from cv2.typing import MatLike
+from src.runtime.frozen_capture import CaptureUnavailable
 from src.runtime.stage_watchdog import monitored_operation
 from onedragon.base.controller.pc_button.gamepad_focus import GamepadFocus
 
@@ -463,6 +464,11 @@ class Operation(OperationBase):
 
             try:
                 round_result: OperationRoundResult = self._execute_one_round()
+                # 子指令已经等完取帧超时并释放输入，恢复节点也无法使用旧画面。
+                if (round_result is not None and not round_result.is_success
+                        and round_result.status == CaptureUnavailable.status):
+                    op_result = self.op_fail(round_result.status)
+                    break
                 if round_result is not None and round_result.is_fail and self.is_intentional_stop(round_result.status):
                     # 动作断点和节点断点一样直接结束，避免触发失败截图、通知或下一条恢复路径。
                     reason = round_result.status
@@ -486,6 +492,12 @@ class Operation(OperationBase):
                     )
                 if self.ctx.run_context.is_context_pause:  # 有可能触发暂停的时候仍在执行指令 执行完成后 再次触发暂停回调 保证操作的暂停回调真正生效
                     self._on_pause()
+            except CaptureUnavailable as error:
+                log.error('%s 中止：%s', self.display_name, error)
+                self._emit_debug_timeline(category="node", title=self.display_name,
+                                          detail=str(error), level="ERROR")
+                op_result = self.op_fail(str(error))
+                break
             except Exception as e:
                 from src.diagnostics.incident import sensitive_capture
                 from src.navigation.popups import GameDataUpdatedInterrupt

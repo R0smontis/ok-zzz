@@ -148,12 +148,13 @@ class Globals:
         install_frame_observer(executor)
         frame = executor.next_frame(time_out=12)
         if frame is None:
+            from src.runtime.frozen_capture import CaptureUnavailable
             context = self._context
             if context is not None:
                 context.auto_battle_context.stop_auto_battle()
                 if context.controller is not None:
                     context.controller.cancel_inputs()
-            raise RuntimeError('无法取得可用的游戏画面，已停止输入；请检查截图方式、游戏窗口或画面冻结状态')
+            raise CaptureUnavailable()
         return executor._last_frame_time, frame
 
     def _independent_frame(self):

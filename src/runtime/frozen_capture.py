@@ -16,6 +16,15 @@ logger = Logger.get_logger(__name__)
 RESTART, STUCK = 'restart', 'stuck'
 
 
+class CaptureUnavailable(RuntimeError):
+    """The frame provider has exhausted its wait and cancelled game input."""
+
+    status = '无法取得可用的游戏画面，已停止输入，请检查游戏窗口和截图方式'
+
+    def __init__(self):
+        super().__init__(self.status)
+
+
 class FrozenCaptureWatch:
     FROZEN_SECONDS = 15
 
