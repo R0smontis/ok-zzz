@@ -63,7 +63,20 @@ jobs:
           python -m pip install -r requirements-dev.txt
 
       - name: Run offline tests
-        run: python -m pytest -q -p no:cacheprovider --durations=15
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          # A shared Qt event loop can dispatch stale widget callbacks from an earlier module.
+          $qtTests = Get-ChildItem tests -Recurse -Filter 'test_*.py' |
+            Select-String -List -Pattern '\bQApplication\s*\(' | ForEach-Object { $_.Path }
+          $done = @()
+          foreach ($module in $qtTests) {
+            Write-Host "Testing $module"
+            python -m pytest -q -p no:cacheprovider $module
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $done += "--ignore=$module"
+          }
+          python -m pytest -q -p no:cacheprovider --durations=15 @done
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
