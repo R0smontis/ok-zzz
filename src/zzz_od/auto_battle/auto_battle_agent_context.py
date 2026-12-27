@@ -726,10 +726,12 @@ class AutoBattleAgentContext:
             return records
         return []
 
-    def switch_quick_assist(self, update_time: float, update_state: bool = True) -> Tuple[int, List[StateRecord]]:
+    def switch_quick_assist(self, update_time: float, update_state: bool = True, *,
+                         send: Callable[[int], bool] | None = None) -> Tuple[int, List[StateRecord]]:
         """
         切换到快速支援的角色
         :param update_time: 更新时间
+        :param send: 更新队伍前尝试按键。设备拒绝时保留当前队伍。
         :param update_state: 是否更新状态
         :return:
         """
@@ -751,6 +753,8 @@ class AutoBattleAgentContext:
             return 0, []
 
         target_agent_pos = self.team_info.get_agent_pos(switch_agent)
+        if target_agent_pos in (2, 3) and send is not None and not send(target_agent_pos):
+            return 0, []
         if target_agent_pos == 2:  # 在下一个
             return target_agent_pos, self.switch_next_agent(update_time, update_state=update_state)
         elif target_agent_pos == 3:  # 在上一个
@@ -817,11 +821,13 @@ class AutoBattleAgentContext:
 
         return result
 
-    def switch_by_agent_name(self, agent_name: str, update_time: float, update_state: bool = True) -> Tuple[int, List[StateRecord]]:
+    def switch_by_agent_name(self, agent_name: str, update_time: float, update_state: bool = True, *,
+                         send: Callable[[int], bool] | None = None) -> Tuple[int, List[StateRecord]]:
         """
         根据代理人名称进行切换
         :param agent_name:
         :param update_time:
+        :param send: 更新队伍前尝试按键。设备拒绝时保留当前队伍。
         :param update_state:
         :return: 目标代理人的位置 切换导致的状态更新
         """
@@ -834,6 +840,8 @@ class AutoBattleAgentContext:
             return 0, []
 
         target_agent_pos = self.team_info.get_agent_pos(switch_agent)
+        if target_agent_pos in (2, 3) and send is not None and not send(target_agent_pos):
+            return 0, []
         if target_agent_pos == 2:  # 在下一个
             return target_agent_pos, self.switch_next_agent(update_time, update_state=update_state, check_agent=True)
         elif target_agent_pos == 3:  # 在上一个

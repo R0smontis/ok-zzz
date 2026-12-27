@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from onedragon.base.operation import dry_run
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 
@@ -151,6 +152,8 @@ class BagelExit(BagelOperation):
                 return self.round_wait('等待退出结果', wait=.5)
             if not exit_prompt_visible(self, self.last_screenshot):
                 return self.round_retry('未核验安全箱退出提示，未操作', wait=.5)
+            if dry_run.checkpoint(self, '贝果-确认退出'):
+                return self.round_fail('调试演练停止')
             result = confirm_focused_dialog(
                 self, self.last_screenshot, '已确认贝果退出',
                 retry_status='未核验安全箱退出提示，未操作')
@@ -162,6 +165,8 @@ class BagelExit(BagelOperation):
             if self.node_clicked:
                 return self.round_success('退出确认已消失')
             return self.round_retry('未识别贝果退出提示', wait=1)
+        if dry_run.checkpoint(self, '贝果-确认退出'):
+            return self.round_fail('调试演练停止')
         return self.round_by_find_and_click_area(
             self.last_screenshot, '贝果-退出确认', '确认',
             until_not_find_all=[('贝果-退出确认', '提示')], success_wait=1, retry_wait=1,

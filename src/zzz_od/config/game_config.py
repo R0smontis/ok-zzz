@@ -231,7 +231,10 @@ class GameConfig(BasicGameConfig):
 
     @property
     def background_gamepad_type(self) -> str:
-        return self.get('background_gamepad_type', GamepadTypeEnum.XBOX.value.value)
+        configured = self.get('background_gamepad_type', GamepadTypeEnum.XBOX.value.value)
+        if configured == 'ds4' and getattr(self, '_isolated_gamepad', False):
+            return 'xbox'
+        return configured
 
     @background_gamepad_type.setter
     def background_gamepad_type(self, new_value: str) -> None:

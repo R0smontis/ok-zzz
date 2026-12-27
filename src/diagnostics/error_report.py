@@ -314,8 +314,18 @@ def _slug(text):
     return text[:24] or 'report'
 
 
+def _os_version():
+    # CPython's platform.platform() can start asynchronous WMI workers on
+    # Windows. Reports only need the kernel version already exposed by sys.
+    if hasattr(sys, 'getwindowsversion'):
+        version = sys.getwindowsversion()
+        major, minor, build = version.platform_version or version[:3]
+        return f'Windows NT {major}.{minor}.{build}'
+    return platform.platform()
+
+
 def system_info(version=None) -> dict:
-    return {'version': version, 'python': sys.version.split()[0], 'os': platform.platform(),
+    return {'version': version, 'python': sys.version.split()[0], 'os': _os_version(),
             'frozen': bool(getattr(sys, 'frozen', False))}
 
 
@@ -417,7 +427,7 @@ def issue_url(failure: Failure, repository: str, archive: Path | None = None, ve
     title = f'[错误报告] {task_name}：{first_line[:60]}'
     body = (f'**任务**：{task_name}\n'
             f'**时间**：{datetime.fromtimestamp(failure.time).isoformat(timespec="seconds")}\n'
-            f'**版本**：{version or "未知"}\n**系统**：{platform.platform()}\n\n'
+            f'**版本**：{version or "未知"}\n**系统**：{_os_version()}\n\n'
             f'**错误信息**\n```\n{message}\n```\n\n'
             '**发生前在做什么**（选填）：\n\n'
             f'**错误报告**：请先检查日志和画面中的个人信息，再拖入 `{archive_name}`。\n')

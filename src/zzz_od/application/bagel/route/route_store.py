@@ -328,8 +328,8 @@ class BagelRouteCatalog:
     def validate_run_selection(
         self, map_id: str, difficulty: str | None = None, *, rally: bool = False,
     ) -> int:
-        """校验全部跑刀开启选择，返回所选地图与难度下的可用出生点数。"""
-        problems = self.selection_problems()
+        """只核对本次选图的跑刀路线，返回该地图与难度下的可用出生点数。"""
+        problems = self.selection_problems(map_id)
         if problems:
             raise BagelRouteConfigError('；'.join(problems))
         count = self.active_count(map_id, difficulty, rally=rally)

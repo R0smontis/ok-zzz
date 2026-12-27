@@ -6,13 +6,14 @@
 from __future__ import annotations
 
 import threading
-from concurrent.futures import ThreadPoolExecutor, Future
+from concurrent.futures import ThreadPoolExecutor, Future, wait
 from typing import List, Any, Tuple, Dict, TYPE_CHECKING
 
 from cv2.typing import MatLike
 
 from onedragon.base.conditional_operation.state_recorder import StateRecord
 from onedragon.utils.log_utils import log
+from src.runtime.recognition_queue import SingleFlightChecks
 from zzz_od.auto_battle.target_state.target_state_checker import TargetStateChecker
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.game_data.target_state import DETECTION_TASKS, DetectionTask
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
 
 # 模块私有的独立线程池，用于并行处理状态检测任务
 _target_context_executor = ThreadPoolExecutor(thread_name_prefix='od_target_context', max_workers=8)
+_TARGET_TIMEOUT = 1.0
 
 
 class AutoBattleTargetContext:
@@ -39,6 +41,7 @@ class AutoBattleTargetContext:
         self.checker: TargetStateChecker = TargetStateChecker(ctx)
 
         self._check_lock = threading.Lock()
+        self._async_checks = SingleFlightChecks()
 
         # 从数据定义加载所有启用的检测任务
         self.tasks: List[DetectionTask] = [task for task in DETECTION_TASKS if task.enabled]
@@ -100,18 +103,28 @@ class AutoBattleTargetContext:
                     continue
 
                 if now - self._last_check_times[task.task_id] >= interval:
-                    self._last_check_times[task.task_id] = now
                     if task.is_async:
-                        future = _target_context_executor.submit(self.checker.run_task, screen, task)
+                        # 超时不会终止正在执行的识别，旧帧结束前跳过同类任务。
+                        future = self._async_checks.submit(
+                            task.task_id, _target_context_executor, self.checker.run_task, screen, task)
+                        if future is None:
+                            continue
+                        self._last_check_times[task.task_id] = now
                         futures[future] = task
                     else:
+                        self._last_check_times[task.task_id] = now
                         cv_ctx, sync_results = self.checker.run_task(screen, task)
                         self._handle_results(records_to_update, sync_results, screenshot_time, task)
 
-            # 处理异步任务结果
+            # 同帧任务共用一个等待期限，超时帧不再回写状态。
+            _, overdue = wait(futures, timeout=_TARGET_TIMEOUT) if futures else (set(), set())
             for future, task in futures.items():
+                if future in overdue:
+                    future.cancel()
+                    log.warning("异步检测超时，跳过本帧 [task_id=%s]", task.task_id)
+                    continue
                 try:
-                    _cv_ctx, async_results = future.result(timeout=1)
+                    _cv_ctx, async_results = future.result()
                     self._handle_results(records_to_update, async_results, screenshot_time, task)
                 except Exception:
                     log.error(f"异步检测任务失败 [task_id={task.task_id}]", exc_info=True)

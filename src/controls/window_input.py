@@ -272,6 +272,9 @@ class WindowMessageInput(PcButtonController):
         released = threading.Event()
         try:
             with self._lock:
+                # 按键码查询期间可能已经重置，旧请求不能唤醒窗口或松开新一轮按键。
+                if not self._valid(hwnd, epoch):
+                    return False
                 previous = self._held.pop(key, None)
                 if previous:
                     self._release_held(previous)

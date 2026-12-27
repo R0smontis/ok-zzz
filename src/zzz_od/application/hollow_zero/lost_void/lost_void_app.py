@@ -12,6 +12,7 @@ import cv2
 from onedragon.base.geometry.point import Point
 from onedragon.base.matcher.match_result import MatchResult, MatchResultList
 from onedragon.base.operation.application import application_const
+from onedragon.base.operation import dry_run
 from onedragon.base.operation.operation import Operation
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
@@ -22,8 +23,13 @@ from onedragon.utils import cv2_utils, log_utils, str_utils
 from onedragon.utils.i18_utils import gt
 from onedragon.utils.log_utils import log
 from zzz_od.application.hollow_zero.lost_void import lost_void_const
+from zzz_od.application.hollow_zero.lost_void.deployment_squad import capture_squad, verify_squad
 from zzz_od.application.hollow_zero.lost_void.bounty_progress import read_progress
-from zzz_od.application.hollow_zero.lost_void.mission_screen import common_choice, recover_connection, menu_matches, detail_mission, focused_card, MISSION_NAMES, battle_result, dialogue_visible, single_event_choice, black_story_caption, entry_header, failed_grade, lottery_counts, period_buff_state
+from zzz_od.application.hollow_zero.lost_void.mission_screen import (
+    MISSION_NAMES, battle_result, black_story_caption, common_choice, detail_mission, dialogue_visible,
+    entry_header, failed_grade, focused_card, interaction_pair, lottery_counts, menu_matches,
+    period_buff_state, recover_connection, same_friendly_room, single_event_choice,
+)
 from zzz_od.application.hollow_zero.lost_void.lost_void_challenge_config import (
     LostVoidRegionType,
 )
@@ -75,6 +81,7 @@ class LostVoidApp(ZApplication):
         )
 
         self.next_region_type = next_region_type  # 下一个区域的类型
+        self._resume_friendly = False
         self.priority_agent_list: list[Agent] = []  # 优先选择的代理人列表
 
         self.use_priority_agent: bool = False  # 本次挑战是否使用了UP代理人
@@ -90,9 +97,14 @@ class LostVoidApp(ZApplication):
 
     @operation_node(name='初始化加载', is_start_node=True)
     def init_for_lost_void(self) -> OperationRoundResult:
+        self._verified_squad = None
+        self._squad_mission = None
+        self._squad_frame_time = None
         # 检查分配给今天的任务是否完成。悬赏/周期奖励以游戏入口实际读数为准，
         # 本地完成标记不直接结束本轮，满额时仍需进入游戏领取奖励。
         if self.run_record.should_skip_start:
+            if dry_run.resuming_squad('App_LostVoid') is not None:
+                return self.round_fail('迷失之地计划次数已完成，未接手编队')
             return self.round_success(LostVoidApp.STATUS_ENOUGH_TIMES)
 
         try:
@@ -123,6 +135,20 @@ class LostVoidApp(ZApplication):
     @node_from(from_name='初始化加载', status=STATUS_AGAIN)
     @operation_node(name='识别初始画面')
     def check_initial_screen(self) -> OperationRoundResult:
+        squad = dry_run.resuming_squad('App_LostVoid')
+        if squad is not None:
+            problem = verify_squad(self, squad, self.last_screenshot)
+            if problem:
+                return self.round_fail(problem)
+            if self._squad_frame_time is None:
+                self._squad_frame_time = self.last_screenshot_time
+                return self.round_wait('已核验出战队伍，等待下一帧', wait=.3)
+            if self.last_screenshot_time <= self._squad_frame_time:
+                return self.round_retry('等待新的编队画面', wait=.3)
+            self._verified_squad = squad
+            self.use_priority_agent = squad.priority
+            self.ctx.lost_void.predefined_team_idx = squad.team_idx
+            return self.round_success('已核验出战断点编队')
         recovery = recover_connection(self)
         if recovery is not None:
             return recovery
@@ -174,6 +200,13 @@ class LostVoidApp(ZApplication):
             return self.round_success('迷失之地-大世界')
         screen_name, can_go = self.check_screen_with_can_go(self.last_screenshot, f'迷失之地-{mission_name}')
         if screen_name == '迷失之地-大世界':
+            if background and getattr(self, 'run_record', None) is not None:
+                saved = self.run_record.get('interrupted_friendly_room', None)
+                if saved and same_friendly_room(saved, mission_name, self.ctx.lost_void.detector,
+                                                self.last_screenshot, time.time()):
+                    self.next_region_type = LostVoidRegionType.FRIENDLY_TALK
+                    self._resume_friendly = True
+                    log.info('已核验挚交会谈中断位置，继续寻找交互目标')
             return self.round_success('迷失之地-大世界')
 
         if can_go or screen_name == f'迷失之地-{mission_name}':
@@ -251,6 +284,8 @@ class LostVoidApp(ZApplication):
 
         :return: 操作结果
         """
+        if dry_run.resuming_squad('App_LostVoid') is not None:
+            return self.round_success(LostVoidApp.STATUS_ENOUGH_TIMES)
         if not self.config.is_bounty_commission_mode:
             if self.run_record.is_finished_by_day:
                 return self.round_success(LostVoidApp.STATUS_ENOUGH_TIMES)
@@ -694,7 +729,7 @@ class LostVoidApp(ZApplication):
         return result
 
     def _mission_pad(self, action):
-        pad(self.ctx, {'back': 'b', 'regular': 'rb', 'confirm': 'a',
+        return pad(self.ctx, {'back': 'b', 'regular': 'rb', 'confirm': 'a',
                        'left': 'dpad_left', 'right': 'dpad_right', 'up': 'dpad_up', 'down': 'dpad_down',
                        'strategy': 'y', 'claim_all': 'x', 'next': 'start'}[action])
 
@@ -996,7 +1031,9 @@ class LostVoidApp(ZApplication):
                 return ready
             if detail_mission(self.ctx, self.last_screenshot) != self.config.mission_name:
                 return self.round_retry('等待目标副本下一步', wait=.5)
-            self._mission_pad('next')
+            if self._mission_pad('next') is False:
+                return self.round_retry('下一步按键未送达', wait=.5)
+            self._squad_mission = self.config.mission_name
             return self.round_wait('手柄下一步，等待出战画面', wait=1)
         return self.round_by_find_and_click_area(screen_name='通用-出战', area_name='按钮-下一步',
                                                  until_find_all=[('通用-出战', '按钮-出战')],
@@ -1025,6 +1062,9 @@ class LostVoidApp(ZApplication):
             self.ctx.lost_void.predefined_team_idx = self.ctx.lost_void.challenge_config.predefined_team_idx
             return self.round_success(status='需选择预备编队')
 
+        self.ctx.lost_void.predefined_team_idx = -1
+        if '出战' in dry_run.stop_before():
+            self._verified_squad = capture_squad(self, self.last_screenshot)
         return self.round_success(status='无需选择预备编队')
 
     def get_target_team_idx_by_priority(self) -> int:
@@ -1050,16 +1090,26 @@ class LostVoidApp(ZApplication):
     @operation_node(name='选择预备编队')
     def choose_predefined_team(self) -> OperationRoundResult:
         op = ChoosePredefinedTeam(self.ctx, target_team_idx_list=[self.ctx.lost_void.predefined_team_idx])
-        return self.round_by_op_result(op.execute())
+        result = op.execute()
+        if result.success and '出战' in dry_run.stop_before():
+            self._verified_squad = capture_squad(self, self.screenshot())
+        return self.round_by_op_result(result)
 
+    @node_from(from_name='识别初始画面', status='已核验出战断点编队')
     @node_from(from_name='检查预备编队', status='无需选择预备编队')
     @node_from(from_name='选择预备编队')
     @operation_node(name='出战')
     def deploy(self) -> OperationRoundResult:
+        squad = dry_run.resuming_squad('App_LostVoid')
+        if squad is not None and getattr(self, '_verified_squad', None) != squad:
+            return self.round_fail('出战断点编队未复核')
         self.next_region_type = LostVoidRegionType.ENTRY
-        self.ctx.lost_void.in_start_room = True
         op = Deploy(self.ctx)
-        return self.round_by_op_result(op.execute())
+        if squad is not None:
+            op.squad_check = lambda screen: verify_squad(self, squad, screen)
+        result = op.execute()
+        self.ctx.lost_void.in_start_room = result.success
+        return self.round_by_op_result(result)
 
     @node_from(from_name='识别初始画面', status='迷失之地-大世界')
     @node_from(from_name='出战')
@@ -1078,7 +1128,23 @@ class LostVoidApp(ZApplication):
     def run_level(self) -> OperationRoundResult:
         log.info(f'推测楼层类型 {self.next_region_type.value.value}')
         op = LostVoidRunLevel(self.ctx, self.next_region_type)
+        if getattr(self, '_resume_friendly', False):
+            op.resume_friendly = True
+            self._resume_friendly = False
+        record = getattr(self, 'run_record', None)
+        if record is not None and record.get('interrupted_friendly_room', None):
+            record.update('interrupted_friendly_room', None)
         op_result = op.execute()
+        if (not op_result.success and self.next_region_type == LostVoidRegionType.FRIENDLY_TALK
+                and op.room_inited_times >= 2 and getattr(self.ctx.controller, 'background_mode', False)):
+            detector = self.ctx.lost_void.detector
+            # 相邻帧中经常只有一个感叹号，优先取最近一次同时看到两个的画面。
+            pair = next((marks for frame in reversed(list(detector.run_result_history))
+                         if (marks := interaction_pair(detector, frame)) is not None), None)
+            if pair is not None:
+                record.update('interrupted_friendly_room', {
+                    'at': time.time(), 'mission': self.config.mission_name, 'pair': pair,
+                })
         if op_result.success:
             if op_result.status in (LostVoidRunLevel.STATUS_NEXT_LEVEL, LostVoidRunLevel.STATUS_COMPLETE):
                 self.ctx.lost_void.in_start_room = False

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import cv2
+import numpy as np
 import pytest
 
 from onedragon.base.geometry.point import Point
@@ -87,6 +88,45 @@ def test_missing_quantity_separator_cannot_inflate_value(monkeypatch, second, ex
     monkeypatch.setattr(item_value, '_ocr_line', Mock(side_effect=['3150011', second]))
     monkeypatch.setattr(quantity, 'read_quantity', lambda *_: 1)
     assert read_item_worth(None, None, Point(1353, 245)) == expected
+
+
+@pytest.mark.parametrize('name,price', [('perfume', 150000), ('card', 30000)])
+def test_live_single_unit_header_recovers_missing_slash(monkeypatch, real_ocr, name, price):
+    from zzz_od.application.bagel.vision import quantity
+    screen = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    screen[175:225, 760:1120] = _screen(f'price-{name}-header')
+    monkeypatch.setattr(quantity, 'read_quantity', lambda *_: 1)
+    assert read_item_worth(SimpleNamespace(ocr=real_ocr), screen, Point(1353, 245)) == ItemWorth(price, 1, price)
+
+
+def test_selected_document_uses_shifted_full_width_quantity(real_ocr):
+    screen = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    screen[175:225, 760:1120] = _screen('price-document-header')
+    screen[514:550, 214:304] = _screen('price-document-count')
+    assert read_item_worth(SimpleNamespace(ocr=real_ocr), screen, Point(259, 490)) == ItemWorth(100000, 1, 100000)
+
+
+def test_conflicting_shifted_quantities_reject_glued_header(monkeypatch):
+    from zzz_od.application.bagel.vision import item_value, quantity
+    screen = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    screen[175:225, 760:1120] = _screen('price-document-header')
+    monkeypatch.setattr(quantity, 'read_quantity', Mock(side_effect=[None, 1, 11]))
+    monkeypatch.setattr(item_value, '_ocr_line', Mock(side_effect=['10000011', '10000011', '100000']))
+    assert read_item_worth(None, screen, Point(259, 490)) is None
+
+
+@pytest.mark.parametrize('variant', ['missing_slash', 'wrong_price', 'wrong_quantity', 'no_quantity'])
+def test_glued_unit_header_requires_visual_agreement(monkeypatch, variant):
+    from zzz_od.application.bagel.vision import item_value, quantity
+    screen = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    screen[175:225, 760:1120] = _screen('price-perfume-header')
+    if variant == 'missing_slash':
+        screen[190:214, 968:976] = 0
+    value = {'wrong_quantity': 2, 'no_quantity': None}.get(variant, 1)
+    monkeypatch.setattr(quantity, 'read_quantity', lambda *_: value)
+    monkeypatch.setattr(item_value, '_ocr_line', Mock(side_effect=['15000011', '15000011',
+                        '15000' if variant == 'wrong_price' else '150000']))
+    assert read_item_worth(None, screen, Point(1353, 245)) is None
 
 
 def test_narrow_quantity_rechecks_full_width_before_value_comparison():
@@ -183,6 +223,28 @@ def test_record_visible_items_preserves_verified_values_and_clears_empty_slot():
     assert ledger.loot_value() == (0, False)
 
 
+@pytest.mark.parametrize('kind,quality,name', [
+    ('装备', 'A', '旧物'), ('材料', 'S', '旧物'), ('材料', 'A', '新物'),
+])
+def test_changed_safe_item_cannot_inherit_the_previous_value(kind, quality, name):
+    ledger = BagelSafeLedger()
+    ledger.remember_slot(0, '材料', 'A', 9000, name='旧物')
+    ledger.remember_slot(0, kind, quality, None, name=name)
+    assert ledger.loot_value() == (0, False)
+    assert ledger.slot_value(0, kind, quality) is None
+
+
+def test_changed_stack_quantity_or_name_invalidates_prior_total():
+    ledger = BagelSafeLedger()
+    ledger.remember_slot(0, '材料', 'A', 9000, name='旧物')
+    ledger.start_transfer(0, ('材料', 'A'), action=ACTION_FILL, name='另一件')
+    ledger.confirm_transfer(value=2000)
+    assert ledger.loot_value() == (2000, True)
+    ledger.record_visible_items({0: ('材料', 'A', 2)})
+    ledger.record_visible_items({0: ('材料', 'A', 1)})
+    assert ledger.loot_value() == (0, False)
+
+
 @pytest.fixture
 def app(monkeypatch):
     cfg = SimpleNamespace(
@@ -229,6 +291,22 @@ def test_min_profit_blocks_exit_and_preserves_scene(app, values, contains):
     app._settle_warehouse.assert_not_called()
 
 
+@pytest.mark.parametrize('target', ['min_profit', 'target_profit'])
+def test_unverified_profit_only_rechecks_tracked_safe_items_before_exit(app, target):
+    app.ctx.controller.background_mode = True
+    setattr(app.config, target, 5000)
+    app._round_ledger = _ledger(2000, None)
+    def verify():
+        app._round_ledger.remember_slot_value(1, 5500)
+        return OperationResult(True, '背包整理完成')
+
+    bagel_app.BagelOrganizeBackpack.return_value.execute.side_effect = verify
+    bagel_app.BagelExit.return_value.execute.return_value = OperationResult(True, '已退出')
+    assert app.exit_after_success().is_success
+    assert bagel_app.BagelOrganizeBackpack.call_args.kwargs['verify_safe_only'] is True
+    assert app._round_ledger.loot_value() == (7500, True)
+
+
 def test_min_profit_allows_exit_when_safe_value_meets_target(app):
     app.config.min_profit = 9000
     app._round_ledger = _ledger(4000, 5000)
@@ -251,7 +329,7 @@ def test_min_profit_gate_also_runs_before_extract(app):
     bagel_app.BagelExit.return_value.execute.return_value = OperationResult(True, '已继续结算')
     result = app.exit_after_success()
     assert result.is_success
-    extract.BagelExtract.assert_called_once_with(app.ctx, combat=None)
+    extract.BagelExtract.assert_called_once_with(app.ctx, combat=None, budget=None, recovery=None)
 
 
 def test_min_profit_missing_ledger_blocks_when_target_enabled(app):
@@ -345,6 +423,83 @@ def test_settle_credits_target_profit_only_for_nonempty_deposit(app):
     app._settle_warehouse.return_value = OperationResult(True, BagelDeposit.STATUS_EMPTY)
     assert app.settle().is_success
     assert app.earned_profit == 2500
+
+
+@pytest.mark.parametrize('source', ['unknown', 'untracked', 'missing'])
+def test_target_profit_stops_after_consecutive_deposits_with_no_progress(app, source):
+    from zzz_od.application.bagel.operation.deposit import BagelDeposit
+
+    app.config.target_profit = 50_000
+    app.config.max_consecutive_failures = 2
+    app._settle_warehouse.return_value = OperationResult(True, BagelDeposit.STATUS_DONE)
+    app._pick_card_in_warehouse = Mock()
+    app._round_ledger = {'unknown': _ledger(None), 'untracked': _ledger(), 'missing': None}[source]
+    assert app.settle().is_success
+    app._credit_round_profit()
+    assert app.decide_success_rounds().status == '继续入场'
+    app._round_profit_credited = False
+    assert app.settle().is_success
+    result = app.decide_success_rounds()
+    assert result.is_fail and '连续 2 次入仓' in result.status
+    assert app.earned_profit == 0 and app.success_rounds == 2
+    app._pick_card_in_warehouse.assert_called_once_with()
+
+
+def test_positive_income_resets_unverified_deposit_streak(app):
+    app.config.target_profit = 50_000
+    app.config.max_consecutive_failures = 2
+    for value in (None, 2_000, None):
+        app._round_profit_credited = False
+        app._round_ledger = _ledger(value)
+        app._credit_round_profit()
+        assert app.decide_success_rounds().status == '继续入场'
+    assert app.earned_profit == 2_000
+
+
+@pytest.mark.parametrize('mode,completed,confirmed,carried,expected', [
+    ('safe', True, True, 2, 4),
+    ('warehouse', True, True, 2, 0),
+    ('warehouse', True, False, 2, 4),
+    ('warehouse', False, False, 2, 4),
+    ('safe', False, False, None, 2),
+    ('safe', False, False, -1, 2),
+    ('safe', False, False, True, 2),
+])
+def test_craft_budget_counts_only_retained_disks(app, monkeypatch, mode, completed, confirmed, carried, expected):
+    app.config.auto_craft_disk = True
+    app.config.sell_mode = mode
+    app.config.active_sell_items = {}
+    app._carried_disks = 2
+    factory = Mock()
+    monkeypatch.setattr(bagel_app, 'BagelSettleWarehouse', factory)
+    monkeypatch.setattr(bagel_app, '_warehouse_clean_plan', lambda _: (True, ()))
+    factory.return_value.execute.return_value = OperationResult(True, bagel_app.BagelDeposit.STATUS_DONE, data={
+        'sale_completed': completed, 'sale_confirmed': confirmed, 'carried_s_disks': carried,
+    })
+    assert bagel_app.BagelApp._settle_warehouse(app).success
+    assert factory.call_args.kwargs['count_carried_disks'] is True
+    assert app._carried_disks == expected
+
+
+@pytest.mark.parametrize('cause', ['ready', 'disabled', 'few', 'timeout', 'stalled', 'return_failure'])
+def test_return_only_authorizes_crafting_current_deposits(app, monkeypatch, cause):
+    app.config.auto_craft_disk = cause != 'disabled'
+    app._carried_disks = 2 if cause == 'few' else 8
+    app._record_route = Mock()
+    app._time_limit_reason = Mock(return_value='超时' if cause == 'timeout' else None)
+    app._profit_stalled = Mock(return_value=cause == 'stalled')
+    factory = Mock()
+    go_back = Mock()
+    go_back.return_value.execute.return_value = OperationResult(cause != 'return_failure', '返回')
+    factory.return_value.execute.return_value = OperationResult(True, '完成')
+    monkeypatch.setattr(bagel_app, 'BagelCraftDisk', factory)
+    monkeypatch.setattr(bagel_app, 'BagelReturn', go_back)
+    assert app.return_after_success().is_success == (cause != 'return_failure')
+    if cause == 'ready':
+        factory.assert_called_once_with(app.ctx, max_crafts=2)
+        assert app._carried_disks == 0
+    else:
+        factory.assert_not_called()
 
 
 def test_target_profit_config_roundtrip_validation_and_metadata():

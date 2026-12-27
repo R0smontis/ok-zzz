@@ -36,6 +36,7 @@ from zzz_od.auto_battle.auto_battle_state_record_service import (
     AutoBattleStateRecordService,
 )
 from zzz_od.auto_battle.auto_battle_target_context import AutoBattleTargetContext
+from zzz_od.auto_battle.battle_presence import both_teammates_defeated
 from zzz_od.auto_battle.portrait_search import PortraitSearch
 from zzz_od.game_data.agent import Agent, AgentEnum
 
@@ -45,22 +46,56 @@ if TYPE_CHECKING:
 
 _battle_state_check_executor = ThreadPoolExecutor(thread_name_prefix='od_battle_state_check', max_workers=8)
 _battle_warning_executor = ThreadPoolExecutor(thread_name_prefix='od_battle_warning', max_workers=2)
+_TEAM_STATE_GROUPS = frozenset({'前台', '后台'} | {agent.value.agent_name for agent in AgentEnum})
+
+
+class BattleActionCounts:
+    """仅记录战斗方法的名字和次数，调用方在每轮战斗更换此对象。"""
+
+    def __init__(self, index=0):
+        self.index = index
+        self._lock = threading.Lock()
+        self._sent = {}
+        self._skipped = {}
+
+    def add(self, action, sent):
+        totals = self._sent if sent else self._skipped
+        with self._lock:
+            totals[action] = totals.get(action, 0) + 1
+
+    def snapshot(self):
+        with self._lock:
+            return dict(index=self.index, sent=self._sent.copy(), skipped=self._skipped.copy())
 
 
 def guarded_battle_action(method):
     """Blocked input must not publish an action or predict a character switch."""
+    rotates_team = method.__name__ in ('switch_next', 'switch_prev', 'switch_by_name', 'quick_assist')
+
     @wraps(method)
     def guarded(self, *args, **kwargs):
         release = kwargs.get('release', args[2] if len(args) >= 3 else False)
+        release_only = release and not kwargs.get('press', args[0] if args else False)
+        counts = getattr(self, 'action_counts', None) if not release_only else None
+        if rotates_team and self.reserves_defeated and not release_only:
+            if counts is not None:
+                counts.add(method.__name__, False)
+            record_event('battle_action_blocked', action=method.__name__, reason='后场角色均已阵亡')
+            return False
         guard = getattr(self.ctx.controller, 'battle_input_guard', None)
         action_guard = getattr(self.ctx.controller, 'battle_action_guard', None)
         if not release and (not execution_input_allowed() or (guard is not None and not guard())
                             or (action_guard is not None and not action_guard(method.__name__))):
+            if counts is not None:
+                counts.add(method.__name__, False)
             record_event('battle_action_blocked', action=method.__name__)
             return False
         token = execution_action.set(method.__name__)
         try:
-            return method(self, *args, **kwargs)
+            result = method(self, *args, **kwargs)
+            if counts is not None:
+                counts.add(method.__name__, result is not False)
+            return result
         finally:
             execution_action.reset(token)
     return guarded
@@ -82,6 +117,8 @@ class AutoBattleContext:
         from src.runtime.recognition_queue import SingleFlightChecks
         self.recognition_checks = SingleFlightChecks()
         self._blocked_buttons: set[str] = set()
+        self.action_counts = BattleActionCounts()
+        self._reset_reserves()
 
         # 识别区域
         self._check_distance_area: ScreenArea | None = None
@@ -114,6 +151,7 @@ class AutoBattleContext:
 
         # 识别结果
         self.last_check_in_battle: bool = False  # 是否在战斗画面
+        self.last_battle_frame_time: float | None = None
         self.last_check_end_result: str | None = None  # 最后一次识别的结束结果
         self.last_check_distance: float = -1  # 最后一次识别的距离
         self.without_distance_times: int = 0  # 没有显示距离的次数
@@ -222,11 +260,13 @@ class AutoBattleContext:
             self.start_context_async()
             self.auto_op.start_running_async()
 
-    def clear_all_states(self) -> None:
+    def clear_all_states(self, *, preserve_team: bool = False) -> None:
         """
         清空所有之前检测到的状态
         """
         self._blocked_buttons.clear()
+        if not preserve_team:
+            self._reset_reserves()
         # 获取当前策略实际使用的状态ID，而不是所有可能的状态
         if self.auto_op is None:
             return
@@ -234,9 +274,14 @@ class AutoBattleContext:
 
         # 遍历所有当前策略使用的状态，并将其重置为初始状态
         log.info(f"正在清空 {len(usage_states)} 个状态...")
+        now = time.time()
         for state_id in usage_states:
             recorder = self.state_record_service.get_state_recorder(state_id)
             if recorder is not None:
+                # 常驻助手在每个预警前重置动作。保留本轮已确认的角色，供强攻/击破选位。
+                if (preserve_team and self.auto_op.event_only and state_id.partition('-')[0] in _TEAM_STATE_GROUPS
+                        and 0 <= now - recorder.last_record_time <= .5):
+                    continue
                 recorder.reset_to_initial()
         log.info("所有状态已重置为初始值。")
 
@@ -258,6 +303,8 @@ class AutoBattleContext:
         初始化自动战斗上下文 在进入一个新的战斗时调用
         """
         self.agent_context.init_battle_agent_context()
+        self.action_counts = BattleActionCounts(self.action_counts.index + 1)
+        self._reset_reserves()
         self.dodge_context.init_battle_dodge_context()
         self._chain_since = None
         self._chain_choice = None
@@ -315,7 +362,8 @@ class AutoBattleContext:
         else:
             e = BattleStateEnum.BTN_DODGE.value
 
-        self.ctx.controller.dodge(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.dodge(press=press, press_time=press_time, release=release) is False:
+            return False
         finish_time = time.time()
         self.state_record_service.update_state(StateRecord(e, finish_time))
         if not release:
@@ -341,7 +389,8 @@ class AutoBattleContext:
             self._release_keys()
 
         start_time = time.time()
-        self.ctx.controller.switch_next(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.switch_next(press=press, press_time=press_time, release=release) is False:
+            return False
 
         finish_time = time.time()
         state_records = [StateRecord(e, finish_time)]
@@ -370,7 +419,8 @@ class AutoBattleContext:
             self._release_keys()
 
         start_time = time.time()
-        self.ctx.controller.switch_prev(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.switch_prev(press=press, press_time=press_time, release=release) is False:
+            return False
 
         finish_time = time.time()
         state_records = [StateRecord(e, finish_time)]
@@ -391,7 +441,8 @@ class AutoBattleContext:
         else:
             e = BattleStateEnum.BTN_SWITCH_BACKUP.value
 
-        self.ctx.controller.switch_backup(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.switch_backup(press=press, press_time=press_time, release=release) is False:
+            return False
         finish_time = time.time()
         self.state_record_service.update_state(StateRecord(e, finish_time))
         self._emit_debug_action(e)
@@ -405,7 +456,8 @@ class AutoBattleContext:
         else:
             e = BattleStateEnum.BTN_SWITCH_NORMAL_ATTACK.value
 
-        self.ctx.controller.normal_attack(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.normal_attack(press=press, press_time=press_time, release=release) is False:
+            return False
         finish_time = time.time()
         self.state_record_service.update_state(StateRecord(e, finish_time))
         self._emit_debug_action(e)
@@ -419,7 +471,8 @@ class AutoBattleContext:
         else:
             e = BattleStateEnum.BTN_SWITCH_SPECIAL_ATTACK.value
 
-        self.ctx.controller.special_attack(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.special_attack(press=press, press_time=press_time, release=release) is False:
+            return False
         finish_time = time.time()
         self.state_record_service.update_state(StateRecord(e, finish_time))
         self._emit_debug_action(e)
@@ -435,7 +488,8 @@ class AutoBattleContext:
         else:
             e = BattleStateEnum.BTN_ULTIMATE.value
 
-        self.ctx.controller.ultimate(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.ultimate(press=press, press_time=press_time, release=release) is False:
+            return False
         finish_time = time.time()
         self.state_record_service.update_state(StateRecord(e, finish_time))
         self._emit_debug_action(e)
@@ -454,7 +508,8 @@ class AutoBattleContext:
             update_agent = True
 
         start_time = time.time()
-        self.ctx.controller.chain_left(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.chain_left(press=press, press_time=press_time, release=release) is False:
+            return False
 
         finish_time = time.time()
         state_records = [StateRecord(e, finish_time)]
@@ -482,7 +537,8 @@ class AutoBattleContext:
             update_agent = True
 
         start_time = time.time()
-        self.ctx.controller.chain_right(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.chain_right(press=press, press_time=press_time, release=release) is False:
+            return False
 
         finish_time = time.time()
         state_records = [StateRecord(e, finish_time)]
@@ -519,7 +575,8 @@ class AutoBattleContext:
         else:
             e = BattleStateEnum.BTN_MOVE_W.value
 
-        self.ctx.controller.move_w(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.move_w(press=press, press_time=press_time, release=release) is False:
+            return False
         finish_time = time.time()
         self.state_record_service.update_state(StateRecord(e, finish_time))
 
@@ -532,7 +589,8 @@ class AutoBattleContext:
         else:
             e = BattleStateEnum.BTN_MOVE_S.value
 
-        self.ctx.controller.move_s(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.move_s(press=press, press_time=press_time, release=release) is False:
+            return False
         finish_time = time.time()
         self.state_record_service.update_state(StateRecord(e, finish_time))
 
@@ -545,7 +603,8 @@ class AutoBattleContext:
         else:
             e = BattleStateEnum.BTN_MOVE_A.value
 
-        self.ctx.controller.move_a(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.move_a(press=press, press_time=press_time, release=release) is False:
+            return False
         finish_time = time.time()
         self.state_record_service.update_state(StateRecord(e, finish_time))
 
@@ -558,7 +617,8 @@ class AutoBattleContext:
         else:
             e = BattleStateEnum.BTN_MOVE_D.value
 
-        self.ctx.controller.move_d(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.move_d(press=press, press_time=press_time, release=release) is False:
+            return False
         finish_time = time.time()
         self.state_record_service.update_state(StateRecord(e, finish_time))
 
@@ -571,7 +631,8 @@ class AutoBattleContext:
         else:
             e = BattleStateEnum.BTN_LOCK.value
 
-        self.ctx.controller.lock(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.lock(press=press, press_time=press_time, release=release) is False:
+            return False
         finish_time = time.time()
         self.state_record_service.update_state(StateRecord(e, finish_time))
 
@@ -584,52 +645,46 @@ class AutoBattleContext:
         else:
             e = BattleStateEnum.BTN_CHAIN_CANCEL.value
 
-        self.ctx.controller.chain_cancel(press=press, press_time=press_time, release=release)
+        if self.ctx.controller.chain_cancel(press=press, press_time=press_time, release=release) is False:
+            return False
         finish_time = time.time()
         self.state_record_service.update_state(StateRecord(e, finish_time))
 
+    def _send_switch(self, position: int) -> bool:
+        switch = self.ctx.controller.switch_next if position == 2 else self.ctx.controller.switch_prev
+        return switch() is not False
+
+    def _publish_switch(self, pos: int, state_records: list[StateRecord]) -> bool:
+        if pos not in (2, 3):
+            return False
+        button = BattleStateEnum.BTN_SWITCH_NEXT if pos == 2 else BattleStateEnum.BTN_SWITCH_PREV
+        state_records.append(StateRecord(button.value, time.time()))
+        self.state_record_service.batch_update_states(state_records)
+        return True
+
     @guarded_battle_action
     def quick_assist(self):
-        # 切换角色的状态时间应该是按键开始时间
-        start_time = time.time()
-        pos, state_records = self.agent_context.switch_quick_assist(start_time, False)
-
-        if pos == 2:
-            self.ctx.controller.switch_next()
-            btn_name = BattleStateEnum.BTN_SWITCH_NEXT.value
-        elif pos == 3:
-            self.ctx.controller.switch_prev()
-            btn_name = BattleStateEnum.BTN_SWITCH_PREV.value
-        else:
-            return
-
-        finish_time = time.time()
-        state_records.append(StateRecord(btn_name, finish_time))
-        self.state_record_service.batch_update_states(state_records)
+        return self._publish_switch(*self.agent_context.switch_quick_assist(
+            time.time(), update_state=False, send=self._send_switch))
 
     @guarded_battle_action
-    def switch_by_name(self, agent_name: str) -> None:
-        """
-        根据代理人名称 切换到指定的代理人
-        :param agent_name: 代理人名称
-        :return:
-        """
-        # 切换角色的状态时间应该是按键开始时间
-        start_time = time.time()
-        pos, state_records = self.agent_context.switch_by_agent_name(agent_name, update_time=start_time, update_state=False)
+    def switch_by_name(self, agent_name: str) -> bool:
+        return self._publish_switch(*self.agent_context.switch_by_agent_name(
+            agent_name, update_time=time.time(), update_state=False, send=self._send_switch))
 
-        if pos == 2:
-            self.ctx.controller.switch_next()
-            btn_name = BattleStateEnum.BTN_SWITCH_NEXT.value
-        elif pos == 3:
-            self.ctx.controller.switch_prev()
-            btn_name = BattleStateEnum.BTN_SWITCH_PREV.value
-        else:
+    def _reset_reserves(self):
+        self.reserves_defeated = False
+        self._defeat_seen_at = None
+
+    def _check_reserves(self, screen, screenshot_time):
+        if not both_teammates_defeated(screen):
+            self._reset_reserves()
             return
-
-        finish_time = time.time()
-        state_records.append(StateRecord(btn_name, finish_time))
-        self.state_record_service.batch_update_states(state_records)
+        prior = self._defeat_seen_at
+        if prior is not None and screenshot_time <= prior:
+            return
+        self.reserves_defeated = prior is not None and screenshot_time - prior <= .5
+        self._defeat_seen_at = screenshot_time
 
     def check_battle_state(
         self,
@@ -662,7 +717,9 @@ class AutoBattleContext:
             blocked_buttons = self.match_boss_blocked_buttons(hud_screen, screenshot_time)
         self._update_blocked_button_states(blocked_buttons, screenshot_time)
         in_battle = normal_attack or blocked_buttons[0]
+        self._check_reserves(hud_screen if in_battle else None, screenshot_time)
         self.last_check_in_battle = in_battle
+        self.last_battle_frame_time = screenshot_time
         if in_battle or passive:
             self._chain_since = None
         pending = self.directional_ultimate
@@ -1179,7 +1236,7 @@ class AutoBattleContext:
         if mr is not None:
             self.without_distance_times = 0
             self.with_distance_times += 1
-            self.last_check_distance = distance
+            self.last_check_distance = mr.data
             self._check_distance_interval = 1  # 识别到距离的话 减少识别间隔
         else:
             self.without_distance_times += 1
@@ -1252,6 +1309,7 @@ class AutoBattleContext:
         暂停上下文
         :return:
         """
+        self._reset_reserves()
         self.dodge_context.stop_context()
 
         # Live read-only recognition can initialize areas without any input

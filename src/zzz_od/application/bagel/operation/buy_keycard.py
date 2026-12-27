@@ -12,11 +12,13 @@ from typing import TYPE_CHECKING
 
 from onedragon.base.geometry.point import Point
 from onedragon.base.geometry.rectangle import Rect
+from onedragon.base.operation import dry_run
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.utils import str_utils
 from onedragon.utils.log_utils import log
 
+from ..route.spawn import fresh_spawn_frame
 from .open_compendium import BagelOpenCompendium
 from .operation import BagelOperation
 
@@ -74,14 +76,32 @@ def buy_count_for_capacity(wanted: int, capacity: tuple[int, int] | None) -> int
     Returns:
         实际购买张数。0 表示仓库已满，不能买。读不到空位时只买 1 张。
     """
+    if type(wanted) is not int or wanted <= 0:
+        return 0
     if capacity is None:
         return 1
+    if (not isinstance(capacity, tuple) or len(capacity) != 2
+            or any(type(value) is not int or value < 0 for value in capacity)):
+        return 0
     used, total = capacity
     return max(0, min(wanted, total - used))
 
 
 ORDER_MAX_COUNT: int = 30
 """一个房间一次最多买的张数：兑换确认弹窗里逐次点「+」加量，张数越多越耗时。"""
+
+
+def valid_keycard_orders(orders: Sequence[tuple[str, int]]) -> bool:
+    """单个房间只允许一笔，拒绝空名、零张和布尔值。"""
+    names = set()
+    for name, count in orders:
+        if not isinstance(name, str) or type(count) is not int or count <= 0:
+            return False
+        key = ''.join(name.split())
+        if not key or key in names:
+            return False
+        names.add(key)
+    return bool(names)
 
 
 def plan_keycard_orders(
@@ -100,11 +120,9 @@ def plan_keycard_orders(
     Returns:
         ``(房间, 张数)`` 列表，只含张数大于 0 的房间；空列表表示仓库已满、额度用完或没有要买的房间。
     """
-    if not needs or quota <= 0:
+    if not valid_keycard_orders(needs):
         return []
-    if capacity is None:
-        return [(needs[0][0], 1)]
-    budget = min(max(0, capacity[1] - capacity[0]), quota)
+    budget = buy_count_for_capacity(quota, capacity)
     wanted = [min(count, ORDER_MAX_COUNT) for _room, count in needs]
     got = [0] * len(needs)
     while budget > 0:
@@ -154,9 +172,11 @@ class BagelBuyKeycard(BagelOperation):
         """
         if not orders:
             raise ValueError('没有要买的门禁卡')
+        if not valid_keycard_orders(orders):
+            raise ValueError('门禁卡名称重复、名称或购买张数无效')
         super().__init__(ctx, op_name='贝果-购买门禁卡', timeout_seconds=120 + 60 * (len(orders) - 1))
         self.orders: tuple[tuple[str, int], ...] = tuple(
-            (name, max(1, min(count, ORDER_MAX_COUNT))) for name, count in orders
+            (name, min(count, ORDER_MAX_COUNT)) for name, count in orders
         )
         self.bought: list[tuple[str, int]] = []
         """已确认买到的 ``(房间显示名称, 张数)``。"""
@@ -171,6 +191,8 @@ class BagelBuyKeycard(BagelOperation):
         self._dialog_checks: int = 0
         self._finish_checks: int = 0
         self._exchange_paused: Event = Event()
+        self._selected_at: float | None = None
+        self._confirmed_at: float | None = None
 
     @property
     def room_name(self) -> str:
@@ -194,6 +216,7 @@ class BagelBuyKeycard(BagelOperation):
         self._dialog_checks = 0
         self._finish_checks = 0
         self._exchange_paused.clear()
+        self._selected_at = self._confirmed_at = None
 
     def _on_pause(self, e: ContextEventItem | None = None) -> None:
         """记录暂停并要求重新核对兑换，即使回调到达时已经恢复。"""
@@ -308,6 +331,8 @@ class BagelBuyKeycard(BagelOperation):
         """在商品列表中查找对应房卡；未显示则下滑列表。换房间后先滑回顶部再找。"""
         # 准备打开一笔新的兑换，先前在商品列表里的暂停不影响新弹窗的数量。
         self._exchange_paused.clear()
+        if self._dialog_open():
+            return self.round_fail('选择门禁卡前已有兑换弹窗，未操作')
         if self._scroll_back > 0:
             self._scroll_back -= 1
             # 以 300 像素/s 的速度向下拖拽 500 像素使列表上滑；滑过顶部不影响。
@@ -321,7 +346,13 @@ class BagelBuyKeycard(BagelOperation):
         if rect is not None:
             click_point = Point(rect.center.x, rect.center.y + 40)
             log.info('在商店中找到门禁卡「%s」，文字区域 %s，点击位置 %s', self.room_name, rect, click_point)
-            self.ctx.controller.click(click_point)
+            if not fresh_spawn_frame(self.last_screenshot_time, None):
+                return self.round_fail('门禁卡商品画面无效，未操作')
+            failure = self._click_exchange(click_point)
+            if failure is not None:
+                return failure
+            self._selected_at = self.last_screenshot_time
+            self._confirmed_at = None
             return self.round_success('已点击房卡', wait=0.8)
 
         if self._scroll_count < 4:
@@ -341,28 +372,25 @@ class BagelBuyKeycard(BagelOperation):
     @operation_node(name='兑换确认弹窗', timeout_seconds=20)
     def confirm_exchange(self) -> OperationRoundResult:
         """在兑换确认弹窗中设置数量并点击确认。"""
-        resumed = self._exchange_paused.is_set()
-        current = 1
-        if resumed:
+        if self._confirmed_at is not None or self._selected_at is None:
+            return self.round_fail('缺少本次门禁卡选择记录或已提交兑换，未操作')
+        if self._exchange_paused.is_set():
             # 先清标记再截图。读图期间再次暂停，输入前仍会发现，需要再核对。
             self._exchange_paused.clear()
             time.sleep(0.3)  # 让暂停前最后一次加号刷新到画面。
-            current = self._read_exchange_count()
-            interrupted = self._exchange_interruption()
-            if interrupted is not None:
-                return interrupted
-            if current is None:
-                return self.round_fail('恢复买卡时无法确认目标门禁卡与兑换数量，请核对弹窗')
-            if current > self.count:
-                return self.round_fail(f'恢复买卡时已有 {current} 张，超过目标 {self.count} 张，请核对弹窗')
-            log.info('恢复买卡：已核对「%s」当前 %s 张，目标 %s 张', self.room_name, current, self.count)
         elif not self._dialog_open():
             self._dialog_checks += 1
             if self._dialog_checks > 5:
                 return self.round_fail('未能呼出门禁卡兑换确认弹窗')
             return self.round_wait('等待兑换确认弹窗', wait=0.5)
 
-        log.info('已呼出「%s」兑换确认弹窗，准备购买 %s 张', self.room_name, self.count)
+        current = self._read_exchange_count()
+        interrupted = self._exchange_interruption()
+        if interrupted is not None:
+            return interrupted
+        if current is None or current > self.count:
+            return self.round_fail('未能核实门禁卡名称与兑换数量，未提交兑换')
+        log.info('已核对「%s」当前 %s 张，目标 %s 张', self.room_name, current, self.count)
         clicks_needed = self.count - current
         if clicks_needed > 0:
             log.info('连续点击「+」按钮 %s 次以调整购买数量', clicks_needed)
@@ -375,13 +403,16 @@ class BagelBuyKeycard(BagelOperation):
             if interrupted is not None:
                 return interrupted
             time.sleep(0.3)
-            if resumed and self._read_exchange_count() != self.count:
-                return self._exchange_interruption() or self.round_fail('恢复买卡后未能核对最终兑换数量，请核对弹窗')
+            if self._read_exchange_count() != self.count:
+                return self._exchange_interruption() or self.round_fail('门禁卡最终兑换数量不符，未提交兑换')
 
         # 点击确认购买
+        if dry_run.checkpoint(self, '贝果-兑换门卡'):
+            return self.round_fail('调试演练停止')
         failure = self._click_exchange(CONFIRM_BUTTON_POS)
         if failure is not None:
             return failure
+        self._confirmed_at = self.last_screenshot_time
         log.info('已点击兑换确认按钮')
         return self.round_success('已确认兑换', wait=1.0)
 
@@ -407,8 +438,11 @@ class BagelBuyKeycard(BagelOperation):
         """刷新画面，要求目标房间名完全匹配，商品行与兑换数量栏的张数一致。"""
         if self._exchange_paused.is_set() or not self.ctx.run_context.is_context_running:
             return None
+        previous = self.last_screenshot_time
         self.screenshot()
-        if not self._dialog_open():
+        if (not fresh_spawn_frame(self.last_screenshot_time, previous)
+                or not fresh_spawn_frame(self.last_screenshot_time, self._selected_at)
+                or not self._dialog_open()):
             return None
         item = ''.join(''.join(self._ocr_texts(DIALOG_ITEM_RECT)).split())
         match = re.fullmatch(re.escape(self.room_name) + r'[×xX]([1-9][0-9]*)', item)
@@ -426,11 +460,18 @@ class BagelBuyKeycard(BagelOperation):
 
         「获得」弹窗横在屏幕中间，点弹窗下方空白处 (960,950) 即可关闭。
         """
-        # 处理可能出现的「获得」提示弹窗
-        if any('获得' in text for text in self._ocr_texts(GAIN_TITLE_RECT)):
-            self._gain_seen = True
+        if self._confirmed_at is None:
+            return self.round_fail('缺少本次兑换确认记录，停止购买')
+        if not fresh_spawn_frame(self.last_screenshot_time, self._confirmed_at):
+            return self.round_wait('等待兑换后的新画面', wait=0.3)
+        self._confirmed_at = self.last_screenshot_time
+        if any(text.strip() == '获得' for text in self._ocr_texts(GAIN_TITLE_RECT)):
+            if self._gain_seen:
+                return self.round_wait('等待获得弹窗关闭', wait=0.6)
             log.info('关闭门禁卡获得提示弹窗')
-            self.ctx.controller.click(Point(960, 950))
+            if not self.ctx.controller.click(Point(960, 950)):
+                return self.round_fail('关闭门禁卡获得弹窗失败，停止购买')
+            self._gain_seen = True
             return self.round_wait('等待获得弹窗关闭', wait=0.6)
 
         # 检查兑换确认弹窗是否仍然残留（未成功兑换，如硬币不足）
@@ -443,16 +484,20 @@ class BagelBuyKeycard(BagelOperation):
             return self.round_wait('等待兑换确认弹窗关闭', wait=0.6)
 
         if len(self.bought) <= self._order_index:
-            # 「获得」弹窗已关、兑换弹窗不在：这一笔已买到。没见过「获得」弹窗时多看一帧，防止弹窗晚出现。
-            self._clear_frames += 1
-            if not self._gain_seen and self._clear_frames < 2:
-                return self.round_wait('确认获得弹窗未出现', wait=0.6)
-            self._gain_seen = False
+            if not self._gain_seen:
+                self._clear_frames += 1
+                if self._clear_frames < 5:
+                    return self.round_wait('等待核对门禁卡获得提示', wait=0.6)
+                return self.round_fail('未核实门禁卡获得提示，停止后续购买')
+            if not self._in_shop():
+                return self.round_wait('等待返回门卡专柜', wait=0.5)
             self._clear_frames = 0
             self.bought.append((self.room_name, self.count))
             log.info('已购买「%s」门禁卡 %s 张', self.room_name, self.count)
             if self._order_index + 1 < len(self.orders):
                 self._order_index += 1
+                self._gain_seen = False
+                self._selected_at = self._confirmed_at = None
                 self._dialog_checks = 0
                 self._finish_checks = 0
                 self._scroll_back = self._scroll_count + 1

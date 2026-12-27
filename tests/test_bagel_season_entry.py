@@ -64,6 +64,23 @@ def test_only_observed_onboarding_actions_are_sent(real_ocr, name, button, durat
     assert op.ctx.controller.btn_press.call_count == 1
 
 
+@pytest.mark.parametrize('name', ['bagel-hub-after-guide', 'bagel-season-next'])
+def test_slow_ocr_does_not_resend_intro_action_on_one_frame(real_ocr, monkeypatch, name):
+    op = operation(real_ocr, name)
+    clock = Mock()
+    clock.monotonic.return_value = 100.
+    monkeypatch.setattr(bagel, 'time', clock)
+    op._bagel_guide_started = True
+    op.last_screenshot_time = 99.
+    assert bagel.handle_entry_overlay(op, op.last_screenshot).result == R.WAIT
+    clock.monotonic.return_value += 4.
+    assert bagel.handle_entry_overlay(op, op.last_screenshot).result == R.WAIT
+    assert op.ctx.controller.btn_press.call_count == op._bagel_intro_presses == 1
+    op.last_screenshot_time += 4.
+    assert bagel.handle_entry_overlay(op, op.last_screenshot).result == R.WAIT
+    assert op.ctx.controller.btn_press.call_count == op._bagel_intro_presses == 2
+
+
 def test_unknown_confirmation_and_directly_opened_guide_are_left_untouched(real_ocr):
     op = operation(real_ocr, 'tutorial-details')
     assert bagel.handle_entry_overlay(op, op.last_screenshot) is None

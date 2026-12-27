@@ -16,6 +16,14 @@ def frame():
     return np.zeros((1080, 1920, 3), np.uint8)
 
 
+def test_partially_covered_portal_swords_are_not_an_arrow():
+    from zzz_od.auto_battle.battle_presence import find_enemy_direction_arrow
+    screen = frame()
+    path = Path(__file__).parent / 'fixtures/lost_void/portal_swords.png'
+    screen[170:280, 100:203] = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
+    assert find_enemy_direction_arrow(screen) is None
+
+
 def asset_frame(name):
     root = Path(__file__).resolve().parents[1] / 'assets/template/target_state' / name
     config = yaml.safe_load((root / 'config.yml').read_text(encoding='utf-8'))
@@ -24,6 +32,22 @@ def asset_frame(name):
     screen = frame()
     screen[y:y+image.shape[0], x:x+image.shape[1]] = image
     return screen
+
+
+@pytest.mark.parametrize('name', ['161622-1463', '161623-1469'])
+def test_stunned_enemy_with_damage_text_hiding_left_cap(name):
+    from zzz_od.auto_battle.battle_presence import find_enemy_health_bar
+    path = Path(__file__).parent / 'fixtures' / 'bagel' / f'stunned-{name}.png'
+    rgb = cv2.cvtColor(cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+    screenshot = frame()
+    screenshot[400:500, 800:1120] = rgb
+    panel = find_enemy_health_bar(screenshot)
+    assert panel and panel['seed_kind'] == 'stunned'
+    screenshot[465:500] = 0
+    assert find_enemy_health_bar(screenshot) is None
+    screenshot[400:500, 800:1120] = rgb
+    screenshot[450:460] = 225
+    assert find_enemy_health_bar(screenshot) is None
 
 
 def test_existing_game_assets_provide_enemy_evidence():

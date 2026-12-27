@@ -63,7 +63,10 @@ from zzz_od.game_data.agent import AgentTypeEnum
 from zzz_od.operation.challenge_mission.exit_in_battle import ExitInBattle
 from zzz_od.operation.challenge_mission.restart_in_battle import RestartInBattle
 from zzz_od.operation.zzz_operation import ZOperation
-from zzz_od.application.hollow_zero.lost_void.mission_screen import common_choice, recover_connection, battle_result, failed_grade, single_event_choice, black_story_caption, entry_header, menu_matches, lottery_counts
+from zzz_od.application.hollow_zero.lost_void.mission_screen import (
+    battle_result, black_story_caption, common_choice, entry_header, entry_lei_label, failed_grade,
+    lottery_counts, menu_matches, recover_connection, single_event_choice,
+)
 from src.controls.gamepad import press as pad
 
 
@@ -143,6 +146,7 @@ class LostVoidRunLevel(ZOperation):
         self.boss_pre_battle: bool = self.region_type == LostVoidRegionType.BOSS  # 终结之役正式开战前的交互阶段
 
         self.room_inited_times: int = 0  # 挚交会谈需要初始化两次
+        self.resume_friendly = False
         self.had_been_list: list[str] = []  # 已经访问过的类型 1.5更新后 交互后交互类型的图标不会消失 需要自己过滤
         self.interacted_target_key_list: list[str] = []  # 本层已经交互过的具体对象
         self.repeated_interact_counts: dict[str, int] = {}
@@ -168,7 +172,8 @@ class LostVoidRunLevel(ZOperation):
             self.interact_target = LostVoidInteractTarget(name='战斗后', icon='战斗后', after_battle=True)
             return self.round_success('识别正在交互')
         if self.ctx.lost_void.in_normal_world(self.last_screenshot):
-            self.room_inited_times = 0
+            self.room_inited_times = 2 if getattr(self, 'resume_friendly', False) else 0
+            self.resume_friendly = False
             return self.round_success('大世界')
 
         # 1. 在精英怪后 点击完挑战结果后 加载挚交会谈前 可能会弹出奖励
@@ -267,6 +272,28 @@ class LostVoidRunLevel(ZOperation):
         return (self.ctx.lost_void.is_boss_health_bar_present(self.last_screenshot)
                 or self.ctx.lost_void.check_battle_encounter(self.last_screenshot, self.last_screenshot_time))
 
+    def _lucia_sense(self):
+        """终结之役隐藏血条时只响应觉感术提示。冷却状态的小圆环和普通闪避键均跳过。"""
+        if (self.region_type != LostVoidRegionType.BOSS or self.boss_pre_battle
+                or not getattr(self.ctx.controller, 'background_mode', False)
+                or self.last_screenshot_time < getattr(self, '_sense_until', 0)):
+            return None
+        icon = self.last_screenshot[770:895, 1600:1740]
+        if icon.shape[:2] != (125, 140):
+            return None
+        blue = cv2.inRange(cv2.cvtColor(icon, cv2.COLOR_RGB2HSV), (85, 98, 145), (117, 255, 255))
+        contours, _ = cv2.findContours(blue, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not any(66 <= w <= 82 and 66 <= h <= 82 and abs(x + w/2 - 71) <= 5
+                   and abs(y + h/2 - 58) <= 5 for c in contours for x, y, w, h in [cv2.boundingRect(c)]):
+            return None
+        prompt = self.ctx.ocr.run_ocr_single_line(self.last_screenshot[193:249, 571:1365])
+        if not all(word in prompt for word in ('卢西娅', '本体', '觉感术')):
+            return None
+        if not pad(self.ctx, 'b'):
+            return self.round_retry('觉感术未送达，重新核验提示', wait=.2)
+        self._sense_until = self.last_screenshot_time + 20
+        return self.round_wait('已发送觉感术按键，重新寻找本体', wait=.35)
+
     @node_from(from_name='区域类型初始化', status='非战斗区域')
     @node_from(from_name='准备自动战斗', status='等待战斗信号')
     @node_from(from_name='非战斗画面识别', status=LostVoidDetector.CLASS_DISTANCE)  # 朝白点移动后重新循环
@@ -288,6 +315,12 @@ class LostVoidRunLevel(ZOperation):
                 self.click_challenge_confirm = True
                 return self.round_success(result.status)
 
+            # 转场后先回到场景，再弹出奖励时无需连续等十次失去 HUD。
+            if getattr(self.ctx.controller, 'background_mode', False) and common_choice(self.ctx, self.last_screenshot):
+                self.nothing_times = 0
+                self.interact_target = LostVoidInteractTarget(name='战斗后', icon='战斗后', after_battle=True)
+                return self.round_success('识别正在交互')
+
             self.nothing_times += 1
             if self.nothing_times >= 10:
                 # 有小概率交互入口后 没处理好结束本次RunLevel 重新从等待加载 开始
@@ -305,6 +338,10 @@ class LostVoidRunLevel(ZOperation):
         timeout_start_time = self.attempt_start_time if self.attempt_start_time > 0 else self.operation_start_time
         if self.last_screenshot_time - timeout_start_time >= 600:  # 10分钟超时
             return self.round_fail(Operation.STATUS_TIMEOUT)
+
+        sense = self._lucia_sense()
+        if sense is not None:
+            return sense
 
         # 黄金魔神邦布开战前对话
         if self.boss_pre_battle:
@@ -331,6 +368,7 @@ class LostVoidRunLevel(ZOperation):
                 self.ctx.controller.move_w(press=True, press_time=0.7, release=True)
                 self.ctx.controller.move_d(press=True, press_time=1.4, release=True)
                 log.info('挚交会谈开局向右移动')
+                return self.round_wait('绕开桌子后重新识别', wait=.15)
 
         # A completed shop NPC does not invalidate a shop portal leading to
         # another room. Completed NPCs are filtered by their own names in
@@ -419,7 +457,8 @@ class LostVoidRunLevel(ZOperation):
                 else:
                     interact_type = op_result.data  # 根据显示图标 返回入口类型
                     self.interact_target = LostVoidInteractTarget(name=interact_type, icon=interact_type, is_entry=True)
-                    return self.round_success(LostVoidDetector.CLASS_ENTRY, wait=1)
+                    wait = 0 if getattr(self.ctx.controller, 'background_mode', False) else 1
+                    return self.round_success(LostVoidDetector.CLASS_ENTRY, wait=wait)
             else:
                 return self.round_retry('移动失败')
 
@@ -557,6 +596,7 @@ class LostVoidRunLevel(ZOperation):
     @node_notify(when=NotifyTiming.CURRENT_DONE, detail=True)
     @operation_node(name='下层入口处理')
     def on_entry(self) -> OperationRoundResult:
+        self._entry_requests = 0
         return self.round_success()
 
     @node_from(from_name='非战斗画面识别', status=LostVoidDetector.CLASS_INTERACT)
@@ -567,18 +607,28 @@ class LostVoidRunLevel(ZOperation):
         走到了交互点后 尝试交互
         @return:
         """
+        background = getattr(self.ctx.controller, 'background_mode', False)
+        entry = background and self.interact_target is not None and self.interact_target.is_entry
         result = self.round_by_find_area(self.last_screenshot, '战斗画面', '按键-交互')
 
         if result.is_success:
             if not self.interact_attempted:
                 self.locked_interact_target = None
 
-            if self.locked_interact_target is None:
+            # 非入口层的门图标已经经过目标和距离校验。双 NPC 所在的入口层仍须读名字。
+            direct_entry = entry and self.region_type != LostVoidRegionType.ENTRY and self.interact_target.name
+            if self.locked_interact_target is None and not direct_entry:
                 # 尝试文本识别准备交互的目标 这样会比使用图标更为准确
                 time.sleep(0.5)
                 self.screenshot()  # 重新截图
+                if background and not self.round_by_find_area(self.last_screenshot, '战斗画面', '按键-交互').is_success:
+                    return self.round_retry('交互提示已消失，重新定位', wait=.1)
                 area = self.ctx.screen_loader.get_area('迷失之地-大世界', '区域-交互文本')
                 ocr_result_map = self.ctx.ocr.crop_and_run_ocr(self.last_screenshot, area.rect)
+                if background:
+                    self.screenshot()
+                    if not self.round_by_find_area(self.last_screenshot, '战斗画面', '按键-交互').is_success:
+                        return self.round_retry('目标识别期间交互提示已消失', wait=.1)
                 current_interact_target: LostVoidInteractTarget | None = None
                 current_target_label_x: float | None = None  # 当前瞄准目标名字标签的屏幕x 用于识别其感叹号图标
                 for ocr_result, mrl in ocr_result_map.items():
@@ -589,6 +639,13 @@ class LostVoidRunLevel(ZOperation):
                             # 游戏只给当前瞄准的对象显示「> 名字 <」标签 且标签就在其感叹号正下方
                             current_target_label_x = area.rect.x1 + mrl.max.center.x
                         break
+
+                if background and self.region_type == LostVoidRegionType.ENTRY and current_interact_target is None:
+                    current_target_label_x = entry_lei_label(self.ctx, self.last_screenshot)
+                    if current_target_label_x is not None:
+                        current_interact_target = LostVoidInteractTarget(
+                            LostVoidInteractNPC.LEI.value, '感叹号', is_npc=True)
+                        log.info('入口层已核验蕾的名字和双侧交互标记')
 
                 if current_interact_target is not None:
                     target_key = self.get_interact_target_key(current_interact_target)
@@ -616,8 +673,13 @@ class LostVoidRunLevel(ZOperation):
                 # - 已放弃感叹号(找门)时 朝下层入口图标迈步
                 # 达到上限后直接按键 由武备画面判重退出兜底
                 gave_up_interact = LostVoidDetector.CLASS_INTERACT[5:] in self.had_been_list
+                # 恢复战后选卡会登记“感叹号:未知”或“战斗后:战斗后”，并未接触入口 NPC。
+                visited_npc = bool(self.entry_gear_name_list) or any(
+                    key.startswith('感叹号:') and key != '感叹号:未知'
+                    for key in self.interacted_target_key_list
+                )
                 if (self.region_type == LostVoidRegionType.ENTRY
-                        and (gave_up_interact or len(self.interacted_target_key_list) > 0)):
+                        and (gave_up_interact or visited_npc)):
                     confirmed_entry = current_interact_target is not None and current_interact_target.is_entry
                     fresh_target = (current_interact_target is not None
                                     and not current_interact_target.is_entry
@@ -655,7 +717,14 @@ class LostVoidRunLevel(ZOperation):
                     self.interact_target = current_interact_target
                     self.locked_interact_target = current_interact_target
 
-            self.ctx.controller.interact(press=True, press_time=0.2, release=True)
+            if entry and getattr(self, '_entry_requests', 0) >= 3:
+                self.interact_attempted = False
+                return self.round_fail('交互后仍在入口，重新定位')
+            sent = self.ctx.controller.interact(press=True, press_time=0.2, release=True)
+            if background and sent is False:
+                return self.round_retry('交互按键未送达', wait=.1)
+            if entry:
+                self._entry_requests = getattr(self, '_entry_requests', 0) + 1
             self.interact_attempted = True  # 标记已经尝试过交互
             return self.round_wait('交互', wait=0.5)
 
@@ -665,6 +734,14 @@ class LostVoidRunLevel(ZOperation):
             return self.round_success('交互成功')
 
         self.interact_attempted = False  # 重置状态
+
+        if entry:
+            # 每迈一步重新读提示。连续后退会错过门口短暂出现的交互按钮。
+            if self.node_retry_times >= self.node_max_retry_times:
+                self.stuck_state.stuck_times += 1
+            else:
+                self.ctx.controller.move_s(press=True, press_time=.15, release=True)
+            return self.round_retry('复核入口交互按键', wait=.1)
 
         # 没有交互按钮 可能走过头了 尝试往后走
         self.ctx.controller.move_s(press=True, press_time=0.2, release=True)
@@ -688,6 +765,7 @@ class LostVoidRunLevel(ZOperation):
         return self.round_fail('重复接近已完成的交互对象，无法定位其他目标')
 
     @node_from(from_name='等待加载', status='识别正在交互')
+    @node_from(from_name='非战斗画面识别', status='识别正在交互')
     @node_from(from_name='尝试交互', status='交互成功')
     @node_from(from_name='战斗中', status='识别正在交互')
     @node_from(from_name='交互后处理', status='后续交互')

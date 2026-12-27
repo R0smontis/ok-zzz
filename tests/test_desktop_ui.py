@@ -10,7 +10,7 @@ from unittest.mock import Mock
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -148,6 +148,13 @@ def test_log_batch_follow_scroll_history_and_redaction(desktop):
     view.show()
     model = view.model()
     bar = view.verticalScrollBar()
+    animation = view.scrollDelagate.vScrollBar.ani
+
+    def finish_follow():
+        assert animation.state() == QAbstractAnimation.Running
+        assert animation.duration() == 110
+        animation.setCurrentTime(animation.duration())
+        assert bar.value() == bar.maximum()
 
     def emit(i, level=logging.INFO):
         record = logging.LogRecord('ok', level, __file__, 1, f'进度 {i}', (), None)
@@ -178,15 +185,15 @@ def test_log_batch_follow_scroll_history_and_redaction(desktop):
         emit('末尾')
         view.refresh()
         assert bar.value() < bar.maximum()
-        QTest.qWait(180)
-        assert bar.value() == bar.maximum()
+        finish_follow()
 
         view.setCurrentIndex(model.index(model.rowCount() - 1, 2))
         emit('翻页时有新消息')
         view.refresh()
         QTest.keyClick(view, Qt.Key_PageUp)
         previous = bar.value()
-        QTest.qWait(180)
+        assert animation.state() == QAbstractAnimation.Stopped
+        QApplication.processEvents()
         assert bar.value() == previous < bar.maximum()
         view.scrollToBottom()
 
@@ -196,7 +203,14 @@ def test_log_batch_follow_scroll_history_and_redaction(desktop):
         event = QWheelEvent(QPointF(20, 20), QPointF(20, 20), QPoint(), QPoint(0, 120),
                             Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
         QApplication.sendEvent(view.viewport(), event)
-        QTest.qWait(250)
+        engine = view.scrollDelagate.verticalSmoothScroll.fixedStepScrollEngine
+        assert engine.smoothMoveTimer.isActive()
+        # Drive the real timer signal once per step, even when Windows stalls its event loop.
+        for _ in range(20):
+            if not engine.smoothMoveTimer.isActive():
+                break
+            engine.smoothMoveTimer.timeout.emit()
+        assert not engine.smoothMoveTimer.isActive()
         assert len(set(values)) > 1 and bar.value() < bar.maximum()
         previous = bar.value()
         emit('继续')
@@ -212,7 +226,7 @@ def test_log_batch_follow_scroll_history_and_redaction(desktop):
         view.scrollToBottom()
         emit('最后一条')
         view.refresh()
-        QTest.qWait(180)
+        finish_follow()
         assert model.index(model.rowCount() - 1, 2).data() == '进度 最后一条'
         assert bar.value() == bar.maximum()
     finally:
@@ -245,10 +259,10 @@ def test_task_card_can_reverse_mid_animation_and_preserves_menu_choices(desktop)
     assert 50 < partial < 50 + card.viewLayout.sizeHint().height()
     card.setExpand(False)
     assert card.height() == partial
-    QTest.qWait(210)
+    card.expandAni.setCurrentTime(card.expandAni.duration())
     assert card.height() == 50
     card.setExpand(True)
-    QTest.qWait(210)
+    card.expandAni.setCurrentTime(card.expandAni.duration())
     assert card.height() == 50 + card.viewLayout.sizeHint().height()
     for box in (card.config_widget_by_key['mode'].combo_box,
                 card.config_widget_by_key['route_override'].combo_box):

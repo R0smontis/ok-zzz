@@ -9,6 +9,7 @@ from math import isfinite
 from typing import TYPE_CHECKING
 
 import numpy as np
+from onedragon.base.operation import dry_run
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.utils.log_utils import log
@@ -104,6 +105,8 @@ class BagelCleanWarehouse(BagelOperation):
             return self.round_fail('出售确认已中断')
         if button is None:
             return self.round_retry(f'未识别唯一的{name}按钮', wait=0.5)
+        if name == '出售弹窗确认' and dry_run.checkpoint(self, '贝果-出售'):
+            return self.round_fail('调试演练停止')
         if not self.ctx.controller.click(button):
             return self.round_fail(f'{name}未确认送达，停止并保留现场')
         self.node_clicked = True

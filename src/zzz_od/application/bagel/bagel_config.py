@@ -233,6 +233,28 @@ class BagelConfig(ApplicationConfig):
         return self.mode == MODE_COMBAT
 
     @property
+    def run_combat(self) -> bool:
+        """跑刀开箱遇敌受阻时可交给自动战斗，保留零投资与普通退出流程。"""
+        return self.get('run_combat', False)
+
+    @run_combat.setter
+    def run_combat(self, value: bool) -> None:
+        if type(value) is not bool:
+            raise ValueError('跑刀遇敌战斗必须是布尔值')
+        self.update('run_combat', value)
+
+    @property
+    def extract_combat(self) -> bool:
+        """撤离路线途中遇敌应战，保留当前战备和锚点撤离规则。"""
+        return self.get('extract_combat', False)
+
+    @extract_combat.setter
+    def extract_combat(self, value: bool) -> None:
+        if type(value) is not bool:
+            raise ValueError('撤离途中遇敌应战必须是布尔值')
+        self.update('extract_combat', value)
+
+    @property
     def uses_loadout(self) -> bool:
         """使用撤离/战斗的备战与锚点流程；是否实际换装还取决于预设名称。"""
         return self.mode in LOADOUT_MODES
@@ -981,6 +1003,10 @@ class BagelConfig(ApplicationConfig):
             raise ValueError('keycard_reserve 必须是 0 至 999 的整数')
         if type(self.auto_buy_keycard) is not bool:
             raise ValueError('auto_buy_keycard 必须是布尔值')
+        if type(self.run_combat) is not bool:
+            raise ValueError('跑刀遇敌战斗必须是布尔值')
+        if type(self.extract_combat) is not bool:
+            raise ValueError('撤离途中遇敌应战必须是布尔值')
         if not self.is_rally and self.run_difficulty not in self.map_difficulties:
             raise ValueError(f'{self.map}难度只能是 {"、".join(self.map_difficulties)}')
         if self.uses_loadout and self.map == MAP_BLACKWATER:

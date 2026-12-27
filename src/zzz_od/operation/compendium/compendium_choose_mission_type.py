@@ -205,10 +205,11 @@ class CompendiumChooseMissionType(ZOperation):
     @operation_node(name='确认')
     def confirm(self) -> OperationRoundResult:
         if getattr(self,'_pad_go_sent',False):
-            from src.navigation.menus import menu_words,pad_press
+            from src.navigation.menus import menu_words, pad_press, pad_rejected
             words=menu_words(self,Rect(650,420,1300,750))
             if '确认' in words and any('传送' in w or '前往' in w for w in words):
-                pad_press(self,'a')
+                if pad_press(self, 'a') is False:
+                    return pad_rejected(self, '确认传送')
                 return self.round_retry('手柄确认前往，等待加载',wait=1)
             rows=self.ctx.ocr_service.get_ocr_result_list(image=self.last_screenshot,rect=Rect(1330,440,1650,950))
             if any(str(r.data).replace(' ','')=='前往' for r in rows):

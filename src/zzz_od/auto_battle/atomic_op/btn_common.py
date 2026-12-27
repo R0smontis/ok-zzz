@@ -41,27 +41,72 @@ class BtnRunStatus(IntEnum):
     STOP = 2
 
 
-class AtomicBtnCommon(AtomicOp):
+class TimedButton(AtomicOp):
+    """可复用的按键指令，取消和输入被拒绝时立即结束当前串。"""
+
+    def __init__(self, ctx: AutoBattleContext, op_def: OperationDef, op_name: str, *,
+                 needs_reserve: bool, async_op: bool = False, repeat: int = 1):
+        super().__init__(op_name=op_name, async_op=async_op)
+        self.ctx = ctx
+        self.pre_delay = op_def.pre_delay
+        self.post_delay = op_def.post_delay
+        self.repeat_times = repeat
+        self._needs_reserve = needs_reserve
+        self._status = BtnRunStatus.WAIT
+        self._update_lock = threading.Lock()
+        self._stop_event = threading.Event()
+
+    def _unavailable(self) -> bool:
+        return self._stop_event.is_set() or (
+            self._needs_reserve and getattr(self.ctx, 'reserves_defeated', False) is True
+        )
+
+    def _invoke(self) -> bool | None:
+        raise NotImplementedError
+
+    def execute(self):
+        with self._update_lock:
+            if self._status != BtnRunStatus.WAIT:
+                return
+            self._status = BtnRunStatus.RUNNING
+            self._stop_event.clear()
+        try:
+            for _ in range(self.repeat_times):
+                if self._unavailable():
+                    break
+                if self.pre_delay > 0:
+                    self._stop_event.wait(self.pre_delay)
+                    if self._unavailable():
+                        break
+                if self._invoke() is False:
+                    break
+                if self.post_delay > 0 and not self._unavailable():
+                    self._stop_event.wait(self.post_delay)
+        finally:
+            with self._update_lock:
+                self._status = BtnRunStatus.WAIT
+
+    def stop(self) -> None:
+        with self._update_lock:
+            if self._status == BtnRunStatus.RUNNING:
+                self._status = BtnRunStatus.STOP
+                self._stop_event.set()
+
+
+class AtomicBtnCommon(TimedButton):
 
     def __init__(self, ctx: AutoBattleContext, op_def: OperationDef):
         op_name = op_def.op_name
 
-        self.ctx: AutoBattleContext = ctx
         self.btn_name: str = op_name[op_name.index('-')+1:]
         self.btn_way: BtnWayEnum = BtnWayEnum.from_value(op_def.btn_way)
         self.is_press: bool = self.btn_way == BtnWayEnum.PRESS
         self.press_time: float = op_def.btn_press
         self.is_release: bool = self.btn_way == BtnWayEnum.RELEASE
-        self.repeat_times: int = op_def.btn_repeat_times
-        self.pre_delay: float = op_def.pre_delay
-        self.post_delay: float = op_def.post_delay
-        AtomicOp.__init__(self, op_name=op_name,
-                          async_op=self.is_press and self.press_time is None)
-
-        self._status = BtnRunStatus.WAIT
-        self._update_lock = threading.Lock()
-        self._stop_event = threading.Event()
-        self._method: Callable[[bool, float, bool], None] = None
+        rotates = op_name in (BattleStateEnum.BTN_SWITCH_NEXT.value, BattleStateEnum.BTN_SWITCH_PREV.value)
+        super().__init__(ctx, op_def, op_name, needs_reserve=rotates and not self.is_release,
+                         async_op=self.is_press and self.press_time is None, repeat=op_def.btn_repeat_times)
+        self._method: Callable[..., bool | None]
         if op_name == BattleStateEnum.BTN_DODGE.value:
             self._method = self.ctx.dodge
         elif op_name == BattleStateEnum.BTN_SWITCH_NEXT.value:
@@ -95,34 +140,10 @@ class AtomicBtnCommon(AtomicOp):
         else:
             raise ValueError(f'非法按键 {self.btn_name}')
 
-    def execute(self):
-        with self._update_lock:
-            if self._status != BtnRunStatus.WAIT:
-                return
-            self._status = BtnRunStatus.RUNNING
-            self._stop_event.clear()
-
-        for _i in range(self.repeat_times):
-            if self._status != BtnRunStatus.RUNNING:
-                break
-
-            if self._status == BtnRunStatus.RUNNING and self.pre_delay > 0:
-                self._stop_event.wait(self.pre_delay)
-
-            if self._status == BtnRunStatus.RUNNING:
-                self._method(press=self.is_press, press_time=self.press_time, release=self.is_release)
-
-            if self._status == BtnRunStatus.RUNNING and self.post_delay > 0:
-                self._stop_event.wait(self.post_delay)
-
-        with self._update_lock:
-            self._status = BtnRunStatus.WAIT
+    def _invoke(self) -> bool | None:
+        return self._method(press=self.is_press, press_time=self.press_time, release=self.is_release)
 
     def stop(self) -> None:
-        with self._update_lock:
-            if self._status == BtnRunStatus.RUNNING:
-                self._status = BtnRunStatus.STOP
-                self._stop_event.set()
-
+        super().stop()
         if self.is_press:
             self._method(release=True)

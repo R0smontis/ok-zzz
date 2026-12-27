@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """应用控件说明与模板下拉；不改变底层配置键，兼容已有配置。"""
 from src.tasks.auto_combat_task import list_battle_templates
+from src.tasks.daily_plan import SUIBIAN_LIMITS
 
 OPTION_LABELS = {
     'plan_list': '刷本计划',
@@ -19,10 +20,13 @@ OPTION_LABELS = {
     'restore_charge': '体力恢复方式', 'transport_point': '传送点',
     'run_charge_plan_afterwards': '完成后执行体力计划',
     'dialog_click_interval': '对话点击间隔秒', 'dialog_option': '对话选项',
+    'dialog_gamepad_only': '对话仅用手柄',
     'sleep_after_empty_screen': '空白画面等待秒数', 'story_mode': '剧情处理方式',
     'agent_name_1': '录像店推荐角色一', 'agent_name_2': '录像店推荐角色二',
     'dismantle_abandon': '同时拆解全部弃置盘（含 S 级）', 'dismantle_level': '拆解等级',
     'critical_max_node_idx': '式舆防卫战最大节点', 'exp_grind_mode': '经验刷取模式',
+    'critical_team_1': '第一队预备编队', 'critical_team_2': '第二队预备编队',
+    'critical_team_3': '三间挑战第三队预备编队',
     'daily_loop_count': '每日循环次数', 'loop_interval_seconds': '循环间隔秒',
     'route_list': '路线清单', 'route_retry_action': '路线重试处理',
     'route_retry_times': '路线重试次数', 'ui_disappear_action': '界面消失处理',
@@ -32,16 +36,22 @@ OPTION_LABELS = {
     'key_save': '保存截图快捷键', 'length_second': '保留截图时长秒',
     'mini_map_angle_detect': '检测小地图朝向', 'screenshot_before_key': '保留按键前截图',
     'selected_sign': '每日签到目标', 'adventure_duration': '游历时长',
+    'adventure_dispatch_enabled': '游历收获后派遣',
     'adventure_mission_1': '游历任务一', 'adventure_mission_2': '游历任务二',
     'adventure_mission_3': '游历任务三', 'adventure_mission_4': '游历任务四',
     'auto_manage_enabled': '自动托管', 'craft_drag_times': '制造最大下拉次数',
+    'craft_quantity_limit': '每轮制造上限（0 只收获）', 'sales_restock_enabled': '售卖铺整批上架',
+    'pawnshop_purchase_enabled': '德丰大押购买',
     'boo_box_adventure_price': '邦巢游历最低价格',
     'boo_box_craft_price': '邦巢制造最低价格', 'boo_box_sell_price': '邦巢出售最低价格',
-    'boo_box_purchase_enabled': '邦巢刷新并聘用', 'good_goods_purchase_enabled': '好物铺按最大数量兑换能源插件',
+    'boo_box_purchase_enabled': '邦巢聘用', 'good_goods_purchase_enabled': '好物铺兑换能源插件',
+    'boo_box_refresh_limit': '邦巢每轮付费刷新次数上限',
+    'good_goods_quantity_limit': '好物铺每轮兑换上限',
     'pawnshop_crest_enabled': '云纹徽兑换', 'pawnshop_crest_priority': '云纹徽兑换优先级',
     'pawnshop_crest_unlimited_denny_enabled': '云纹徽兑换不限购丁尼',
     'pawnshop_omnicoin_enabled': '万能币兑换', 'pawnshop_omnicoin_priority': '万能币兑换优先级',
-    'yum_cha_sin': '饮茶仙', 'yum_cha_sin_period_refresh': '饮茶仙定期采办刷新',
+    'yum_cha_sin': '饮茶仙', 'yum_cha_sin_period_refresh': '饮茶仙仅免费刷新',
+    'yum_cha_submit_enabled': '饮茶仙提交采办订单',
     'matrix_team_mode': '矩阵行动编队方式',
     'matrix_agent_1': '主战角色一', 'matrix_agent_2': '主战角色二',
     'matrix_agent_3': '主战角色三',
@@ -57,6 +67,8 @@ OPTION_LABELS = {
     'stop_mode': '定时停止', 'stop_at_time': '停止时刻（HH:MM）', 'max_run_hours': '运行时长（小时）',
     'keycard_room': '房卡房间', 'keycard_reserve': '房卡保留数',
     'auto_buy_keycard': '自动购买房卡', 'buy_keycard_count': '每次购买房卡数',
+    'run_combat': '跑刀开箱受阻时应战',
+    'extract_combat': '撤离途中遇敌应战',
     'route_override': '指定路线',
     'loadout_preset': '预设组合名称',
     'max_loadout_value': '预设装备总价上限',
@@ -188,6 +200,8 @@ def option_schema(app_id, key, *, config=None):
     if key == 'weekly_challenge_start_weekday':
         return choice_schema(range(1, 8), dict(enumerate(
             ['周一', '周二', '周三', '周四', '周五', '周六', '周日'], 1)))
+    if app_id == 'shiyu_defense' and key in ('critical_team_1', 'critical_team_2', 'critical_team_3'):
+        return choice_schema(range(1, 21), {n: f'预备编队 {n}' for n in range(1, 21)})
     if key == 'predefined_team_idx':
         return choice_schema(range(-1, 20), {-1: '不指定预备编队',
                                             **{idx: f'预备编队 {idx + 1}' for idx in range(20)}})
@@ -249,6 +263,9 @@ def configure_app_options(task):
         elif key == 'weekly_challenge_start_weekday':
             description = '从指定星期开始执行每周挑战'
         task.config_description[key] = description
+        if task.app_id == 'suibian_temple' and key in SUIBIAN_LIMITS:
+            task.config_type[key] = dict(SUIBIAN_LIMITS[key])
+            continue
         schema = option_schema(task.app_id, key)
         if schema is None and option.get('choices'):
             schema = choice_schema(option['choices'])
@@ -265,18 +282,32 @@ def configure_app_options(task):
             task.config_description[key] = f'主战第 {key[-1]} 槽；未选择时留空'
         elif key == 'matrix_team_mode':
             task.config_description[key] = '仅矩阵行动生效；按角色一、二、三的顺序组成主战队伍'
+    if task.app_id == 'suibian_temple':
+        for switch, keys in {
+            'adventure_dispatch_enabled': ['adventure_duration', *[
+                key for key in task.default_config if key.startswith('adventure_mission_')]],
+            'boo_box_purchase_enabled': ['boo_box_refresh_limit', 'boo_box_adventure_price',
+                                         'boo_box_craft_price', 'boo_box_sell_price'],
+            'good_goods_purchase_enabled': ['good_goods_quantity_limit'],
+            'pawnshop_purchase_enabled': ['pawnshop_crest_enabled', 'pawnshop_omnicoin_enabled'],
+            'pawnshop_crest_enabled': ['pawnshop_crest_priority', 'pawnshop_crest_unlimited_denny_enabled'],
+            'pawnshop_omnicoin_enabled': ['pawnshop_omnicoin_priority'],
+            'yum_cha_sin': ['yum_cha_submit_enabled', 'yum_cha_sin_period_refresh'],
+        }.items():
+            task.config_type[switch] = {'sub_configs': {True: keys}}
     if task.app_id == 'bagel' and 'record_keys_text' in task.config_type:
         from zzz_od.application.bagel import defs
         task.config_type['mode']['sub_configs'] = {
             defs.MODE_RALLY: ['rally_janus', 'rally_outskirts', 'rally_blackwater', 'keycard_room',
                               'keycard_reserve', 'auto_buy_keycard', 'min_profit', 'target_profit'],
-            defs.MODE_RUN: ['difficulty', 'route_override', 'min_profit', 'target_profit'],
+            defs.MODE_RUN: ['difficulty', 'route_override', 'run_combat', 'min_profit', 'target_profit'],
             defs.MODE_RED: ['difficulty', 'route_override', 'min_profit', 'target_profit'],
             defs.MODE_RECORD: ['difficulty', 'record_keys_text', 'record_overlay_show'],
             defs.MODE_KEYCARD: ['keycard_room', 'keycard_reserve', 'auto_buy_keycard', 'min_profit', 'target_profit'],
             **{mode: ['difficulty', 'loadout_preset', 'max_loadout_value', 'route_override', 'min_profit', 'target_profit']
                for mode in defs.LOADOUT_MODES},
         }
+        task.config_type['mode']['sub_configs'][defs.MODE_EXTRACT].insert(4, 'extract_combat')
         for mode, keys in task.config_type['mode']['sub_configs'].items():
             if mode != defs.MODE_RALLY:
                 keys.insert(0, 'map')

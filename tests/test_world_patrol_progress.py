@@ -48,6 +48,45 @@ def route_results(monkeypatch, *results):
     return factory
 
 
+def test_single_route_trial_isolated_from_daily_progress_and_retries(record, monkeypatch):
+    record.set_routes_per_round(2)
+    record.add_record('a')
+    from pathlib import Path
+    path = Path(record.file_path)
+    previous = path.read_bytes()
+    trial = WorldPatrolRunRecord(instance_idx=1, in_memory=True)
+    assert not trial.finished and not trial.completed_rounds and trial.file_path is None
+    op = app(trial)
+    op._trial_route = 'a'
+    op.config.route_list = 'daily'
+    op.config.daily_loop_count = 4
+    op.config.route_retry_times = 3
+    op.ctx.world_patrol_service = SimpleNamespace(
+        load_data=Mock(), area_list=[object()],
+        get_world_patrol_routes_by_area=Mock(return_value=op.route_list.copy()))
+    assert op.init_world_patrol().is_success
+    assert [r.full_id for r in op.route_list] == ['a'] and trial.total_rounds == 1
+    factory = route_results(monkeypatch, OperationResult(False, '传送失败'))
+    assert op.run_route().result == R.WAIT
+    assert factory.call_count == 1 and op.decide_next_round().is_fail
+    assert op.init_world_patrol().is_success
+    route_results(monkeypatch, OperationResult(True))
+    assert op.run_route().result == R.WAIT
+    assert op.decide_next_round().is_success and trial.completed_rounds == 1
+    assert path.read_bytes() == previous
+    assert record.finished == ['a'] and record.completed_rounds == 0
+
+
+@pytest.mark.parametrize('ids', [[], ['b'], ['a', 'a']])
+def test_single_route_rejects_missing_or_ambiguous_target(record, ids):
+    op = app(record)
+    op._trial_route = 'a'
+    op.ctx.world_patrol_service = SimpleNamespace(
+        load_data=Mock(), area_list=[object()],
+        get_world_patrol_routes_by_area=Mock(return_value=[SimpleNamespace(full_id=i) for i in ids]))
+    assert op.init_world_patrol().is_fail
+
+
 def test_partial_round_is_failed_and_keeps_finished_routes(record):
     op = app(record)
     record.add_record('a')
@@ -156,6 +195,29 @@ def test_repeated_init_does_not_duplicate_routes_or_keep_failure_counters(record
         assert len(op.route_list) == 2 and op.route_idx == 0 and not op.failed_routes
 
 
+def test_restart_between_rounds_does_not_reuse_previous_successes(record, monkeypatch):
+    op = app(record)
+    record.total_rounds = 2
+    record.round_start_time = 0
+    for route in op.route_list:
+        record.add_record(route.full_id)
+    assert op.decide_next_round().status == '进入轮间等待'
+    fresh = WorldPatrolRunRecord(instance_idx=1)
+    restart = app(fresh)
+    restart.config.daily_loop_count = 2
+    restart.ctx.world_patrol_service = SimpleNamespace(
+        load_data=Mock(), area_list=[object()],
+        get_world_patrol_routes_by_area=Mock(return_value=restart.route_list.copy()))
+    assert restart.init_world_patrol().is_success
+    assert fresh.current_round == 2 and fresh.finished == []
+    route_results(monkeypatch, OperationResult(True))
+    restart.run_route()
+    assert fresh.finished == ['a']
+    assert restart.init_world_patrol().is_success
+    assert fresh.finished == ['a'] and fresh.completed_rounds == 1
+    assert restart.decide_next_round().is_fail
+
+
 def test_empty_selection_is_not_reported_as_completed(record):
     op = app(record)
     op.ctx.world_patrol_service = SimpleNamespace(load_data=Mock(), area_list=[])
@@ -254,3 +316,45 @@ def test_pre_start_battle_is_time_bounded(monkeypatch):
     op.last_screenshot_time = module.WorldPatrolRunRoute.PRE_BATTLE_SECONDS + 1
     result = op.battle_before_start()
     assert result.is_fail and result.status.startswith(module.WorldPatrolRunRoute.STATUS_STUCK_IN_BATTLE)
+
+
+def test_missing_area_only_cached_after_complete_sweep(record, monkeypatch):
+    op = app(record)
+    for route in op.route_list:
+        route.tp_area = SimpleNamespace(full_id='rough_machining_center')
+    status = '从首项到末项未找到地图区域：[空洞]粗加工中心'
+    factory = route_results(monkeypatch, OperationResult(False, status, data={'area_list_exhausted': '粗加工中心'}))
+    assert op.run_route().result == R.WAIT
+    assert op.run_route().result == R.WAIT
+    assert op.failed_routes == {'a': status, 'b': status}
+    assert factory.call_count == 1 and not record.finished
+    op.prepare_next_round()
+    assert not op._unavailable_areas
+
+
+def test_transient_map_error_rechecks_same_area(record, monkeypatch):
+    op = app(record)
+    for route in op.route_list:
+        route.tp_area = SimpleNamespace(full_id='rough_machining_center')
+    factory = route_results(monkeypatch, OperationResult(False, '后台区域切换未生效'), OperationResult(True))
+    op.run_route()
+    op.run_route()
+    assert factory.call_count == 2 and record.finished == ['b']
+
+
+def test_long_patrol_battle_exits_and_releases_inputs(monkeypatch):
+    import time
+    from zzz_od.application.world_patrol.operation import world_patrol_run_route as module
+    op = operation(module.WorldPatrolRunRoute)
+    op._current_node = module.WorldPatrolRunRoute.auto_battle.operation_node_annotation
+    op._current_node_start_time = time.time() - 301
+    op.in_battle = True
+    op.ctx.auto_battle_context = Mock()
+    op.ctx.controller.stop_moving_forward = Mock()
+    monkeypatch.setattr(module.ZOperation, 'after_operation_done', lambda *_: None)
+    result = op._execute_one_round()
+    assert result.is_fail and result.status == op.STATUS_TIMEOUT
+    op.after_operation_done(OperationResult(False, result.status))
+    assert not op.in_battle
+    op.ctx.auto_battle_context.stop_auto_battle.assert_called_once()
+    op.ctx.controller.stop_moving_forward.assert_called_once()

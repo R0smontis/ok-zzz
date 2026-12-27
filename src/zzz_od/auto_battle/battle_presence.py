@@ -16,6 +16,7 @@ from src.desktop.preview_matches import match_session, record_match
 _KERNEL_1X3 = np.ones((1, 3), np.uint8)
 _KERNEL_1X7 = np.ones((1, 7), np.uint8)
 _KERNEL_1X13 = np.ones((1, 13), np.uint8)
+_KERNEL_3X3 = np.ones((3, 3), np.uint8)
 _KERNEL_5X5 = np.ones((5, 5), np.uint8)
 _PANEL_KERNELS = {3: _KERNEL_1X3, 7: _KERNEL_1X7}
 # 方向箭头外围条带（含 >=80px 连通笔画余量），跳过画面中央和右上角目标框以减少像素转换
@@ -62,6 +63,30 @@ def align_combat_hud(screen, source_size, regions=None):
         cv2.warpAffine(screen, matrix, (w, h), dst=aligned[y:y+h, x:x+w],
                        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
     return aligned
+
+
+@lru_cache(maxsize=1)
+def _defeated_agent_template():
+    from onedragon.utils import os_utils
+    image = _imread_bgr(os_utils.get_path_under_work_dir('assets', 'template', 'battle', 'agent_dead', 'raw.png'))
+    return None if image is None else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+
+
+def both_teammates_defeated(screen):
+    """三人队两个后场位置同时出现 404 ERROR，低血量和单人阵亡仍可切换。"""
+    if not isinstance(screen, np.ndarray) or screen.shape != (1080, 1920, 3):
+        return False
+    for x in (830, 648):
+        # 正常血条/能量条直接排除，避免在常规战斗逐帧跑模板。
+        if screen[48:82, x+8:x+90].max() > 100:
+            return False
+        template = _defeated_agent_template()
+        if template is None:
+            return False
+        panel = cv2.cvtColor(screen[40:87, x:x+100], cv2.COLOR_RGB2GRAY)
+        if cv2.matchTemplate(panel, template, cv2.TM_CCOEFF_NORMED).max() < .78:
+            return False
+    return True
 
 
 @lru_cache(maxsize=1)
@@ -187,16 +212,42 @@ def has_target_reticle(screen):
     return False
 
 
-def find_enemy_health_bar(screen):
-    # Boss HUD: green health with a dark outline, in the asset's top-right ROI.
+def find_boss_health_bar(screen):
+    """右上角首领血条。部分关卡的生命槽和右侧竖直段连成一个轮廓。"""
+    if screen is None or screen.shape[:2] != (1080, 1920):
+        return None
     boss = screen[25:100, 1050:1888]
     hsv = cv2.cvtColor(boss, cv2.COLOR_RGB2HSV)
     green = cv2.inRange(hsv, (35, 90, 90), (90, 255, 255))
+    # 旧都列车的末端下沿比主槽低 17 像素。用两条黑色分隔线和主槽
+    # 交叉核验。残血时主槽大部分为灰色，末端仍保留绿色。
+    # 矩阵行动的首领残血时只剩最右侧的窄条，必须同时看到下方的失衡槽。
+    solid_end = cv2.countNonZero(green[29:52, 610:645]) >= 23 * 35 * .85
+    narrow_end = (cv2.countNonZero(green[29:52, 625:651]) >= 23 * 26 * .50
+                  and np.mean(np.max(boss[44:52, 523:572], axis=2) > 135) >= .85)
+    if solid_end or narrow_end:
+        borders = boss[[23, 40, 57], 120:575]
+        track = boss[30:35, 120:575]
+        if (np.all(np.mean(np.max(borders, axis=2) < 60, axis=1) >= .88)
+                and np.mean(np.max(track, axis=2) > 40) >= .88):
+            return {'panel_kind': 'boss', 'rect': [1141, 51, 571, 29]}
     for x, y, w, h in _bars(green, 70, 16):
         if y > 0 and y+h < boss.shape[0]:
             edges = np.concatenate((boss[y-1, x:x+w], boss[y+h, x:x+w]))
             if np.mean(np.max(edges, axis=1) < 100) >= 0.7:
                 return {'panel_kind': 'boss', 'rect': [1050+x, 25+y, w, h]}
+    return None
+
+
+def find_enemy_health_bar(screen):
+    boss = find_boss_health_bar(screen)
+    if boss is not None:
+        return boss
+    return find_world_health_bar(screen)
+
+
+def find_world_health_bar(screen):
+    """只读取场内目标，忽略固定在右上角的区域状态条。"""
     # Use the left cap, stepped divider and two rows inside the panel. The
     # attribute badge is deliberately outside this template and is never read.
     # Correlation tolerates the panel's transparency/brightness changing with
@@ -240,6 +291,32 @@ def find_enemy_health_bar(screen):
         panel = _find_world_panel(hsv, contours, seed_kind, shapes=_filled_health_shapes(), threshold=.84)
         if panel is not None:
             return panel
+    return _find_stunned_panel(hsv, health_contours)
+
+
+def _find_stunned_panel(hsv, contours):
+    """伤害数字遮住左端时，核实失衡条右侧的黄绿渐变、黑框、灰槽和下方倍率。"""
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if not (4 <= h <= 10 and 7 * h <= w <= 260):
+            continue
+        end = x + w
+        if end < 9 * h or y < h or y + 7 * h > hsv.shape[0] or end + 7 * h > hsv.shape[1]:
+            continue
+        band = hsv[y+h//2, end-5*h:end-h]
+        if not (34 <= np.median(band[:, 0]) <= 49 and np.min(band[:, 2]) >= 185):
+            continue
+        # 绿色上沿与下方分隔线为黑色，第二行是灰槽，避免把绿色景物和黄色浮字当敌人。
+        strip = hsv[:, end-5*h:end-h, 2]
+        border, divider, trough = (np.median(strip[y+offset]) for offset in (-2, h+2, 2*h))
+        if max(border, divider) >= 60 or not (55 <= trough <= 110 and trough > divider + 18):
+            continue
+        label = hsv[y+2*h:y+7*h, end-9*h:end+7*h]
+        gold = cv2.inRange(label, (12, 130, 140), (38, 255, 255))
+        lx, ly, lw, lh = cv2.boundingRect(gold)
+        if (7*h <= lw <= 14*h and 1.4*h <= lh <= 3.6*h and .4*h <= ly <= 2.7*h
+                and lx <= 5*h and .22 <= cv2.countNonZero(gold) / (lw * lh) <= .78):
+            return {'panel_kind': 'world', 'seed_kind': 'stunned', 'rect': [90+x, 180+y, w, h]}
     return None
 
 
@@ -323,6 +400,56 @@ def has_enemy_health_bar(screen):
     return find_enemy_health_bar(screen) is not None
 
 
+def _find_flashing_arrow(hsv, bx, by):
+    """橙红色受击箭头，尖端偏橙，底边偏红，外圈为深色。"""
+    warm = cv2.inRange(hsv, (0, 100, 112), (20, 255, 255))
+    warm |= cv2.inRange(hsv, (174, 100, 112), (179, 255, 255))
+    contours, _ = cv2.findContours(warm, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if not (12 <= min(w, h) and 24 <= max(w, h) <= 40):
+            continue
+        if x < 5 or y < 5 or x + w + 5 > hsv.shape[1] or y + h + 5 > hsv.shape[0]:
+            continue
+        if not .38 <= cv2.contourArea(contour) / (w * h) <= .65:
+            continue
+        vertices = cv2.approxPolyDP(contour, .07 * cv2.arcLength(contour, True), True).reshape(-1, 2)
+        if len(vertices) != 3:
+            continue
+        # 等腰三角形的短边是底边。判断从底边中点到尖端的方向，排除指向屏幕内的标记。
+        lengths = np.linalg.norm(vertices - np.roll(vertices, 1, axis=0), axis=1)
+        i = int(np.argmin(lengths))
+        short, middle, long = sorted(lengths)
+        if not .30 <= short / long <= .83 or middle < .76 * long:
+            continue
+        base = (vertices[i - 1] + vertices[i]) * .5
+        ray = vertices[(i + 1) % 3] - base
+        radial = np.array([bx + x + w * .5 - 960, by + y + h * .5 - 610])
+        if ray @ radial < .64 * np.linalg.norm(ray) * np.linalg.norm(radial):
+            continue
+        sy, sx = y - 5, x - 5
+        tile = hsv[sy:y + h + 5, sx:x + w + 5]
+        shape = np.zeros(tile.shape[:2], np.uint8)
+        cv2.drawContours(shape, [contour], -1, 255, -1, offset=(-sx, -sy))
+        edge = cv2.dilate(shape, _KERNEL_5X5, iterations=2) > cv2.dilate(shape, _KERNEL_3X3)
+        border = tile[edge]
+        dark = border[:, 2] < 100
+        blue = (border[:, 0] >= 80) & (border[:, 0] <= 150)
+        if np.mean(dark) < .72 or np.mean(dark & blue) < .32:
+            continue
+        # 伤害数字也有红橙渐变，要求颜色按照底边到箭头尖端的方向连续变化。
+        ys, xs = np.nonzero(shape)
+        hue = tile[ys, xs, 0]
+        red = (hue < 8) | (hue >= 174)
+        orange = (hue >= 10) & (hue <= 20)
+        if min(np.count_nonzero(red), np.count_nonzero(orange)) < .12 * len(hue):
+            continue
+        along = (xs * ray[0] + ys * ray[1]) / (ray @ ray)
+        if along[orange].mean() - along[red].mean() >= .30:
+            return {'rect': [bx + x, by + y, w, h], 'confidence': 'gradient'}
+    return None
+
+
 def find_enemy_direction_arrow(screen):
     """Peripheral red triangular enemy indicators, excluding objective/HUD zones.
 
@@ -382,6 +509,10 @@ def find_enemy_direction_arrow(screen):
             x0, y0, x1, y1 = max(0, lx - 3), max(0, ly - 3), min(band_w, lx + w + 3), min(band_h, ly + h + 3)
             shape = np.zeros((y1 - y0, x1 - x0), np.uint8)
             cv2.drawContours(shape, [contour - np.array([[[x0, y0]]])], -1, 255, -1)
+            # 遮住上沿的交叉剑图标，三角轮廓的包围框内仍有另一把剑的红色笔画。
+            inside = shape[ly-y0:ly-y0+h, lx-x0:lx-x0+w]
+            if cv2.countNonZero(red[ly:ly+h, lx:lx+w] & ~inside) > .12 * w * h:
+                continue
             edge = cv2.dilate(shape, _KERNEL_5X5) > shape
             if np.mean(hsv[y0:y1, x0:x1, 2][edge] < 100) < .65:
                 continue
@@ -395,7 +526,9 @@ def find_enemy_direction_arrow(screen):
                     or np.dot(tip, direction) / max(np.linalg.norm(tip), 1) < .85):
                 continue
             return {'rect': [x, y_abs, w, h], 'confidence': 'geometry'}
-    return None
+    # 背后受击箭头闪烁时只有底部保留红色，形状比常规红色箭头窄。
+    bottom = cv2.cvtColor(screen[690:920, 240:1680], cv2.COLOR_RGB2HSV)
+    return _find_flashing_arrow(bottom, 240, 690)
 
 
 def has_directional_ultimate_wheel(screen, source_size=(1920, 1080)):

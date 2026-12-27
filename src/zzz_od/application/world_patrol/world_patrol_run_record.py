@@ -8,13 +8,14 @@ from onedragon.base.operation.application_run_record import AppRunRecord
 
 class WorldPatrolRunRecord(AppRunRecord):
 
-    def __init__(self, instance_idx: int | None = None, game_refresh_hour_offset: int = 0):
+    def __init__(self, instance_idx: int | None = None, game_refresh_hour_offset: int = 0, *,
+                 in_memory: bool = False):
         self.finished: list[str] = []
         self.time_cost: dict[str, list[float]] = {}
         self.completed_rounds: int = 0
         self.routes_per_round: int = 0
         AppRunRecord.__init__(self, 'world_patrol', instance_idx=instance_idx,
-                              game_refresh_hour_offset=game_refresh_hour_offset)
+                              game_refresh_hour_offset=game_refresh_hour_offset, in_memory=in_memory)
         self.finished = self.get('finished', [])
         self.completed_rounds = self.get('completed_rounds', 0)
         self.routes_per_round = self.get('routes_per_round', 0)
@@ -26,6 +27,10 @@ class WorldPatrolRunRecord(AppRunRecord):
         self.round_wait_seconds: float = 0.0
         self.round_wait_start_time: float | None = None
         self._migrate_completion_record()
+        # 旧版的成功记录保留了上一轮的路线名，失败或中断记录优先续跑。
+        if (self.get('finished_round') is None and self.run_status == AppRunRecord.STATUS_SUCCESS
+                and self.completed_rounds > 0 and self.finished):
+            self.update('finished_round', self.completed_rounds)
 
     def _migrate_completion_record(self) -> None:
         """旧版本把遍历结束误记为完成轮次；有明确缺项的最后一轮必须恢复为可续跑。"""
@@ -50,6 +55,7 @@ class WorldPatrolRunRecord(AppRunRecord):
         self.completed_rounds = 0
         self.update('finished', self.finished, False)
         self.update('completed_rounds', self.completed_rounds, False)
+        self.update('finished_round', 1, False)
         self.save()
 
     def reset_round_timing(self) -> None:
@@ -62,13 +68,17 @@ class WorldPatrolRunRecord(AppRunRecord):
         """清空当日已完成路线列表，不影响其他记录字段。"""
         self.finished = []
         self.update('finished', self.finished, False)
+        self.update('finished_round', self.completed_rounds + 1, False)
         self.save()
 
     def inc_completed_rounds(self) -> None:
         """当日已完成轮数 +1，下次启动据此决定从第几轮继续。"""
         if self.routes_per_round <= 0 or len(set(self.finished)) < self.routes_per_round:
             raise ValueError('路线未全部完成，不能计入完成轮次')
+        if self.get('finished_round') == self.completed_rounds:
+            raise ValueError('该轮已完成，不能重复计入完成轮次')
         self.completed_rounds += 1
+        self.update('finished_round', self.completed_rounds, False)
         self.update('completed_rounds', self.completed_rounds, False)
         self.save()
 
@@ -79,6 +89,7 @@ class WorldPatrolRunRecord(AppRunRecord):
         self.save()
 
     def add_record(self, route_id: str):
+        self.update('finished_round', self.completed_rounds + 1, False)
         if route_id not in self.finished:
             self.finished.append(route_id)
         if route_id not in self.time_cost:

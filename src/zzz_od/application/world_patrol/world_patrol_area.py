@@ -59,8 +59,10 @@ class WorldPatrolLargeMapIcon:
             template_id: str,
             lm_pos: list[int],
             tp_pos: list[int] | None,
+            walk_from: dict | None = None,
     ):
         self.icon_name: str = icon_name
+        self.walk_from = walk_from
         self.template_id: str = template_id
         self.lm_pos: Point = Point(lm_pos[0], lm_pos[1])  # 图标中心点在大地图上的坐标
         self.tp_pos: Point = self.lm_pos if tp_pos is None else Point(tp_pos[0], tp_pos[1])  # 传送落地后的坐标
@@ -71,6 +73,7 @@ class WorldPatrolLargeMapIcon:
             'template_id': self.template_id,
             'lm_pos': [self.lm_pos.x, self.lm_pos.y],
             'tp_pos': [self.tp_pos.x, self.tp_pos.y],
+            **({'walk_from': self.walk_from} if self.walk_from is not None else {}),
         }
 
 

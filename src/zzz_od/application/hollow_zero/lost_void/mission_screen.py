@@ -17,6 +17,33 @@ DETAIL_TITLE = Rect(700, 120, 1820, 300)
 DETAIL_ACTIONS = Rect(1250, 970, 1860, 1070)
 
 
+def interaction_pair(detector, frame):
+    """记录两个感叹号的相对位置。中止移动后镜头会自动回正。"""
+    if frame is None:
+        return None
+    marks = sorted((box for box in frame.results if box.detect_class.class_name == detector.CLASS_INTERACT),
+                   key=lambda box: box.x1)
+    if len(marks) != 2:
+        return None
+    left, right = marks
+    return [int(right.x1 - left.x1), int(right.y1 - left.y1), int(left.height), int(right.height)]
+
+
+def same_friendly_room(saved, mission, detector, screen, now):
+    """仅恢复同次任务刚刚中断的挚交会谈，拒绝旧局或位置不符的提示。"""
+    if not isinstance(saved, dict) or saved.get('mission') != mission:
+        return False
+    at, pair = saved.get('at'), saved.get('pair')
+    if not isinstance(at, (int, float)) or not 0 <= now - at <= 900:
+        return False
+    if (not isinstance(pair, list) or len(pair) != 4 or any(type(n) is not int for n in pair)
+            or not 100 <= pair[0] <= 1800 or min(pair[2:]) < 20):
+        return False
+    actual = interaction_pair(detector, detector.run(screen))
+    return actual is not None and all(abs(a-b) <= limit for a, b, limit in
+                                      zip(actual, pair, (pair[0] * .35, 22, 10, 10)))
+
+
 def lottery_counts(ctx, screen):
     """Recognize the controller lottery menu from its preview and counted start button."""
     service = getattr(ctx, 'ocr_service', None)
@@ -141,7 +168,9 @@ def dialogue_visible(ctx, screen):
     matches = service.get_ocr_result_list(image=screen, rect=Rect(390,790,1540,1050))
     if not isinstance(matches, (list, tuple)):
         return False
-    name = any(790 < m.center.y < 850 and 1 <= len(str(m.data).strip()) <= 12
+    # 路径迭换页的地图“！”和右侧“定位卡-理财”恰好也在这两行。
+    name = any(790 < m.center.y < 850 and 760 <= getattr(m.center, 'x', 960) <= 1160
+               and 1 <= len(str(m.data).strip()) <= 12 and any(c.isalnum() for c in str(m.data))
                and str(m.data).strip() not in ('确定','返回','详情') for m in matches)
     content = any(860 < m.center.y < 990 and len(str(m.data).strip()) >= 5 for m in matches)
     return name and content
@@ -177,29 +206,85 @@ def focused_card(screen, excluded_centers=()):
     return candidates[0] if len(candidates) == 1 else None
 
 
+def normalize_choice_title(text: str) -> str:
+    """仅在完整的鸣徽选取标题中修复实机 OCR 错字，保留选择数量。"""
+    text = text.replace(' ', '').replace('　', '')
+    match = re.fullmatch(r'请选择([12一二两])枚[鸣吗]徽', text)
+    if not match:
+        return text
+    count = '1' if match[1] in ('1', '一') else '2'
+    return f'请选择{count}枚鸣徽'
+
+
+def entry_lei_label(ctx, screen):
+    """入口的蕾只有一个字，需同时核验近距离感叹号、名字和左右浮动的箭头。"""
+    detector = getattr(ctx.lost_void, 'detector', None)
+    loader = getattr(ctx, 'template_loader', None)
+    if detector is None or loader is None or not isinstance(screen, np.ndarray):
+        return None
+    template = loader.get_template('lost_void', 'entry_lei')
+    raw = getattr(template, 'raw', None)
+    if not isinstance(raw, np.ndarray) or raw.shape[:2] != (25, 93):
+        return None
+    ref = cv2.cvtColor(raw, cv2.COLOR_RGB2GRAY)
+    matches = []
+    for mark in detector.run(screen).results:
+        if (mark.detect_class.class_name != detector.CLASS_INTERACT
+                or min(mark.width, mark.height) < 70):
+            continue
+        x, y = int((mark.x1 + mark.x2) / 2), int(mark.y2)
+        region = screen[y+20:y+65, max(x-58, 0):x+58]
+        if region.shape[:2] != (45, 116):
+            continue
+        gray = cv2.cvtColor(region, cv2.COLOR_RGB2GRAY)
+        points = []
+        for zone, glyph, minimum in ((gray[:, :47], ref[:, :22], .70),
+                                     (gray[:, 37:79], ref[:, 34:59], .80),
+                                     (gray[:, 69:], ref[:, -22:], .70)):
+            _, score, _, point = cv2.minMaxLoc(cv2.matchTemplate(zone, glyph, cv2.TM_CCOEFF_NORMED))
+            if score < minimum:
+                break
+            points.append(point[1])
+        if len(points) == 3 and max(points) - min(points) <= 3:
+            matches.append(x)
+    return matches[0] if len(matches) == 1 else None
+
+
 def common_choice(ctx, screen):
     """Verify controller selection/reward layouts independently of the TAB template."""
     service = getattr(ctx, 'ocr_service', None)
     if service is None or not isinstance(screen, np.ndarray):
         return False
-    rows = service.get_ocr_result_list(image=screen, rect=Rect(380,130,1540,990))
+    # 四选二的最外两张卡在 x=180..520 与 x=1400..1740。
+    rows = service.get_ocr_result_list(image=screen, rect=Rect(140,130,1790,990))
     if not isinstance(rows, (list, tuple)):
         return False
     words = [(str(row.data).replace(' ', ''), row.center) for row in rows
              if getattr(row, 'center', None) is not None and hasattr(row.center, 'x')]
-    titles = [text for text,p in words if 140 < p.y < 230]
+    titles = [normalize_choice_title(text) for text,p in words if 140 < p.y < 230]
     selection = any(re.fullmatch(r'请选择[123一二三两](项|张卡牌|枚鸣徽|个武备)', text) for text in titles)
     reward = any(text in ('获得武备','武备已升级','获得战利品') for text in titles)
     if not (selection or reward):
         return False
-    if not any(re.fullmatch(r'确定(?:[（(]?[123]/[123][）)]?)?', text) and 750 < p.x < 1200
-               and 750 < p.y < 990 for text,p in words):
+    confirms = [text for text, p in words if 750 < p.x < 1200 and 750 < p.y < 990]
+    if '请选择2枚鸣徽' in titles:
+        if not any(re.fullmatch(r'确定[（(]?[012]/2[）)]?', text) for text in confirms):
+            return False
+    elif not any(re.fullmatch(r'确定(?:[（(]?[123]/[123][）)]?)?', text) for text in confirms):
         return False
     focus = focused_card(screen) if selection else None
     if selection and focus is None:
         return False
     def aligned(point):
         return not selection or focus.x1 < point.x < focus.x2
+    footer = any('HOLLOW' in text.upper() and 700 < p.y < 760 and aligned(p) for text,p in words)
+    if any(text in ('请选择1枚鸣徽', '请选择2枚鸣徽') for text in titles):
+        # 三张鸣徽的名称位于说明栏首行，卡底显示持有数量。两者须在同一焦点框内。
+        named = any(re.fullmatch(r'[\[【].+?[\]】].+', text) and 500 < p.y < 550 and aligned(p)
+                    for text, p in words)
+        owned = any(text == '同类持有' and 680 < p.y < 740 and aligned(p) for text, p in words)
+        if named and (owned or footer):
+            return True
     # Stylized A is read as N on the actual shop upgrade receipt.
     gear = any(text.upper() in ('GEAR', 'GENR') and 730 < p.y < 850 and aligned(p) for text,p in words)
     gear_name = any(re.match(r'[\[【].+?[\]】].+', text) and 410 < p.y < 475 and aligned(p) for text,p in words)
@@ -207,7 +292,6 @@ def common_choice(ctx, screen):
     resonium = any(text.upper().startswith('RESON') and 250 < p.y < 350 and aligned(p) for text,p in words)
     name_top, name_bottom = (540, 610) if resonium else (475, 555)
     card_name = any(len(text) >= 2 and name_top < p.y < name_bottom and aligned(p) for text,p in words)
-    footer = any('HOLLOW' in text.upper() and 700 < p.y < 760 and aligned(p) for text,p in words)
     return (gear and gear_name) or (card and card_name and (reward or footer))
 
 

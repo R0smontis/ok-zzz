@@ -35,6 +35,7 @@ class LifeOnLineApp(ZApplication):
     STATUS_TIMES_FINISHED: ClassVar[str] = '完成指定次数'
     STATUS_CONTINUE: ClassVar[str] = '继续'
     STATUS_CONTINUE_OVER_NIGHT: ClassVar[str] = '过夜后继续'
+    STATUS_HDD_READY: ClassVar[str] = '已在HDD章节页'
 
 
     def __init__(self, ctx: ZContext):
@@ -56,7 +57,23 @@ class LifeOnLineApp(ZApplication):
         self.is_over_night: bool = False  # 本次结束是否过夜了
         self.chosen_team: bool = False  # 是否已经选择过配队了
 
-    @operation_node(name='传送', is_start_node=True)
+    @operation_node(name='检查当日次数', is_start_node=True, node_max_retry_times=15)
+    def check_daily_limit(self) -> OperationRoundResult:
+        # Application.handle_init 已按游戏刷新时间更新运行记录。
+        if self.run_record.is_finished_by_times():
+            return self.round_success(self.STATUS_TIMES_FINISHED)
+        if getattr(self.ctx.controller, 'background_mode', False):
+            from src.navigation.hdd import fairy_notice_step, hdd_state
+            notice = fairy_notice_step(self, self.last_screenshot)
+            if notice is not None:
+                return notice
+            state = hdd_state(self, self.last_screenshot)
+            if state and state['page'] in ('hub', 'chapters'):
+                return self.round_success(self.STATUS_HDD_READY)
+        return self.round_success(self.STATUS_CONTINUE)
+
+    @node_from(from_name='检查当日次数', status=STATUS_CONTINUE)
+    @operation_node(name='传送')
     def tp(self) -> OperationRoundResult:
         op = Transport(self.ctx, '录像店', 'HDD')
         return self.round_by_op_result(op.execute())
@@ -86,8 +103,10 @@ class LifeOnLineApp(ZApplication):
             requests = getattr(self, '_hdd_interact_requests', 0)
             if requests >= 3:
                 return self.round_fail('手柄HDD交互未生效')
+            if self.gamepad_interrupted or self.ctx.controller.interact(
+                    press=True, press_time=.2, release=True) is False:
+                return self.round_retry('HDD交互受阻，重新核验画面', wait=.25)
             self._hdd_interact_requests = requests + 1
-            self.ctx.controller.interact(press=True, press_time=.2, release=True)
             return self.round_wait('手柄交互HDD，等待实际界面', wait=2)
         result = self.round_by_find_area(self.last_screenshot, 'HDD', '街区')
         if result.is_success:
@@ -98,6 +117,7 @@ class LifeOnLineApp(ZApplication):
 
         return self.round_wait()
 
+    @node_from(from_name='检查当日次数', status=STATUS_HDD_READY)
     @node_from(from_name='交互')
     @node_from(from_name='检查运行次数', status=STATUS_CONTINUE)
     @operation_node(name='进入副本')
@@ -132,6 +152,7 @@ class LifeOnLineApp(ZApplication):
     @node_from(from_name='模拟按键')
     @operation_node(name='通关交互', node_max_retry_times=10)
     def interact_after_mission(self) -> OperationRoundResult:
+        self._debug_counter = None
         result = self.round_by_find_area(self.last_screenshot, '真拿命验收', '对话人')
         if result.is_success:
             return self.round_success()
@@ -140,7 +161,8 @@ class LifeOnLineApp(ZApplication):
             arrived, _ = life_on_line.locate_npc(self, self.last_screenshot)
             if not arrived:
                 return self.round_retry('等待高坂交互提示', wait=.5)
-            pad(self.ctx, 'a')
+            if self.gamepad_interrupted or pad(self.ctx, 'a') is False:
+                return self.round_retry('高坂交互受阻，重新核验画面', wait=.25)
             return self.round_retry('等待高坂对话', wait=1)
         self.ctx.controller.interact(press=True, press_time=0.2, release=True)
 
@@ -153,7 +175,8 @@ class LifeOnLineApp(ZApplication):
             if mission_completed(self.ctx, self.last_screenshot):
                 return self.round_success('委托完成', wait=1.5)
             if self.round_by_find_area(self.last_screenshot, '真拿命验收', '对话人').is_success:
-                pad(self.ctx, 'a')
+                if self.gamepad_interrupted or pad(self.ctx, 'a') is False:
+                    return self.round_retry('继续对话受阻，重新核验画面', wait=.25)
             return self.round_retry('等待委托完成', wait=.8)
         result = self.round_by_find_area(self.last_screenshot, '战斗画面', '战斗结果-完成')
         if result.is_success:
@@ -179,7 +202,8 @@ class LifeOnLineApp(ZApplication):
             if mission_completed(self.ctx, self.last_screenshot):
                 if self._finish_presses >= 3:
                     return self.round_fail('手柄完成委托未生效')
-                pad(self.ctx, 'b')
+                if self.gamepad_interrupted or pad(self.ctx, 'b') is False:
+                    return self.round_retry('完成按键受阻，重新核验结算页', wait=.25)
                 self._finish_presses += 1
                 return self.round_wait('手柄完成委托，等待返回', wait=2)
             if not self._finish_presses:

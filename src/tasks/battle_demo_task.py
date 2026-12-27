@@ -1,70 +1,110 @@
 # -*- coding: utf-8 -*-
-"""自动战斗单场演示任务（一次性任务）。
-
-用于实机验证 ok-script ↔ 一条龙战斗引擎链路：
-启动引擎 → 等待进入战斗 → 引擎接管直到战斗结束/超时 → 停止引擎。
-"""
+"""一次性战斗演示。复用常驻助手的按帧检测与输入保护。"""
+import math
 import time
 
-from ok import BaseTask
+import cv2
 
-from onedragon.utils.log_utils import log
-from src.tasks.zzz_base_task import ZzzBaseTask
+from onedragon.base.operation import dry_run
+from src.tasks.auto_combat_task import BattleFrameTask, list_battle_templates
 
 
-class BattleDemoTask(ZzzBaseTask, BaseTask):
+class BattleDemoTask(BattleFrameTask):
+    use_background_application = True
+    stop_on_result = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = "战斗演示（单场）"
+        self.name = '战斗演示（单场）'
         self.visible = False
         self.debug_tool = True
-        self.description = ("启动一条龙战斗引擎验证链路：请先手动进入战斗或开启引擎后手动开怪；"
-                            "识别到战斗结束后自动停止。仅用于验证，日常请使用「自动战斗」触发器。")
-        self.default_config = {
-            '战斗配置': '全配队通用',
-            '最长运行秒数': 180,
+        self.last_debug_result = None
+        self.description = '识别敌人后开始战斗，结算或超时后结束'
+        self.default_config = {'战斗配置': '全配队通用', '最长运行秒数': 180}
+        self.config_type['战斗配置'] = {
+            'type': 'drop_down', 'options': list_battle_templates('auto_battle'),
         }
-        self.config_description = {
-            '战斗配置': 'config/auto_battle 下的战斗模板名',
-            '最长运行秒数': '超时后自动停止引擎',
-        }
-        self._started_at = 0.0
-        self._running = False
 
+    def validate_config(self, key, value):
+        if key == '最长运行秒数':
+            try:
+                seconds = float(value)
+            except (TypeError, ValueError, OverflowError):
+                seconds = 0
+            if isinstance(value, bool) or not math.isfinite(seconds) or seconds <= 0:
+                return '最长运行秒数必须是正数'
+        return super().validate_config(key, value)
+
+    def enable(self):
+        self.stop_battle_triggers()
+        super().enable()
+
+    def pause(self):
+        self._stop_engine()
+        super().pause()
+
+    def _battle_result(self, frame):
+        result = super()._battle_result(frame)
+        if result is not None or not self._engaged or frame.shape[:2] != (1080, 1920):
+            return result
+        # 专项训练打完后直接回列表。核对所选条目同一行的绿勾，避免用相邻项目判定。
+        hsv = cv2.cvtColor(frame[160:920, 545:1330], cv2.COLOR_RGB2HSV)
+        edges = cv2.inRange(hsv, (20, 145, 120), (40, 255, 255))
+        contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        rows = [y + h // 2 for c in contours for x, y, w, h in [cv2.boundingRect(c)]
+                if 640 <= w <= 720 and 85 <= h <= 110 and 20 <= x <= 48]
+        if len(rows) != 1:
+            return None
+        y = rows[0]
+        check = cv2.inRange(hsv[y-36:y+36, 630:701], (38, 150, 115), (90, 255, 255))
+        if not 500 < cv2.countNonZero(check) < 1600:
+            return None
+        read = self.ctx.ocr.run_ocr_single_line
+        if (read(frame[788:891, 244:516]).strip() == '专项训练'
+                and read(frame[793:889, 1450:1638]).strip() == '自由训练'):
+            return '已回到训练场，所选项目已完成'
+        return None
+
+    @dry_run.task_scope
     def run(self):
-        battle_ctx = self.ctx.auto_battle_context
-        config_name = str(self.config.get('战斗配置', '全配队通用'))
-
-        if not self._running:
-            # 单场演示不经过应用装配流程，需自行补齐控制器与识别区域，
-            # 否则 check_battle_state 缺少区域、引擎输入缺少控制器。
-            self.ctx.init_for_application(activate=False)
-            battle_ctx.init_auto_op(config_name)
-            battle_ctx.start_auto_battle()
-            self._running = True
-            self._started_at = time.time()
-            log.info(f'战斗演示开始: {config_name}')
-
+        started = time.time()
+        self.last_debug_result = None
         try:
-            raw_frame = self.frame
-            if raw_frame is None:
-                return
-            frame = self.ctx.controller.normalize_frame(raw_frame)
-            if frame is None:
-                return
-            in_battle = battle_ctx.check_battle_state(frame, time.time())
-            ended = (not in_battle) and battle_ctx.last_check_end_result is not None
-            timeout = float(self.config.get('最长运行秒数', 180))
-            if ended or time.time() - self._started_at > timeout:
-                self.log_info(
-                    f'战斗结束: {battle_ctx.last_check_end_result}' if ended
-                    else '战斗演示超时', notify=True)
-                battle_ctx.stop_auto_battle()
-                self._running = False
-                self.log_info('战斗演示结束，引擎已停止', notify=True)
-        except Exception:
-            if self._running:
-                battle_ctx.stop_auto_battle()
-                self._running = False
-            raise
+            reason = self._run_demo()
+        finally:
+            self._stop_engine()
+        launch = dry_run.active_launch_id()
+        if launch:
+            finished = time.time()
+            self.last_debug_result = dict(application='battle_demo', launch_id=launch,
+                                          reason=reason, status=self.info['演示结果'], started_at=started,
+                                          finished_at=finished, seconds=round(finished - started, 2))
+
+    def _run_demo(self):
+        duration = self.config.get('最长运行秒数', 180)
+        error = self.validate_config('最长运行秒数', duration)
+        if error:
+            raise ValueError(error)
+        deadline = time.monotonic() + float(duration)
+        self.info['演示结果'] = '等待战斗'
+        # 一次性任务只会被执行器调用一次，需主动获取后续帧。
+        while self.enabled and self._update_interval():
+            started = time.monotonic()
+            if started >= deadline:
+                self.info['演示结果'] = '已超时'
+                self.log_info('战斗演示超时')
+                return 'TIMEOUT'
+            if self.executor.next_frame(time_out=min(1, deadline - started)) is None:
+                continue
+            if not self.enabled or self.paused or time.monotonic() >= deadline:
+                continue
+            result = self._process_battle_frame()
+            if result is not None:
+                self.info['演示结果'] = str(result)
+                self.log_info(f'战斗演示结束，{result}')
+                return 'FAILED' if any(s in str(result) for s in ('撤退', '失败', '战败')) else 'COMPLETED'
+            delay = min(deadline, started + self.trigger_interval) - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+        self.info['演示结果'] = '已停止'
+        return 'STOPPED'

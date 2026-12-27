@@ -243,12 +243,12 @@ def test_read_count_duplicate_template_cell_falls_back_to_title(monkeypatch: pyt
 
 
 def test_buy_pending_verification_before_entry(monkeypatch: pytest.MonkeyPatch) -> None:
-    """买后待核验房间未增加或读数未知均拦在入场前，全部读清且增加才放行。"""
+    """逐房间核实购买后应有总数。"""
     # 共用出生点甲没增加、乙已到账：入场前核验直接失败
     op, _ctx, _ocr = _op(
         monkeypatch, {}, {1: '0', 2: '3'}, matched={MOTEL[0]: 1, DINER[0]: 2},
         rooms=(MOTEL, DINER), need_groups=((MOTEL[0], DINER[0]),),
-        buy_pending={MOTEL[0]: 0, DINER[0]: 0},
+        buy_pending={MOTEL[0]: 1, DINER[0]: 3},
     )
     _run(op)
     assert op.outcome is not None and op.outcome.is_fail
@@ -259,17 +259,26 @@ def test_buy_pending_verification_before_entry(monkeypatch: pytest.MonkeyPatch) 
     # 待核验房间读数未知：同样拦在入场前，data 为 None
     op, _ctx, _ocr = _op(
         monkeypatch, {}, {2: '3'}, matched={DINER[0]: 2},
-        rooms=(MOTEL, DINER), buy_pending={MOTEL[0]: 0},
+        rooms=(MOTEL, DINER), buy_pending={MOTEL[0]: 1},
     )
     _run(op)
     assert op.outcome is not None and op.outcome.is_fail
     assert op.outcome.status not in BagelCheckKeycard.STOP_STATUSES
     assert MOTEL[1] in (op.outcome.status or '') and op.outcome.data is None
 
-    # 全部待核验房间均读清且张数大于买前值：放行
+    # 已增加但与订单张数不符，不能入场或再次购买。
+    for actual in ('1', '3'):
+        op, _ctx, _ocr = _op(
+            monkeypatch, {}, {1: actual, 2: '3'}, matched={MOTEL[0]: 1, DINER[0]: 2},
+            rooms=(MOTEL, DINER), buy_pending={MOTEL[0]: 2},
+        )
+        _run(op)
+        assert op.outcome.is_fail and op.outcome.status not in BagelCheckKeycard.STOP_STATUSES
+
+    # 全部房间与预期张数一致才可入场。
     op, _ctx, _ocr = _op(
         monkeypatch, {}, {1: '1', 2: '3'}, matched={MOTEL[0]: 1, DINER[0]: 2},
-        rooms=(MOTEL, DINER), buy_pending={MOTEL[0]: 0, DINER[0]: 0},
+        rooms=(MOTEL, DINER), buy_pending={MOTEL[0]: 1, DINER[0]: 3},
     )
     _run(op)
     assert op.outcome is not None

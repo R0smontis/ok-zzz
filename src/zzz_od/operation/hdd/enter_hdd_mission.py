@@ -37,7 +37,9 @@ class EnterHddMission(ZOperation):
         return bool(getattr(self.ctx.controller, 'background_mode', False))
 
     def handle_init(self):
-        for key in ('_hdd_chapter_rounds', '_hdd_chapter_opens', '_hdd_backs'):
+        for key in ('_hdd_chapter_rounds', '_hdd_chapter_opens', '_hdd_backs', '_hdd_chapter_confirms',
+                    '_hdd_chapter_moves', '_hdd_type_opens', '_hdd_type_moves', '_hdd_type_waits',
+                    '_hdd_list_moves', '_hdd_list_waits', '_hdd_next_waits', '_hdd_next_presses'):
             self.__dict__.pop(key, None)
 
     @operation_node(name='选择章节', is_start_node=True)

@@ -35,8 +35,8 @@ from zzz_od.context.zzz_context import ZContext
 
 
 def area_route_dir(area: WorldPatrolArea):
-    return os_utils.get_path_under_work_dir('config', 'world_patrol_route', 'system',
-                                            area.entry.entry_id, area.full_id)
+    return os.path.join(os_utils.get_work_dir(), 'config', 'world_patrol_route', 'system',
+                        area.entry.entry_id, area.full_id)
 
 
 def route_list_dir():
@@ -128,10 +128,7 @@ class WorldPatrolService:
         self.entry_list = []
         self.area_list = []
 
-        file_path = os.path.join(
-            os_utils.get_path_under_work_dir('assets', 'game_data'),
-            'map_area_all.yml'
-        )
+        file_path = os.path.join(os_utils.get_work_dir(), 'assets', 'game_data', 'map_area_all.yml')
         op = YamlOperator(file_path)
         full_list = op.data.get('full_list', [])
         for entry_data in full_list:
@@ -177,6 +174,7 @@ class WorldPatrolService:
                     template_id=i.get('template_id', ''),
                     lm_pos=i.get('lm_pos', None),
                     tp_pos=i.get('tp_pos', None),
+                    walk_from=i.get('walk_from'),
                 ))
 
             lm = WorldPatrolLargeMap(area.full_id, road_mask, icon_list)
@@ -417,6 +415,30 @@ class WorldPatrolService:
 
         return tp_icon
 
+    def walk_to_locked_start(self, route: WorldPatrolRoute) -> WorldPatrolRoute | None:
+        """从同一地图的已知传送点步行到原起点，保留原路线的每条指令和完成记录 ID。"""
+        target = self.get_route_tp_icon(route)
+        if target is None or target.template_id != 'map_icon_01' or not isinstance(target.walk_from, dict):
+            return None
+        start = target.walk_from.get('name')
+        via = target.walk_from.get('via')
+        if not isinstance(start, str) or not start or start == route.tp_name or not isinstance(via, list):
+            return None
+        detour = WorldPatrolRoute(route.tp_area, start, route.idx)
+        source = self.get_route_tp_icon(detour)
+        if source is None or source.template_id != 'map_icon_01':
+            return None
+        height, width = self.get_route_large_map(route).road_mask.shape[:2]
+        for pair in via:
+            if (not isinstance(pair, list) or len(pair) != 2
+                    or any(type(n) is not int for n in pair)
+                    or not (0 <= pair[0] < width and 0 <= pair[1] < height)):
+                return None
+            detour.add_move_operation(Point(*pair))
+        detour.add_move_operation(target.tp_pos)
+        detour.op_list.extend(route.op_list)
+        return detour
+
     def get_route_pos_before_op_idx(self, route: WorldPatrolRoute, op_idx: int) -> Point | None:
         """
         获取路线 在某个指令之前一个的坐标
@@ -479,6 +501,23 @@ class WorldPatrolService:
 
         return self.cal_pos_by_road(large_map, mini_map, lm_rect, near)
 
+    def _checked_marker_position(self, rgb: MatLike) -> Point | None:
+        """同一标记有上、下两种勾号位置。核对完整主体，单独的绿色勾号会偏移 16 像素。"""
+        best = .16
+        position = None
+        for name in ('map_icon_07', 'map_icon_07_upper'):
+            template = self.ctx.template_loader.get_template('map', name)
+            if template is None or template.mask is None or not cv2_utils.template_fits(rgb, template.raw):
+                continue
+            delta = cv2.matchTemplate(rgb, template.raw, cv2.TM_SQDIFF_NORMED, mask=template.mask)
+            delta[~np.isfinite(delta)] = 1
+            error, _, (x, y), _ = cv2.minMaxLoc(delta)
+            if error < best:
+                best = error
+                h, w = template.raw.shape[:2]
+                position = Point(x + w // 2, y + h // 2)
+        return position
+
     def cal_pos_by_icon(
             self,
             large_map: WorldPatrolLargeMap,
@@ -517,6 +556,11 @@ class WorldPatrolService:
         # 找到小地图能匹配哪些图标
         mm_icon_list: list[tuple[str, Point]] = []
         for icon_template_id in lm_icon_set:
+            if icon_template_id == 'map_icon_07':
+                center = self._checked_marker_position(mini_map.rgb)
+                if center is not None:
+                    mm_icon_list.append((icon_template_id, center))
+                continue
             template = self.ctx.template_loader.get_template('map', icon_template_id)
             if template is None:
                 log.warning(f'缺少地图图标模板 {icon_template_id} 跳过该图标')
@@ -615,7 +659,31 @@ class WorldPatrolService:
         template = mini_map.road_mask
         source, rect = cv2_utils.crop_image(large_map.road_mask, lm_rect)
         if near is not None:
-            return self._road_pos_near(source, rect, template, near)
+            pos, score = self._road_match_near(source, rect, template, near)
+            if pos is not None and cal_utils.distance_between(pos, near[0]) <= near[1]:
+                # 平台阴影会将同一位置投到相邻的窄路。只对低分且跳动的色块复核近处道路斜纹。
+                # 特殊领域已使用同一份斜纹缓存，不用它二次修正自己的结果。
+                if (isinstance(mini_map, MiniMapWrapper) and score < .52
+                        and cal_utils.distance_between(pos, near[0]) > 16
+                        and template is not mini_map.striped_road_mask):
+                    close = self._road_pos_near(source, rect, mini_map.striped_road_mask,
+                                                (near[0], 12.), min_score=.60, mask=mini_map.circle_mask)
+                    if close is not None and cal_utils.distance_between(close, near[0]) <= 12:
+                        return close
+                return pos
+            # 科研院紫晶与橙箱会透过小地图改变道路的颜色。只救回高分、短距离的匹配。
+            if isinstance(mini_map, MiniMapWrapper):
+                radius = min(50., near[1])
+                local = self._road_pos_near(source, rect, mini_map.tinted_road_mask,
+                                            (near[0], radius), min_score=.56)
+                if local is not None and cal_utils.distance_between(local, near[0]) <= radius:
+                    return local
+                # 路面和阴影同色时，限于本帧可达距离，用圆形可视区域内的路面斜纹复核。
+                striped = self._road_pos_near(source, rect, mini_map.striped_road_mask,
+                                              (near[0], radius), min_score=.52, mask=mini_map.circle_mask)
+                if striped is not None and cal_utils.distance_between(striped, near[0]) <= radius:
+                    return striped
+            return pos
 
         mrl = cv2_utils.match_template(
             source=source,
@@ -630,7 +698,14 @@ class WorldPatrolService:
         return None if mrl.max is None else mrl.max.center
 
     @staticmethod
-    def _road_pos_near(source, rect: Rect | None, template, near: tuple[Point, float]) -> Point | None:
+    def _road_pos_near(source, rect: Rect | None, template, near: tuple[Point, float],
+                       *, min_score: float = .1, mask=None) -> Point | None:
+        return WorldPatrolService._road_match_near(
+            source, rect, template, near, min_score=min_score, mask=mask)[0]
+
+    @staticmethod
+    def _road_match_near(source, rect: Rect | None, template, near: tuple[Point, float],
+                         *, min_score: float = .1, mask=None) -> tuple[Point | None, float]:
         """ok-zzz: best road match within the allowed move, unless a far match is clearly better.
 
         A repeated structure can beat the real spot by a little; the far match would be discarded
@@ -639,13 +714,16 @@ class WorldPatrolService:
         """
         th, tw = template.shape[:2]
         if source.shape[0] < th or source.shape[1] < tw:
-            return None
-        scores = cv2.matchTemplate(source, template, cv2.TM_CCOEFF_NORMED)
-        scores[~np.isfinite(scores)] = -1
+            return None, 0.
+        if mask is None:
+            scores = cv2.matchTemplate(source, template, cv2.TM_CCOEFF_NORMED)
+        else:
+            scores = cv2.matchTemplate(source, template, cv2.TM_CCOEFF_NORMED, mask=mask)
+        scores[~np.isfinite(scores) | (scores > 1.001)] = -1
         left, top = (rect.x1, rect.y1) if rect is not None else (0, 0)
         _, best, _, best_loc = cv2.minMaxLoc(scores)
-        if best < 0.1:
-            return None
+        if best < min_score:
+            return None, best
         pos, limit = near
         # Score (row, col) is the template's top-left; its centre is half a template further.
         x1 = max(0, int(pos.x - limit) - left - tw // 2)
@@ -653,7 +731,11 @@ class WorldPatrolService:
         y1 = max(0, int(pos.y - limit) - top - th // 2)
         y2 = min(scores.shape[0], int(pos.y + limit) - top - th // 2 + 1)
         if x1 < x2 and y1 < y2:
-            _, near_best, _, near_loc = cv2.minMaxLoc(scores[y1:y2, x1:x2])
-            if near_best >= 0.1 and near_best >= 0.85 * best:
-                return Point(left + x1 + near_loc[0] + tw // 2, top + y1 + near_loc[1] + th // 2)
-        return Point(left + best_loc[0] + tw // 2, top + best_loc[1] + th // 2)
+            # 路线按欧氏距离验收坐标，矩形四角不能挤掉圆内真正可达的匹配。
+            yy, xx = np.ogrid[y1:y2, x1:x2]
+            inside = ((xx + left + tw // 2 - pos.x) ** 2 +
+                      (yy + top + th // 2 - pos.y) ** 2 <= limit ** 2)
+            _, near_best, _, near_loc = cv2.minMaxLoc(scores[y1:y2, x1:x2], mask=inside.astype(np.uint8))
+            if near_best >= min_score and near_best >= 0.85 * best:
+                return Point(left + x1 + near_loc[0] + tw // 2, top + y1 + near_loc[1] + th // 2), near_best
+        return Point(left + best_loc[0] + tw // 2, top + best_loc[1] + th // 2), best

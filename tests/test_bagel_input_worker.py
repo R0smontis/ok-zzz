@@ -231,6 +231,94 @@ def test_expired_target_becomes_idle_even_when_heading_is_unreadable(manual_turn
     run(expire, idle)
 
 
+def test_navigation_turn_reuses_three_distinct_fresh_frames(manual_turn_loop, monkeypatch):
+    worker, now, sample, sent, run = manual_turn_loop
+    monkeypatch.setattr(input_worker.time, 'time', lambda: now[0])
+    worker.submit(29, observation=(100., 0.))
+
+    def repeat(timeout):
+        assert not sent and list(worker._history) == [0.]
+        worker.submit(29, observation=(100., 0.))
+
+    def advance(timeout):
+        assert not sent
+        now[0] += .1
+        worker.submit(29, observation=(now[0], 0.))
+
+    def dispatched(timeout):
+        sample.assert_not_called()
+        assert sent == [29.]
+        worker.stop()
+
+    run(repeat, repeat, advance, advance, dispatched)
+
+
+def test_stale_navigation_frame_cannot_complete_a_turn(manual_turn_loop, monkeypatch):
+    worker, now, sample, sent, run = manual_turn_loop
+    monkeypatch.setattr(input_worker.time, 'time', lambda: now[0])
+    worker.submit(29, observation=(100., 0.))
+
+    def second(timeout):
+        now[0] += .1
+        worker.submit(29, observation=(now[0], 0.))
+
+    def stale(timeout):
+        assert len(worker._history) == 2
+        now[0] += 2
+        worker.submit(29, observation=(100.2, 0.))
+
+    def fresh(timeout):
+        worker.submit(29, observation=(now[0], 0.))
+
+    def stopped(timeout):
+        sample.assert_not_called()
+        assert not sent and list(worker._history) == [0.]
+        worker.stop()
+
+    run(second, stale, fresh, stopped)
+
+
+def test_cancel_inside_a_split_turn_cannot_rearm_old_work(manual_turn_loop):
+    worker, _, sample, sent, _ = manual_turn_loop
+    worker.submit(70.)
+    worker._pending = 70.
+    worker._anchor = 0.
+
+    def interrupt(part):
+        sent.append(part)
+        worker.submit(None)
+        worker.submit(10.)
+
+    worker._handler = interrupt
+    worker._dispatch_turn(70., 2, worker._epoch)
+    assert sent == [35.]
+    assert worker._target == 10.
+    assert worker._pending is worker._anchor is None
+    sample.assert_not_called()
+
+
+def test_delayed_frame_from_the_turn_quiet_period_is_ignored(manual_turn_loop, monkeypatch):
+    worker, now, sample, sent, run = manual_turn_loop
+    monkeypatch.setattr(input_worker.time, 'time', lambda: now[0])
+    worker._pending = 14.
+    worker._pending_at = now[0]
+    worker._anchor = 0.
+    now[0] += input_worker.TURN_POST_TURN_QUIET + .03
+    worker.submit(18, observation=(100.01, 8.))
+
+    def quiet(_):
+        assert not sent and not worker._history
+        worker.submit(None)
+
+    def idle(timeout):
+        assert timeout is None
+        assert worker._anchor is worker._pending is None
+        sample.assert_not_called()
+        worker.stop()
+
+    run(quiet, idle)
+
+
 def test_pausing_discards_history_before_a_new_target(manual_turn_loop):
     worker, _, sample, sent, run = manual_turn_loop
     worker._history.extend([0.0] * input_worker.TURN_STABLE_FRAMES)

@@ -135,6 +135,7 @@ def test_large_neighbor_mark_cannot_acknowledge_arrival_at_small_selected_mark()
     right=DetectObjectResult([1020,110,1120,230],.9,mark)
     frame=DetectFrameResult(np.zeros((1080,1920,3),np.uint8),[left,right],100)
     op=object.__new__(LostVoidMoveByDet)
+    op.target_type=LostVoidDetector.CLASS_INTERACT
     op.stop_when_interact=True
     op.allow_arrival_by_interact_btn=False
     op.round_by_find_area=Mock(return_value=SimpleNamespace(is_success=True))

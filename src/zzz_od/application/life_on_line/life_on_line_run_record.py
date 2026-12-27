@@ -39,7 +39,16 @@ class LifeOnLineRunRecord(AppRunRecord):
         增加通关次数
         :return:
         """
-        self.daily_run_times = self.daily_run_times + 1
+        today = self.get_current_dt()
+        if today == self.dt:
+            self.daily_run_times += 1
+            return
+        # 战斗可能跨过刷新时间。首次结算一起写入日期与次数，
+        # 否则紧接着的 check_and_update_status 会清掉刚完成的一局。
+        self.update('dt', today, save=False)
+        self.update('daily_run_times', 1, save=False)
+        self.save()
+        self.dt = today
 
     def is_finished_by_times(self) -> bool:
         """

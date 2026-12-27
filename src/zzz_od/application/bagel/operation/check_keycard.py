@@ -100,7 +100,7 @@ class BagelCheckKeycard(BagelOperation):
             unavailable: 照常读张数、但不算作可用的房间，例如本次运行刷卡处已显示没卡的房间。
             need_groups: 每组是一个出生点能去的房间；某组都不可用时以 ``STATUS_NEED_BUY`` 结束，
                 由调用方先买卡。为空时只在全部房间都不可用时停止。
-            buy_pending: 已自动买卡、尚未核验到账的房间 -> 买前张数；入场前必须读清且多于买前张数。
+            buy_pending: 已自动买卡、尚未核验到账的房间 -> 应有总张数。入场前须逐房间核对。
         """
         super().__init__(ctx, op_name='贝果-核对房卡库存', timeout_seconds=90)
         self.map_name: str = map_name
@@ -345,7 +345,7 @@ class BagelCheckKeycard(BagelOperation):
             unknown_bought = [
                 room_labels.get(room_id, room_id)
                 for room_id in self.buy_pending
-                if room_id in counts and counts[room_id] is None
+                if counts.get(room_id) is None
             ]
             if unknown_bought:
                 names = '、'.join(unknown_bought)
@@ -353,15 +353,15 @@ class BagelCheckKeycard(BagelOperation):
                     f'自动买卡后未能读出「{names}」的门禁卡张数，停止入场；请到仓库核对门禁卡和齿轮硬币',
                 )
             unconfirmed = [
-                room_id for room_id, before in self.buy_pending.items()
-                if room_id in counts and counts[room_id] is not None and counts[room_id] <= before
+                room_id for room_id, expected in self.buy_pending.items()
+                if counts[room_id] != expected
             ]
             if unconfirmed:
                 names = '、'.join(room_labels.get(room_id, room_id) for room_id in unconfirmed)
                 path = save_screenshot(self.ctx, self.last_screenshot, 'BagelKeycardPackFail')
-                log.error('贝果门禁卡库存：自动买卡后「%s」的门禁卡张数没有增加；现场截图 %s', names, path)
+                log.error('贝果门禁卡库存：自动买卡后「%s」张数与订单不符；现场截图 %s', names, path)
                 return self.round_fail(
-                    f'自动买卡后「{names}」的门禁卡张数没有增加，停止任务；请到仓库核对门禁卡和齿轮硬币',
+                    f'自动买卡后「{names}」的门禁卡张数与订单不符，停止任务；请核对门禁卡和齿轮硬币',
                     data=stock,
                 )
         if any(count is None for count in counts.values()):

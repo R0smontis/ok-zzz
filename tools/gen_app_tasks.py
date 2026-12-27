@@ -214,7 +214,8 @@ def collect_apps():
                                    ('rally_janus', 'rally_outskirts', 'rally_blackwater'))
                     order = (
                         'mode', 'map', 'difficulty', 'rally_janus', 'rally_outskirts', 'rally_blackwater',
-                        'route_override', 'loadout_preset', 'max_loadout_value', 'record_keys_text',
+                        'route_override', 'run_combat', 'extract_combat', 'loadout_preset', 'max_loadout_value',
+                        'record_keys_text',
                         'record_overlay_show', 'keycard_room', 'keycard_reserve', 'auto_buy_keycard',
                         'buy_keycard_count', 'buy_keycard_limit', 'container_scope', 'skip_low_yield',
                         'blueprint_priority', 'min_profit', 'target_profit', 'stop_mode', 'stop_at_time',

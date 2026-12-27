@@ -27,7 +27,7 @@ from __future__ import annotations
 import re
 import time
 from math import isfinite
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from onedragon.base.matcher.ocr.ocr_utils import merge_ocr_lines
 from onedragon.base.operation.operation_edge import node_from
@@ -43,13 +43,16 @@ if TYPE_CHECKING:
     from onedragon.base.operation.operation_base import OperationResult
     from onedragon.base.operation.operation_round_result import OperationRoundResult
     from zzz_od.context.zzz_context import ZContext
+    from ..route.anchor_return import AnchorReturn
+    from ..vision.timer import ExtractionBudget
     from .combat import BagelCombatGuard
 
 
 _ANCHOR_OCR_CONFUSIONS: tuple[str, ...] = ('锁', '错', '铺', '销')
 _UNSAFE_PROMPTS = ('付费', '收费', '支付', '消耗', '花费', '扣除', '扣款', '扣费', '购买', '兑换',
                    '交费', '缴费', '费用', '车票', '票价', '门禁卡', '使用道具', '需要', '不足',
-                   '已关闭', '不可用', '未开放', '未解锁', '已锁定', '已失效', '不可撤离', '无法撤离')
+                   '已关闭', '不可用', '未开放', '未解锁', '已锁定', '已失效', '不可撤离', '无法撤离',
+                   '齿轮硬币', '齒輪硬幣', '电源设备', '電源設備')
 # 录像里的键鼠行只识别到锚点名称，手柄行还可能读出「长按 LT / A」。
 _ANCHOR_LABEL = re.compile(
     rf'(?:长按)?(?:LT/A|LT|A|F)?(?:\[图标\])?{ANCHOR_LABEL_PATTERN}(?:·([一-鿿]+))?'
@@ -67,14 +70,13 @@ def _prompt_rows(ctx, screen):
     return rows if isinstance(rows, (list, tuple)) else []
 
 
-def _gamepad_hold_button(ctx, screen) -> str:
-    """手柄长按锚点用哪颗按钮：提示只显示 LT（仅 LT 设置/战斗提示）时改按 LT。"""
-    rows = _prompt_rows(ctx, screen) if screen is not None else []
-    text = ''.join(''.join(str(getattr(row, 'data', '')).split()) for row in rows)
-    return 'lt' if 'LT' in text and 'A' not in text else 'a'
+class _AnchorPrompt(NamedTuple):
+    state: str
+    target: str | None = None
+    button: str = 'a'
 
 
-def _anchor_prompt_state(ctx, screen) -> tuple[str, str | None]:
+def _anchor_prompt_state(ctx, screen) -> _AnchorPrompt:
     """共用交互区里可能还有拾取和门禁提示，不能对着未选中的锚点长按。"""
     center = None
     if screen is not None:
@@ -82,46 +84,48 @@ def _anchor_prompt_state(ctx, screen) -> tuple[str, str | None]:
         centers, _ = prompt_highlights(screen, geometry)
         # 多行高亮和两种版式冲突都不能退回单行 OCR，长按过程中也要立即松手。
         if len(centers) > 1:
-            return 'ambiguous', None
+            return _AnchorPrompt('ambiguous')
         if centers:
             center = centers[0]
     rows = _prompt_rows(ctx, screen)
     if not rows:
-        return 'missing', None
+        return _AnchorPrompt('missing')
     if any(not isinstance(row.data, str) or not row.data.strip() for row in rows):
-        return 'ambiguous', None
+        return _AnchorPrompt('ambiguous')
     # 分框或换行可能拆开「付费」「消耗」等词。拼接只用于否决，不能跨框拼出可按的锚点。
     if len(rows) > 1 and any(getattr(row, 'center', None) is None for row in rows):
-        return 'ambiguous', None
+        return _AnchorPrompt('ambiguous')
     lines = merge_ocr_lines(list(rows), distance=12)
     text = ''.join(''.join(line.data.split()) for line in lines)
     if any(word in text for word in _UNSAFE_PROMPTS):
-        return 'unsafe', None
+        return _AnchorPrompt('unsafe')
     matches = [row for row in rows if is_anchor_text(''.join(row.data.split()))]
     # OCR 也可能将两个撤离选项并入同一框，单框本身不能证明目标唯一。
     if len(matches) != 1 or len(re.findall('撤[离商]', text)) > 1:
-        return 'ambiguous', None
+        return _AnchorPrompt('ambiguous')
     target = getattr(matches[0], 'center', None)
     if center is None:
         if len(rows) != 1:
-            return 'ambiguous', None
+            return _AnchorPrompt('ambiguous')
         label = text
     else:
         # 与 PromptFrame.text_at 保持同一行高。同一行拆出的金额或限制不能忽略。
         if target is None or abs(target.y - center) > 31:
-            return 'ambiguous', None
+            return _AnchorPrompt('ambiguous')
         label = ''.join(''.join(line.data.split()) for line in lines if abs(line.center.y - center) <= 31)
+    # 仅取核实过的同一行键帽，避免相邻「A 拾取」覆盖当前锚点的 LT。
+    button = 'lt' if 'LT' in label and 'A' not in label else 'a'
     if gt('撤离锚点', 'game') == '撤离锚点':
         match = _ANCHOR_LABEL.fullmatch(label)
         if not match:
-            return 'ambiguous', None
+            return _AnchorPrompt('ambiguous')
         # OCR 误字、键帽状态可以变化，但地点必须一致。
-        return 'ready', match[1] or ''
-    return 'ready', label
+        return _AnchorPrompt('ready', match[1] or '', button)
+    return _AnchorPrompt('ready', label, button)
 
 
 def anchor_prompt_visible(ctx, screen) -> bool:
-    return _anchor_prompt_state(ctx, screen)[0] == 'ready'
+    return _anchor_prompt_state(ctx, screen).state == 'ready'
 
 
 def countdown_visible(ctx, screen) -> bool:
@@ -175,12 +179,22 @@ class BagelExtract(BagelOperation):
     STATUS_TRANSITION: str = '撤离转场，等待核实结算'
     STATUS_CLEAR_BATTLE: str = '锚点被战斗占用'
 
-    def __init__(self, ctx: ZContext, combat: 'BagelCombatGuard | None' = None) -> None:
+    def __init__(
+        self, ctx: ZContext, combat: BagelCombatGuard | None = None, *, budget: ExtractionBudget | None = None,
+        recovery: AnchorReturn | None = None, resume_only: bool = False,
+    ) -> None:
         """战斗或带预设撤离时，锚点被敌人锁住就先清场。"""
         super().__init__(
             ctx, op_name='贝果-撤离锚点', timeout_seconds=300 if combat is not None else 60,
         )
         self.combat = combat
+        self.budget = budget
+        self.recovery = recovery
+        self._resume_only = resume_only
+        self._resume_prompt = None
+        self._after_clear = False
+        self._attempted_hold = False
+        self._prompt_button = 'a'
         self._hold_started: float | None = None
         self._hold_retried: bool = False
         self._anchor_target: str | None = None
@@ -194,6 +208,9 @@ class BagelExtract(BagelOperation):
     def handle_init(self) -> None:
         """重跑时清零长按与倒计时状态。"""
         super().handle_init()
+        self._resume_prompt = None
+        self._finish_recovery()
+        self._attempted_hold = False
         self._hold_started = None
         self._hold_retried = False
         self._anchor_target = None
@@ -215,9 +232,41 @@ class BagelExtract(BagelOperation):
         return True
 
     def _end_hold(self) -> None:
+        self._finish_recovery()
         if self._hold_started is not None:
             self._hold_started = None
             self._release_interact()
+
+    def _finish_recovery(self) -> None:
+        if self._after_clear:
+            self._after_clear = False
+            recovery, self.recovery = self.recovery, None
+            if recovery is not None:
+                recovery.close()
+
+    def _return_after_clear(self, generation: int) -> OperationRoundResult:
+        """复位期间仍逐帧检查结算、锚点和再战，任何交互都交回长按节点。"""
+        recovery = self.recovery
+        if recovery is None or self.budget is None:
+            return self.round_fail(self.STATUS_PROMPT_MISS)
+
+        def allowed() -> bool:
+            run = self.ctx.run_context
+            return (generation == self._pause_generation and self._after_clear
+                    and run.is_context_running is True and run.is_context_stop is not True
+                    and run.is_context_pause is not True and self._game_in_foreground())
+
+        status = recovery.advance(self.ctx, self.last_screenshot, self.last_screenshot_time, self.budget, allowed)
+        interrupted = self._interrupted(generation)
+        if interrupted is not None:
+            recovery.close()
+            return interrupted
+        if status == '复位中':
+            return self.round_wait('清场后接近原撤离点', wait=0.1)
+        self._finish_recovery()
+        if status == '已回到末点':
+            return self.round_wait(status, wait=0.2)
+        return self.round_fail(status)
 
     def after_operation_done(self, result: OperationResult) -> None:
         # 人工停止、节点超时或截图异常时，框架可能不再进入 hold_anchor。
@@ -229,6 +278,7 @@ class BagelExtract(BagelOperation):
             super().after_operation_done(result)
 
     def handle_pause(self) -> None:
+        self._resume_prompt = None
         # 框架可能在本轮结束时再次暂停，保留首次起点以完整扣除暂停时间。
         if self._first_pause_start_time is None:
             self._first_pause_start_time = self.pause_start_time
@@ -247,7 +297,7 @@ class BagelExtract(BagelOperation):
         controller = self.ctx.controller
         if pad_driven(self.ctx):
             from src.controls import gamepad
-            key = gamepad.pad_key(self.ctx, _gamepad_hold_button(self.ctx, self.last_screenshot))
+            key = gamepad.pad_key(self.ctx, self._prompt_button)
         else:
             key = controller.action_keys['interact']
         # interact() 不返回拒绝投递的结果。固定本次按键和设备，避免松手时重读配置。
@@ -287,6 +337,8 @@ class BagelExtract(BagelOperation):
         if interrupted is not None or title is None:
             return interrupted
         self._end_hold()
+        if self._resume_only and not self._attempted_hold:
+            return self.round_fail('已进入结算，本次未长按撤离锚点')
         if title == 'VICTORY':
             return self.round_success(success_status)
         if title == 'DEFEAT':
@@ -311,12 +363,17 @@ class BagelExtract(BagelOperation):
             interrupted = self._interrupted(generation)
             if interrupted is not None:
                 return interrupted
+            if self._resume_only and not self._attempted_hold:
+                return self.round_fail('倒计时已开始，本次未长按撤离锚点')
             return self.round_success('倒计时已出现')
-        prompt, target = _anchor_prompt_state(self.ctx, self.last_screenshot)
+        if self._resume_only and self._hold_started is None and not self._attempted_hold and not self.in_run_hud():
+            self._resume_prompt = None
+            return self.round_retry('等待贝果局内画面', wait=.3)
+        prompt, target, button = _anchor_prompt_state(self.ctx, self.last_screenshot)
         interrupted = self._interrupted(generation)
         if interrupted is not None:
             return interrupted
-        if self._anchor_target is not None and prompt == 'missing' and self.last_screenshot[::8, ::8].mean() < 3:
+        if self._attempted_hold and prompt == 'missing' and self.last_screenshot[::8, ::8].mean() < 3:
             # 录像 B 在 1265.3 秒出现倒计时、1266.5 秒就已黑屏。慢帧可能漏掉整段倒计时。
             # 黑屏只允许松手并等待，仍须在后续新帧读到结算标题和地图才能认定结果。
             self._end_hold()
@@ -326,12 +383,24 @@ class BagelExtract(BagelOperation):
                 or (target is not None and self._anchor_target is not None and target != self._anchor_target)):
             self._end_hold()
             return self.round_fail(self.STATUS_UNSAFE_ANCHOR)
-        if self.combat is not None and self.combat.in_battle(self.last_screenshot):
+        in_battle = self.combat is not None and self.combat.in_battle(self.last_screenshot)
+        interrupted = self._interrupted(generation)
+        if interrupted is not None:
+            return interrupted
+        if in_battle:
             # 战斗中锚点提示仍可能显示（甚至只显示 LT），但长按会被战斗锁住/打断，
             # 必须交给战斗守卫清场后再回来长按。
             self._end_hold()
+            if target is not None:
+                self._anchor_target = target
             log.info('贝果撤离：锚点交互区处于战斗状态，先自动战斗清场')
             return self.round_success(self.STATUS_CLEAR_BATTLE)
+        if self._after_clear:
+            if prompt == 'missing':
+                return self._return_after_clear(generation)
+            # 提示在移动中出现时先停止转向和前进，下一张静止画面才能长按。
+            self._finish_recovery()
+            return self.round_wait('清场后重新核验锚点', wait=0.2)
         now = time.monotonic()
         if self._hold_started is not None:
             if now - self._hold_started < EXTRACT_HOLD_SECONDS:
@@ -344,10 +413,20 @@ class BagelExtract(BagelOperation):
             log.info('贝果撤离：长按 %.1f 秒倒计时未出现，松手后重试一次', EXTRACT_HOLD_SECONDS)
             return self.round_wait('长按超时，松手后重试', wait=0.5)
         if prompt != 'ready':
+            self._resume_prompt = None
             return self.round_retry(self.STATUS_PROMPT_MISS, wait=0.5)
+        if self._resume_only:
+            previous = self._resume_prompt
+            self._resume_prompt = (target, button, self.last_screenshot_time)
+            if (previous is None or previous[:2] != (target, button)
+                    or self.last_screenshot_time - previous[2] > 1.5):
+                return self.round_wait('复核当前撤离锚点', wait=.2)
+            self._resume_prompt = None
+        self._prompt_button = button
         if not self._press_interact_hold():
             return self.round_retry('撤离交互输入未送达', wait=0.5)
         self._anchor_target = target
+        self._attempted_hold = True
         self._hold_started = now
         interrupted = self._interrupted(generation)
         if interrupted is not None:
@@ -380,7 +459,7 @@ class BagelExtract(BagelOperation):
             return self.round_fail('缺少战斗守卫，无法清场')
         self._end_hold()
         log.info('贝果撤离：锚点交互区处于战斗状态，先自动战斗清场')
-        outcome = self.combat.fight(self, self._game_in_foreground)
+        outcome = self.combat.fight(self, self._game_in_foreground, budget=self.budget)
         self._end_hold()
         if outcome == 'stopped':
             return self.round_fail('人工结束')
@@ -388,12 +467,16 @@ class BagelExtract(BagelOperation):
             return self.round_fail(self.STATUS_FRAME_LOST)
         if outcome == 'timeout':
             return self.round_fail('撤离前战斗超时，保留现场')
+        if outcome == 'time-low':
+            return self.round_fail('撤离前战斗时间不足，保留现场')
         if outcome == 'defeated':
             return self.round_fail(self.STATUS_DEFEATED, data='锚点战斗中出现 DEFEAT 结算')
         if outcome == 'extracted':
             return self.round_success('已到贝果结算')
         if outcome != 'cleared':
             return self.round_fail('撤离前战斗结果未确认，保留现场')
+        self._frame_stamp = self.last_screenshot_time
+        self._after_clear = self.recovery is not None and self.budget is not None
         log.info('贝果撤离：锚点前战斗结束（%s），重新核验锚点', outcome)
         return self.round_success('战斗已清场')
 

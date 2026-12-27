@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 import numpy as np
 from cv2.typing import MatLike
 from src.runtime.stage_watchdog import monitored_operation
+from onedragon.base.controller.pc_button.gamepad_focus import GamepadFocus
 
 from onedragon.base.debug.debug_trace_bus import (
     DebugTraceBus,
@@ -221,6 +222,8 @@ class Operation(OperationBase):
 
         # 初始化相关属性
         self.operation_start_time: float = now
+        self._gamepad_clock = None
+        self._gamepad_waiting = False
         self._last_round_log = None
         self.pause_start_time: float = now
         self.current_pause_time: float = 0
@@ -235,6 +238,8 @@ class Operation(OperationBase):
         self._goto_screen_loading = False
         self._goto_screen_loading_start_time = 0
         self._current_node_start_time = now
+        self._current_node_entered_at = now
+        self._wait_stall = None
         self._previous_round_result = None
         self.node_status.clear()
 
@@ -434,20 +439,39 @@ class Operation(OperationBase):
             return op_result
 
         op_result: OperationResult | None = None
+        from onedragon.base.operation import dry_run
         while True:
-            self.round_start_time = time.time()
-            if self.timeout_seconds != -1 and self.operation_usage_time >= self.timeout_seconds:
-                op_result = self.op_fail(Operation.STATUS_TIMEOUT)
-                break
             if self.ctx.run_context.is_context_stop:
                 op_result = self.op_fail('人工结束')
                 break
             elif self.ctx.run_context.is_context_pause:
+                self._gamepad_clock = None
                 time.sleep(1)
                 continue
+            if self._wait_for_gamepad():
+                time.sleep(.08)
+                continue
+            self.round_start_time = time.time()
+            if self.timeout_seconds != -1 and self.operation_usage_time >= self.timeout_seconds:
+                op_result = self.op_fail(Operation.STATUS_TIMEOUT)
+                break
+
+            if dry_run.stop_before() and self._current_node is not None and dry_run.checkpoint(self, self._current_node.cn):
+                log.info('%s 调试演练停止于 %s 之前', self.display_name, self._current_node.cn)
+                op_result = self.op_fail(f'调试演练停止于：{self._current_node.cn}')
+                break
 
             try:
                 round_result: OperationRoundResult = self._execute_one_round()
+                if round_result is not None and round_result.is_fail and self.is_intentional_stop(round_result.status):
+                    # 动作断点和节点断点一样直接结束，避免触发失败截图、通知或下一条恢复路径。
+                    reason = round_result.status
+                    if reason == '调试演练停止':
+                        hits = dry_run.hits()
+                        if hits and hits[-1]['operation'] == self.op_name:
+                            reason = f"调试演练停止于：{hits[-1]['node']}"
+                    op_result = self.op_fail(reason, round_result.data)
+                    break
                 if self._current_node is None or not self._current_node.mute:
                     node_name = 'none' if self._current_node is None else self._current_node.cn
                     from_node_name = 'none' if self._previous_node is None else self._previous_node.cn
@@ -524,14 +548,6 @@ class Operation(OperationBase):
                     op_result = self.op_fail(round_result.status)
                     break
             else:  # 继续下一个节点
-                from onedragon.base.operation import dry_run
-                if next_node.cn in dry_run.stop_before():
-                    # 调试演练：在会消耗资源或不可撤销的节点之前停止整个应用，不执行该节点。
-                    dry_run.record_hit(self.op_name, next_node.cn)
-                    log.info('%s 调试演练：已到达 %s 之前，停止执行', self.display_name, next_node.cn)
-                    self.ctx.run_context.stop_running()
-                    op_result = self.op_fail(f'调试演练停止于：{next_node.cn}')
-                    break
                 self._previous_round_result = round_result
                 self._previous_node = self._current_node
                 self._current_node = next_node
@@ -540,6 +556,39 @@ class Operation(OperationBase):
 
         self.after_operation_done(op_result)
         return op_result
+
+    @property
+    def gamepad_interrupted(self) -> bool:
+        """仅供能安全重读画面的导航节点判断本轮输入是否受阻。"""
+        previous = getattr(self, '_gamepad_clock', None)
+        if previous is None:
+            return False
+        guard, total, _ = previous
+        return not guard.closed and (guard.blocked or guard.blocked_time > total)
+
+    def _wait_for_gamepad(self) -> bool:
+        """系统界面使用手柄时等待，恢复后按原节点取新帧，不重放被打断的输入。"""
+        pad = getattr(getattr(self.ctx, 'controller', None), 'btn_controller', None)
+        guard = getattr(pad, 'focus_guard', None)
+        if not isinstance(guard, GamepadFocus) or guard.closed:
+            self._gamepad_clock = None
+            self._gamepad_waiting = False
+            return False
+        waiting = guard.blocked or not guard.permit()
+        total = guard.blocked_time
+        previous = self._gamepad_clock
+        self._gamepad_clock = (guard, total, self._current_node)
+        if previous is not None and previous[0] is guard:
+            # 子操作等待期间，父操作也应扣除同一段时间。
+            elapsed = max(0., total - previous[1])
+            self.pause_total_time += elapsed
+            if previous[2] is self._current_node and self._current_node_start_time is not None:
+                self._current_node_start_time += elapsed
+        if waiting != self._gamepad_waiting:
+            self._gamepad_waiting = waiting
+            self._report_round_progress(getattr(self._current_node, 'cn', ''),
+                                        '等待系统界面释放手柄' if waiting else '手柄已恢复', None)
+        return waiting
 
     def _execute_one_round(self) -> OperationRoundResult:
         """执行当前操作节点的一轮。
@@ -641,7 +690,8 @@ class Operation(OperationBase):
         small = screen[::20, ::20].astype(np.int16)
         key = (self._current_node.cn if self._current_node is not None else None, round_result.status)
         stall = getattr(self, '_wait_stall', None)
-        now = time.time()
+        # 归零期间不计时。恢复后要与上一张有效画面比较，频繁拦截不应重置超时。
+        now = time.time() - getattr(self, 'pause_total_time', 0.)
         if (stall is None or stall[0] != key or stall[1].shape != small.shape
                 or float(np.mean(np.abs(small - stall[1]))) > 4):
             self._wait_stall = (key, small, now)
@@ -692,11 +742,19 @@ class Operation(OperationBase):
         run_context = getattr(self.ctx, 'run_context', None)
         if run_context is None or not hasattr(run_context, 'report_progress'):
             return
+        detail = f'{status}{self._round_kind_text(round_result)}'
         run_context.report_progress('当前步骤', f'{self.op_name} · {node_name}')
-        run_context.report_progress('步骤状态', f'{status}{self._round_kind_text(round_result)}')
+        run_context.report_progress('步骤状态', detail)
 
     def _log_failure_screen(self) -> None:
         """ok-zzz: 节点失败时记下画面上识别到的文字（不含 UID），别人机器上的失败也能从日志判断当时的画面。"""
+        captured = getattr(self, 'last_screenshot_time', 0)
+        run_context = getattr(self.ctx, 'run_context', None)
+        previous = getattr(run_context, 'last_failure_screen_time', 0)
+        if captured and isinstance(previous, (int, float)) and captured <= previous:
+            # 子指令可能已运行多分钟，父指令的旧画面不能覆盖最近的失败现场。
+            log.debug('%s 跳过过期的失败画面', self.display_name)
+            return
         screen = self.last_screenshot
         ocr_service = getattr(self.ctx, 'ocr_service', None)
         if not isinstance(screen, np.ndarray) or screen.ndim < 2 or ocr_service is None:
@@ -715,8 +773,9 @@ class Operation(OperationBase):
         if len(words) > 800:
             words = words[:800] + '…'
         log.info('%s 失败时画面文字：%s', self.display_name, words or '（未识别到文字）')
-        run_context = getattr(self.ctx, 'run_context', None)
         if run_context is not None and hasattr(run_context, 'report_progress'):
+            if captured and hasattr(run_context, 'last_failure_screen_time'):
+                run_context.last_failure_screen_time = captured
             shown = words if len(words) <= 160 else words[:160] + '…'
             run_context.report_progress('失败画面', f'{self.op_name}：{shown or "（未识别到文字）"}')
 
@@ -727,6 +786,8 @@ class Operation(OperationBase):
         """
         self.node_retry_times = 0  # 每个节点都可以重试
         self._current_node_start_time = time.time()  # 每个节点单独计算耗时
+        self._current_node_entered_at = self._current_node_start_time
+        self._wait_stall = None
         self.node_clicked = False  # 重置节点点击
         self._goto_screen_debounce_source = None
         self._goto_screen_debounce_start_time = 0
@@ -828,7 +889,7 @@ class Operation(OperationBase):
 
     @staticmethod
     def is_intentional_stop(status: str | None) -> bool:
-        return status == '人工结束' or str(status).startswith('调试演练停止于')
+        return status in ('人工结束', '调试演练停止') or str(status).startswith('调试演练停止于')
 
     def after_operation_done(self, result: OperationResult):
         """处理操作完成后的处理。
@@ -1606,6 +1667,14 @@ class Operation(OperationBase):
                 self._goto_screen_debounce_start_time = 0
                 self._goto_screen_loading = False
                 self._goto_screen_loading_start_time = 0
+            # 手柄选中标签为黑字黄底，旧版黄字模板可能无法识别过渡经过的训练页。
+            # 仅在手册导航中交给完整页签和唯一焦点检查，未知页面不能直接发按键。
+            navigate = getattr(self.ctx, 'navigate_background_screen', None)
+            if (screen_name.startswith('快捷手册-') and callable(navigate)
+                    and getattr(getattr(self.ctx, 'controller', None), 'background_mode', False)):
+                result = navigate(self, screen, screen_name, current=None)
+                if result is not None:
+                    return result
             return self.round_retry(Operation.STATUS_SCREEN_UNKNOWN, wait=retry_wait, wait_round_time=retry_wait_round)
         if self._goto_screen_loading:
             in_debounce = time.time() - self._goto_screen_debounce_start_time < screen_switch_debounce

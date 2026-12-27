@@ -399,6 +399,8 @@ class _Editor extends State<Editor> {
         child: value is int
             ? NumberBox<int>(
                 value: value,
+                min: f['min'] as int?,
+                max: f['max'] as int?,
                 onTextChange: instant && !settings
                     ? (text) => update(int.tryParse(text))
                     : null,

@@ -35,6 +35,50 @@ def coffee():
     return op
 
 
+def test_coffee_counter_rechecks_after_interrupted_press(monkeypatch):
+    op = coffee_conversation()
+    wait_world = Mock(return_value=op.round_success('大世界-普通'))
+    monkeypatch.setattr('zzz_od.application.coffee.coffee_app.wait_world_round', wait_world)
+    monkeypatch.setattr('zzz_od.application.coffee.coffee_app.menu_words',
+                        Mock(side_effect=[['汀曼大师'], ['莲姐', '汀曼大师特调'], ['打曼大师']]))
+    op.ctx.controller.interact.side_effect = [False, True]
+    assert op.move_and_interact().result == R.WAIT
+    op.ctx.controller.interact.assert_not_called()
+    assert op.move_and_interact().result == R.RETRY
+    assert op.move_and_interact().result == R.RETRY
+    assert op.ctx.controller.interact.call_count == 1
+    assert op.move_and_interact().is_success
+    assert op.ctx.controller.interact.call_count == 2
+    op.ctx.controller.move_w.assert_not_called()
+
+
+def test_coffee_dialogue_after_interruption_never_receives_an_extra_press(monkeypatch):
+    op = coffee_conversation()
+    monkeypatch.setattr('zzz_od.application.coffee.coffee_app.wait_world_round',
+                        Mock(return_value=op.round_fail('未到达大世界')))
+    op.round_by_find_area = Mock(side_effect=[op.round_fail(), op.round_success()])
+    assert op.move_and_interact().result == R.RETRY
+    assert op.move_and_interact().is_success
+    op.ctx.controller.interact.assert_not_called()
+    op.ctx.controller.move_w.assert_not_called()
+
+
+def test_coffee_street_interaction_retry_never_repeats_the_walk(monkeypatch):
+    from zzz_od.application.coffee.coffee_config import CoffeeTransportPoint
+    op = coffee_conversation()
+    op.config.transport_point = CoffeeTransportPoint.POINT_1.value.value
+    monkeypatch.setattr('zzz_od.application.coffee.coffee_app.wait_world_round',
+                        Mock(return_value=op.round_success('大世界-普通')))
+    monkeypatch.setattr('zzz_od.application.coffee.coffee_app.turn_to_angle',
+                        Mock(return_value=op.round_success()))
+    op.ctx.controller.interact.side_effect = [False, True]
+    assert op.move_and_interact().result == R.WAIT
+    assert op.move_and_interact().result == R.RETRY
+    assert op.move_and_interact().is_success
+    op.ctx.controller.move_w.assert_called_once()
+    assert op.ctx.controller.interact.call_count == 2
+
+
 def test_coffee_uses_available_real_menu_not_unavailable_extra_coffee():
     op=coffee()
     assert op.choose_coffee().is_success
@@ -162,6 +206,121 @@ def test_coffee_never_orders_without_actual_free_label_and_name():
     assert not op.had_coffee_list
 
 
+def test_coffee_rejected_pad_does_not_mark_order_or_reward():
+    op = coffee()
+    op._pad_charge_confirmed = 0
+    op.ctx.controller.btn_press.return_value = False
+    assert op.choose_coffee().is_success
+    assert op.order_coffee().result == R.RETRY
+    assert not op._pad_coffee_ordered
+    op.round_by_find_area = Mock(return_value=op.round_success('电量确认'))
+    assert op.skip_after_order().result == R.RETRY
+    assert op.charge_confirm().result == R.RETRY
+    assert op._pad_charge_confirmed == 0
+    assert not op.had_coffee_list
+
+
+def coffee_conversation():
+    from zzz_od.application.coffee.coffee_config import CoffeeTransportPoint
+    op = coffee()
+    op.config = SimpleNamespace(transport_point=CoffeeTransportPoint.POINT_2.value.value)
+    op._pad_limit_seen = False
+    op.last_screenshot[:] = 0
+    op.ctx.screen_loader = SimpleNamespace(
+        get_area=lambda *_: SimpleNamespace(rect=Rect(1438, 536, 1914, 830)))
+    op.round_by_find_area = Mock(return_value=op.round_success())
+    op.check_and_update_current_screen = Mock(return_value=None)
+    op.ctx.ocr_service.get_ocr_result_list = Mock(return_value=[])
+    return op
+
+
+@pytest.mark.parametrize('scene', ['coffee-hills-first', 'coffee-city-first'])
+def test_live_tin_master_order_sentence_stops_before_focused_drink(monkeypatch, scene):
+    from zzz_od.application.coffee import coffee_app as module
+    op = coffee_conversation()
+    fixture(op, scene)
+    checkpoint = Mock(return_value=True)
+    monkeypatch.setattr(module.dry_run, 'checkpoint', checkpoint)
+    assert op.dialog_choose_coffee().is_fail
+    checkpoint.assert_called_once_with(op, '咖啡店-确认对话点单')
+    op.ctx.controller.btn_press.assert_not_called()
+    assert not op.had_coffee_list and not op._pad_coffee_ordered
+
+
+@pytest.mark.parametrize('text', ['请来一杯汀曼特调（淡）！', '请来一杯汀曼！', '不要汀曼特调', '请来一杯汀曼特调，购买',
+                                  '来杯「汀曼特调', '来杯「汀曼特调」购买', '来杯「汀曼特调（浓）」！'])
+def test_incomplete_coffee_name_cannot_advance_the_dialogue_even_with_a_prompt(text):
+    op = coffee_conversation()
+    rows = fixture(op, 'coffee-hills-first')
+    rows[0].data = text
+    icon = cv2.imread(str(BASE.parent / 'dialogue/tin-master-pad-a.png'))
+    op.last_screenshot[965:1030, 1451:1517] = cv2.cvtColor(icon, cv2.COLOR_BGR2RGB)
+    rows.append(SimpleNamespace(data='要来杯什么？', center=Rect(500, 900, 1300, 976).center))
+    assert op.dialog_choose_coffee().result == R.RETRY
+    op.ctx.controller.btn_press.assert_not_called()
+
+
+def test_coffee_tin_master_requires_limit_notice_and_world_after_advance():
+    op = coffee_conversation()
+    op.check_and_update_current_screen.return_value = '大世界-普通'
+    assert op._pad_dialogue(False).result == R.RETRY
+    assert op.dialog_choose_coffee().result == R.RETRY
+    op.ctx.controller.btn_press.assert_not_called()
+    icon = cv2.imread(str(BASE.parent / 'dialogue/tin-master-pad-a.png'))
+    op.last_screenshot[965:1030, 1451:1517] = cv2.cvtColor(icon, cv2.COLOR_BGR2RGB)
+    op.ctx.ocr_service.get_ocr_result_list.side_effect = lambda image, rect: (
+        [SimpleNamespace(data='为了您的健康，还请明天再来吧。')] if rect.y1 == 850 else [])
+    op.ctx.controller.btn_press.return_value = False
+    assert op.dialog_choose_coffee().result == R.RETRY
+    assert not op._pad_limit_seen
+    op.ctx.controller.btn_press.return_value = True
+    assert op.dialog_choose_coffee().result == R.RETRY
+    assert op._pad_limit_seen
+    op.check_and_update_current_screen.return_value = None
+    assert op._pad_dialogue(False).result == R.RETRY
+    op.check_and_update_current_screen.return_value = '大世界-普通'
+    assert op._pad_dialogue(False).status == '已喝过'
+    assert not op._pad_coffee_ordered
+
+
+@pytest.mark.parametrize('third', [True, False])
+def test_coffee_dialogue_rechecks_focus_and_confirmation_before_order(monkeypatch, third):
+    from zzz_od.application.coffee import coffee_app as module
+    op = coffee_conversation()
+    if third:
+        op.config.transport_point = module.CoffeeTransportPoint.POINT_3.value.value
+    top = SimpleNamespace(center=Rect(1600, 560, 1700, 620).center, data='先不喝了')
+    cup = SimpleNamespace(center=Rect(1600, 660, 1700, 720).center, data='汀曼特调')
+    rows = op.ctx.ocr_service.get_ocr_result_list.return_value = [top, cup]
+    assert op.dialog_choose_coffee().result == R.RETRY
+    op.ctx.controller.btn_press.assert_not_called()
+    op.last_screenshot[560:620, 1500:1800] = (245, 219, 0)
+    assert op.dialog_choose_coffee().result == R.RETRY
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_dpad_down', press_time=.12)
+    op.last_screenshot[660:720, 1500:1800] = (245, 219, 0)
+    assert op.dialog_choose_coffee().result == R.RETRY
+    assert op.ctx.controller.btn_press.call_count == 1
+    op.last_screenshot[560:620, 1500:1800] = 0
+    rows.append(cup)
+    assert op.dialog_choose_coffee().result == R.RETRY
+    rows.pop()
+    checkpoint = Mock(return_value=True)
+    monkeypatch.setattr(module.dry_run, 'checkpoint', checkpoint)
+    assert op.dialog_choose_coffee().is_fail
+    checkpoint.assert_called_once_with(op, '咖啡店-确认对话点单')
+    assert op.ctx.controller.btn_press.call_count == 1
+    checkpoint.return_value = False
+    op.ctx.controller.btn_press.return_value = False
+    assert op.dialog_choose_coffee().result == R.RETRY
+    assert op.chosen_coffee is None and not op._pad_coffee_ordered
+    op.ctx.controller.btn_press.return_value = True
+    assert op.dialog_choose_coffee().status == ('点单后跳过' if third else '已点单')
+    assert op.chosen_coffee.coffee_name == '汀曼特调' and op._pad_coffee_ordered
+    assert not op.had_coffee_list
+    assert op.dialog_choose_coffee().is_fail
+    assert op.ctx.controller.btn_press.call_count == 3
+
+
 def test_engagement_recovers_once_from_newsstand_and_rechecks_handbook(monkeypatch):
     from zzz_od.application.engagement_reward import engagement_reward_app as module
     from test_signin_background import frame
@@ -202,6 +361,66 @@ def test_engagement_already_claimed_does_not_repeat_input():
     assert op.click_reward().status==op.STATUS_NO_REWARD
     assert op.check_reward().is_success
     op.ctx.controller.btn_press.assert_not_called()
+
+
+@pytest.mark.parametrize('cls,frame,method,counter', [
+    (EngagementRewardApp, 'engagement-before-claim', 'click_reward', '_pad_claims'),
+    (CityFundApp, 'city-task-tab', 'click_task_claim', '_pad_task_claims'),
+    (RiduWeeklyApp, 'weekly-claim-focus', 'claim_score', '_pad_weekly_score'),
+])
+def test_daily_reward_interruption_does_not_spend_claim_attempts(cls, frame, method, counter):
+    op = operation(cls)
+    op.handle_init()
+    fixture(op, frame)
+    op.ctx.controller.btn_press.return_value = False
+    assert getattr(op, method)().result == R.RETRY
+    assert getattr(op, counter) == 0
+    guard = SimpleNamespace(closed=False, blocked=True, blocked_time=0.)
+    op._gamepad_clock = (guard, 0., None)
+    result = getattr(op, method)()
+    assert result.result == R.WAIT and '中断' in result.status
+    assert getattr(op, counter) == 0
+    guard.blocked = False
+    op.ctx.controller.btn_press.return_value = True
+    getattr(op, method)()
+    assert getattr(op, counter) == 1
+
+
+def test_promoter_confirmation_rejection_keeps_selection_unset():
+    op = store()
+    op.ctx.controller.btn_press.return_value = False
+    assert op._confirm_promoter('安比').result == R.RETRY
+    assert not op._pad_promoter_name and not op._pad_promoter_confirms
+    op.ctx.controller.btn_press.return_value = True
+    op._confirm_promoter('比利')
+    assert op._pad_promoter_name == '比利' and op._pad_promoter_confirms == 1
+
+
+def test_interrupted_card_confirmation_checks_new_focus_instead_of_repeating():
+    op = store()
+    fixture(op, 'compendium-hunt-target-focused')
+    op.ctx.controller.btn_press.return_value = False
+    op._gamepad_clock = (SimpleNamespace(closed=False, blocked=False, blocked_time=1.), 0., None)
+    result = compendium_card(op, op.last_screenshot, is_butcher, '初生死路屠夫')
+    assert result.result == R.WAIT and '中断' in result.status
+    assert not getattr(op, '_pad_go_sent', False) and not getattr(op, '_pad_card_steps', 0)
+    op._gamepad_clock = None
+    op.ctx.controller.btn_press.return_value = True
+    op.last_screenshot = cv2.cvtColor(cv2.imread(str(BASE/'compendium-hunt-header-focus.png')), cv2.COLOR_BGR2RGB)
+    assert compendium_card(op, op.last_screenshot, is_butcher, '初生死路屠夫').result == R.WAIT
+    assert pressed_buttons(op) == ['xbox_a', 'xbox_dpad_down']
+    assert not getattr(op, '_pad_go_sent', False) and op._pad_card_steps == 1
+
+
+def test_rejected_labelled_button_does_not_send_a_second_key_in_same_frame():
+    from src.navigation.city_fund import season_screen
+    op = operation(CityFundApp)
+    op.handle_init()
+    fixture(op, 'city-fund-picker-pad')
+    op.ctx.controller.btn_press.return_value = False
+    result = season_screen(op, op.last_screenshot)
+    assert result.result == R.RETRY and '未送达' in result.status
+    assert pressed_buttons(op) == ['xbox_x']
 
 
 @pytest.mark.parametrize('reward_seen,prompt', [(True, '活跃奖助'), (False, '活沃奖助')])
@@ -1057,6 +1276,107 @@ def test_battle_result_without_buttons_sends_nothing_and_presses_are_bounded():
     assert op.check_next().is_fail
 
 
+@pytest.mark.parametrize('background', [True, False])
+def test_repeat_checkpoint_stops_on_result_page_before_input(background):
+    from onedragon.base.operation import dry_run
+    from src.live.guards import profile
+    for task in ('App_ChargePlan', 'App_NotoriousHunt'):
+        assert '战斗结果-再来一次' in profile(task)
+    assert '战斗结果-再来一次' in profile('OneDragonDailyTask', 'charge_plan')
+    op = result_op(True, {'战斗结果-完成', '战斗结果-再来一次'})
+    op.op_name = '战斗后选择'
+    op.ctx.run_context = Mock()
+    op.ctx.controller.background_mode = background
+    op.round_by_find_and_click_area = Mock()
+    dry_run.set_stop_before(['战斗结果-再来一次'])
+    try:
+        assert op.check_next().is_fail
+        op.ctx.run_context.stop_running.assert_called_once()
+        assert dry_run.hits() == [{'operation': '战斗后选择', 'node': '战斗结果-再来一次'}]
+        op.ctx.controller.btn_press.assert_not_called()
+        op.round_by_find_and_click_area.assert_not_called()
+    finally:
+        dry_run.set_stop_before([])
+
+
+@pytest.mark.parametrize('background', [True, False])
+def test_restore_breakpoint_requires_an_actual_popup_after_repeat(background):
+    from onedragon.base.operation import dry_run
+
+    visible = set()
+    op = result_op(True, visible)
+    op.op_name = '战斗后选择'
+    op.ctx.run_context = Mock()
+    op.ctx.controller.background_mode = background
+    op.round_by_find_and_click_area = Mock()
+    dry_run.set_stop_before(['恢复电量'])
+    try:
+        assert op.restore_charge.operation_node_annotation.cn not in dry_run.stop_before()
+        result = op.restore_charge()
+        assert result.is_success and result.status == '战斗结果-再来一次'
+        op.ctx.run_context.stop_running.assert_not_called()
+        assert not dry_run.hits()
+        visible.add('标题-恢复电量')
+        assert op.restore_charge().is_fail
+        op.ctx.run_context.stop_running.assert_called_once()
+        assert dry_run.hits() == [{'operation': '战斗后选择', 'node': '恢复电量'}]
+        op.ctx.run_context.get_config.assert_not_called()
+        op.ctx.controller.btn_press.assert_not_called()
+        op.round_by_find_and_click_area.assert_not_called()
+    finally:
+        dry_run.set_stop_before([])
+
+
+@pytest.mark.parametrize('again', [True, False])
+def test_rejected_result_button_cannot_confirm_on_missing_screen(again):
+    visible = {'战斗结果-完成', '战斗结果-再来一次'}
+    op = result_op(again, visible)
+    op.ctx.controller.btn_press.return_value = False
+    assert op.check_next().result == R.RETRY
+    assert not getattr(op, '_pad_result_requests', 0)
+    visible.clear()
+    assert op.check_next().result == R.RETRY
+    visible.update({'战斗结果-完成', '战斗结果-再来一次'})
+    op.ctx.controller.btn_press.return_value = True
+    assert op.check_next().result == R.WAIT
+    visible.clear()
+    assert op.check_next().status == ('战斗结果-再来一次' if again else '战斗结果-完成')
+
+
+def test_agent_plan_finish_passes_through_repeat_checkpoint():
+    from onedragon.base.operation import dry_run
+    op = result_op(True, {'战斗结果-已达成', '战斗结果-完成', '战斗结果-再来一次'})
+    op.is_agent_plan = True
+    dry_run.set_stop_before(['战斗结果-再来一次'])
+    try:
+        assert op.check_next().result == R.WAIT
+        op.ctx.controller.btn_press.assert_called_once_with('xbox_b', press_time=.12)
+        assert not dry_run.hits()
+    finally:
+        dry_run.set_stop_before([])
+
+
+def test_battle_demo_replays_training_completion_on_selected_row_only(monkeypatch):
+    from src.tasks.battle_demo_task import BattleDemoTask
+    import numpy as np
+    from test_bagel_entry_navigation import real_ocr
+    op = object.__new__(BattleDemoTask)
+    ctx = SimpleNamespace(auto_battle_context=SimpleNamespace(last_check_end_result=None), ocr=real_ocr.__wrapped__())
+    monkeypatch.setattr(BattleDemoTask, 'ctx', ctx)
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    with np.load(BASE / 'training_menu.npz') as parts:
+        frame[175:299, 550:1295] = parts['complete']
+        frame[788:891, 244:516] = parts['targeted']
+        frame[793:889, 1450:1638] = parts['free']
+        op._engaged = False
+        assert op._battle_result(frame) is None
+        op._engaged = True
+        assert '已完成' in op._battle_result(frame)
+        frame[175:299, 550:1295] = parts['waiting']
+        frame[315:405, 1170:1250] = parts['complete'][15:105, 620:700]
+        assert op._battle_result(frame) is None
+
+
 def test_background_world_return_leaves_battle_result_with_b():
     op=operation(BackToNormalWorld);fixture(op,'battle-result-finish')
     op.check_and_update_current_screen=Mock(return_value=None)
@@ -1155,9 +1475,71 @@ def test_menu_hook_leaves_screens_without_a_bottom_bar_route_alone():
     op.ctx.controller.btn_press.assert_called_once_with('xbox_a',press_time=.12)
 
 
+def test_mail_recovers_once_from_verified_lost_void_entry_only():
+    from zzz_od.application.email_app.email_app import EmailApp
+    op = operation(EmailApp)
+    op.handle_init()
+    op.round_by_goto_screen = Mock(return_value=op.round_retry(op.STATUS_SCREEN_UNKNOWN))
+    op.back_to_world = Mock(return_value=op.round_success())
+    labels = []
+    op.ctx.ocr_service = SimpleNamespace(get_ocr_result_list=lambda **kw: labels)
+    assert op.goto_email().result == R.RETRY
+    op.back_to_world.assert_not_called()
+    labels.extend(SimpleNamespace(data=word) for word in ('周期', '悬赏委托完成进度：8000/8000', '矩阵行动'))
+    assert op.goto_email().result == R.WAIT
+    assert op.goto_email().result == R.RETRY
+    op.back_to_world.assert_called_once()
+    op.ctx.controller.btn_press.assert_not_called()
+
+
+def _enable_mail_claim(op):
+    # 现有实帧为领取已灰，保留轮廓并点亮图标和文字来验证可领取分支。
+    button = op.last_screenshot[1007:1045, 78:270]
+    button[button.min(axis=2) >= 60] = 255
+
+
+def test_mail_requires_two_disabled_reads_and_a_bright_neighbor():
+    op = menu_op('email-page')
+    op.handle_init()
+    op.round_by_find_area = Mock(return_value=op.round_success())
+    assert op.click_get_all().result == R.WAIT
+    op.round_by_find_area.return_value = op.round_retry()
+    assert op.click_get_all().result == R.RETRY
+    op.round_by_find_area.return_value = op.round_success()
+    assert op.click_get_all().result == R.WAIT
+    assert op.click_get_all().status == '无可领取邮件'
+    op.ctx.controller.btn_press.assert_not_called()
+    op.last_screenshot[1007:1045, 416:543] = 0
+    assert not op._claim_disabled(op.last_screenshot)
+    assert not op._claim_disabled(op.last_screenshot[:720])
+
+
+def test_mail_button_lighting_up_on_second_frame_is_claimed():
+    op = menu_op('email-page')
+    op.round_by_find_area = Mock(return_value=op.round_success())
+    assert op.click_get_all().result == R.WAIT
+    _enable_mail_claim(op)
+    assert op.click_get_all().is_success
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_x', press_time=.12)
+
+
+def test_mail_check_refuses_to_count_rejected_input():
+    from zzz_od.application.email_app.email_app import EmailApp
+    op = operation(EmailApp)
+    rows = fixture(op, 'email-page')
+    _enable_mail_claim(op)
+    op.round_by_find_area = Mock(return_value=op.round_success())
+    op.ctx.controller.btn_press.return_value = False
+    assert op.click_get_all().result == R.RETRY
+    rows.append(SimpleNamespace(data='确认', center=Rect(920, 700, 1000, 760).center))
+    assert op.click_confirm().result == R.RETRY
+    assert op.back_to_menu().result == R.RETRY
+
+
 def test_mail_uses_controller_buttons_and_confirms_only_a_real_popup():
     from zzz_od.application.email_app.email_app import EmailApp
     op=operation(EmailApp);rows=fixture(op,'email-page')
+    _enable_mail_claim(op)
     op.round_by_find_area=lambda screen,screen_name,area_name: SimpleNamespace(is_success=area_name=='全部领取',status=area_name)
     op.round_by_find_and_click_area=Mock(side_effect=AssertionError('the mail page ignores window-message clicks'))
     assert op.click_get_all().is_success
@@ -1498,6 +1880,9 @@ def test_hunt_weekly_rewards_use_x_for_panel_and_claim():
     fixture(op,'hunt-reward-panel')
     assert op.click_reward_entry().is_success
     op.ctx.controller.btn_press.assert_not_called()
+    assert op.claim_all().status == '当前没有可领取的周期奖励'
+    op.ctx.controller.btn_press.assert_not_called()
+    op.last_screenshot[351:364, 1288:1382] = 245
     op.round_by_find_area=lambda screen,screen_name,area_name: SimpleNamespace(is_success=area_name=='全部领取',status=area_name)
     assert op.claim_all().is_success
     op.ctx.controller.btn_press.assert_called_once_with('xbox_x',press_time=.12)

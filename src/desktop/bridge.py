@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from ok import og
 from ok.core.events import communicate
+from onedragon.base.controller.pc_button.gamepad_focus import gamepad_wait
 from src.controls.capture_compat import selected_capture
 from src.controls.interaction import vigem_bus_status
 from src.desktop.activity import RESET_PERIODS, live_status, record_changes, reset_today, reset_week, task_progress
@@ -207,6 +208,10 @@ class Desktop:
             live_status(live, t.name, t.enabled or t.running, info, record)
             self._activity[k] = record_changes(self._activity.get(k), t.name, phase if t.enabled or t.running else '', info)
         progress = None
+        if not self.executor.paused and (active or any(t.enabled for t in getattr(self.executor, 'trigger_tasks', ()))):
+            wait = gamepad_wait(getattr(og.my_app, '_context', None))
+            if wait:
+                live['gamepad'] = wait
         if active is not None and active not in self.executor.trigger_tasks:
             try:
                 progress = task_progress(active, getattr(og.my_app, '_context', None))

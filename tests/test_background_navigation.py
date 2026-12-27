@@ -136,6 +136,29 @@ def test_unrelated_screen_is_not_intercepted():
     op.ctx.controller.btn_press.assert_not_called()
 
 
+@pytest.mark.parametrize('header', ['training', 'missing', 'no_focus'])
+def test_compendium_switch_when_generic_screen_detection_misses_training(header):
+    op, rows = compendium_fixture()
+    op.ctx.navigate_background_screen = ZContext.navigate_background_screen.__get__(op.ctx)
+    op.check_and_update_current_screen = Mock(return_value=None)
+    op._goto_screen_debounce_source = None
+    op._goto_screen_loading = False
+    op.last_screenshot[:] = 0
+    if header != 'no_focus':
+        op.last_screenshot[128:195, 1090:1250] = (240, 210, 0)
+    rows[:] = [SimpleNamespace(data=name, center=SimpleNamespace(x=x, y=161))
+               for name, x in zip(('目标', '日常', '训练', '作战', '战术'), (799, 986, 1173, 1361, 1547))]
+    if header == 'missing':
+        rows.pop(2)
+    result = op.round_by_goto_screen(screen=op.last_screenshot, screen_name='快捷手册-作战')
+    if header == 'training':
+        assert result.result == R.WAIT
+        op.ctx.controller.btn_press.assert_called_once_with('xbox_rb', press_time=.12)
+    else:
+        assert result.result == R.RETRY
+        op.ctx.controller.btn_press.assert_not_called()
+
+
 def map_open_operation(monkeypatch):
     clock=SimpleNamespace(now=100.)
     monkeypatch.setattr('zzz_od.operation.transport.time.monotonic',lambda:clock.now)
@@ -169,6 +192,44 @@ def test_refused_map_open_stops_before_second_key(monkeypatch):
     assert result.is_fail and '未送达' in result.status
     op.ctx.controller.btn_press.assert_called_once_with('xbox_back', press_time=.12)
     assert not getattr(op, '_map_open_requests', 0)
+
+
+def test_interrupted_map_open_checks_arrival_before_retrying(monkeypatch):
+    op, clock = map_open_operation(monkeypatch)
+    guard = SimpleNamespace(closed=False, blocked=False, blocked_time=8.)
+    op._gamepad_clock = guard, guard.blocked_time, None
+    monkeypatch.setattr('zzz_od.operation.transport.current_focus', lambda _: guard)
+    op.ctx.game_config.get_gamepad_action_keys = lambda: {'minimap': ['xbox_back', 'xbox_a']}
+
+    def reject(*_, **kwargs):
+        guard.blocked = True
+        return False
+
+    op.ctx.controller.btn_press.side_effect = reject
+    assert op.open_map().result == R.WAIT
+    assert not getattr(op, '_map_open_requests', 0)
+    assert op.ctx.controller.btn_press.call_count == 1
+    clock.now += 41
+    guard.blocked_time += 40
+    guard.blocked = False
+    op._gamepad_clock = guard, guard.blocked_time, None
+    op.check_and_update_current_screen.return_value = None
+    assert op.open_map().result == R.WAIT
+    op.is_map_screen.return_value = True
+    assert op.open_map().is_success
+    assert op.ctx.controller.btn_press.call_count == 1
+
+
+def test_map_open_waits_on_an_interrupted_frame_and_retries_on_world(monkeypatch):
+    op, _ = map_open_operation(monkeypatch)
+    guard = SimpleNamespace(closed=False, blocked=False, blocked_time=.2)
+    op._gamepad_clock = guard, 0, None
+    assert op.open_map().result == R.WAIT
+    op.ctx.controller.btn_press.assert_not_called()
+    op._gamepad_clock = guard, .2, None
+    assert op.open_map().result == R.WAIT
+    assert op._map_open_requests == 1
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_back', press_time=.12)
 
 
 def test_background_map_press_without_effect_rearms_input_device_switch(monkeypatch):

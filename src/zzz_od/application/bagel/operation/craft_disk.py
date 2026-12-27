@@ -8,13 +8,17 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from onedragon.base.operation import dry_run
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.utils.log_utils import log
 
+from ..defs import pad_driven
+from ..route.spawn import fresh_spawn_frame
 from ..vision import screen
 from .open_compendium import BagelOpenCompendium
 from .operation import BagelOperation
+from .store_carried import warehouse_button_center
 
 if TYPE_CHECKING:
     from onedragon.base.operation.operation_round_result import OperationRoundResult
@@ -24,8 +28,8 @@ MIN_DISKS_TO_CRAFT: int = 3
 """每合成 1 张高速迷宫存盘需要消耗的常规迷宫存盘数量。"""
 ONE_KEY_CRAFT_MAX_ATTEMPTS: int = 3
 """点击一键合成后未弹出预览的最大尝试次数；超出按无可合成存盘跳过。"""
-CONFIRM_MAX_CLICKS: int = 3
-"""点击一键合成预览「确认」后弹窗仍未关闭的最大次数；超出按硬币不足取消并返回。"""
+CONFIRM_WAIT_FRAMES: int = 3
+"""合成确认只发一次。弹窗持续存在时等待新画面，随后取消。"""
 
 
 def parse_disk_count(text: str) -> int | None:
@@ -50,7 +54,7 @@ def parse_craftable_button_count(text: str) -> int | None:
 def parse_preview_craft_count(text: str) -> int | None:
     """解析一键合成预览弹窗里的「共计合成高级存盘数量: N」。"""
     cleaned = ''.join(text.split())
-    match = re.search(r'数量[:：]?(\d+)', cleaned)
+    match = re.fullmatch(r'(?:共计)?合成(?:高级|高速)(?:迷宫)?存盘数量[:：]?([1-9]\d*)', cleaned)
     if match is None:
         return None
     return int(match.group(1))
@@ -78,13 +82,20 @@ class BagelCraftDisk(BagelOperation):
     STATUS_NOTHING_TO_CRAFT: str = '无可合成的高速迷宫存盘'
     STATUS_SKIPPED_COINS: str = '一键合成未完成，可能齿轮硬币不足'
 
-    def __init__(self, ctx: ZContext) -> None:
+    def __init__(self, ctx: ZContext, *, max_crafts: int | None = None) -> None:
         super().__init__(ctx, op_name='贝果-自动合成高速迷宫存盘', timeout_seconds=90)
+        if max_crafts is not None and (type(max_crafts) is not int or max_crafts <= 0):
+            raise ValueError('可合成张数无效')
+        self.max_crafts = max_crafts
         self.crafted_count: int | None = None
         """本次从一键合成预览读到的预计合成数量；未读到为 None。"""
         self._no_craft_checks: int = 0
         self._one_key_attempts: int = 0
-        self._confirm_clicks: int = 0
+        self._preview_at: float | None = None
+        self._preview_pad: bool | None = None
+        self._confirmed = False
+        self._remaining_preview_frames = 0
+        self._craftable: int | None = None
         self._gain_seen: bool = False
         self._clear_frames: int = 0
         self._outcome_status: str = self.STATUS_NOTHING_TO_CRAFT
@@ -95,10 +106,19 @@ class BagelCraftDisk(BagelOperation):
         self.crafted_count = None
         self._no_craft_checks = 0
         self._one_key_attempts = 0
-        self._confirm_clicks = 0
+        self._preview_at = None
+        self._preview_pad = None
+        self._confirmed = False
+        self._remaining_preview_frames = 0
+        self._craftable = None
         self._gain_seen = False
         self._clear_frames = 0
         self._outcome_status = self.STATUS_NOTHING_TO_CRAFT
+
+    def handle_pause(self) -> None:
+        self._preview_at = None
+        self._preview_pad = None
+        super().handle_pause()
 
     def _in_decode_center(self) -> bool:
         """当前是否在解算中心页面。"""
@@ -140,9 +160,9 @@ class BagelCraftDisk(BagelOperation):
     def prepare_navigation(self) -> OperationRoundResult:
         """从当前画面回到或进入贝果计划-主页面。"""
         if self._gain_open():
-            return self.round_success('已在获得弹窗')
+            return self.round_fail('合成前已有获得弹窗，未操作')
         if self._preview_open():
-            return self.round_success('已在预览弹窗')
+            return self.round_fail('合成前已有预览，未操作')
         if self._in_disk_warehouse():
             return self.round_success('已在存盘仓库')
         if self._in_decode_center():
@@ -229,7 +249,7 @@ class BagelCraftDisk(BagelOperation):
     def enter_craft_mode(self) -> OperationRoundResult:
         """在迷宫存盘仓库 OCR 识别并点击左下角「合成」进入合成模式。"""
         if self._preview_open():
-            return self.round_success('已在预览弹窗')
+            return self.round_fail('进入合成模式前已有预览，未操作')
         if self._in_craft_mode():
             return self.round_success('已进入合成模式')
         if not self._in_disk_warehouse():
@@ -241,6 +261,7 @@ class BagelCraftDisk(BagelOperation):
         if '取消合成' in button_text:
             return self.round_success('已进入合成模式')
         button_count = parse_craftable_button_count(button_text)
+        self._craftable = button_count
         if button_count == 0:
             log.info('贝果自动合成：仓库合成按钮显示可合成 0 次，跳过合成并返回主页面')
             self._outcome_status = self.STATUS_NOTHING_TO_CRAFT
@@ -258,9 +279,11 @@ class BagelCraftDisk(BagelOperation):
     def click_one_key_craft(self) -> OperationRoundResult:
         """在合成模式下 OCR 识别并点击右下角「一键合成」。"""
         if self._preview_open():
+            if self._preview_at is None:
+                return self.round_fail('缺少本次一键合成记录，未操作')
             return self.round_success('已打开一键合成预览')
         if self._gain_open():
-            return self.round_success('已打开获得弹窗')
+            return self.round_fail('合成前已有获得弹窗，未操作')
 
         if self.round_by_find_area(
             self.last_screenshot, '贝果-存盘仓库', '缺少迷宫存盘',
@@ -274,37 +297,40 @@ class BagelCraftDisk(BagelOperation):
             self._outcome_status = self.STATUS_NOTHING_TO_CRAFT
             return self.round_success('无需合成')
 
+        if not fresh_spawn_frame(self.last_screenshot_time, self._preview_at):
+            return self.round_wait('等待存盘仓库新画面', wait=0.3)
+        self._preview_pad = pad_driven(self.ctx)
         clicked = self.round_by_find_and_click_area(
             self.last_screenshot, '贝果-存盘仓库', '一键合成',
         ).is_success
         if clicked:
             self._one_key_attempts += 1
+            self._preview_at = self.last_screenshot_time
             return self.round_wait('已点击一键合成，等待预览弹窗', wait=0.7)
         return self.round_wait('等待识别右下角一键合成按钮', wait=0.5)
 
     @node_from(from_name='点击一键合成', status='已打开一键合成预览')
-    @node_from(from_name='进入存盘合成模式', status='已在预览弹窗')
-    @node_from(from_name='准备前往解算中心', status='已在预览弹窗')
     @operation_node(name='确认一键合成', timeout_seconds=20)
     def confirm_craft_preview(self) -> OperationRoundResult:
-        """在一键合成预览弹窗中，于放宽的 OCR 区域识别并点击「确认」。"""
+        """只确认本次发起、数量与可用额度均已核实的预览。"""
+        if self._preview_at is None or self._preview_pad != pad_driven(self.ctx):
+            return self.round_fail('合成预览已中断，未操作')
+        if not fresh_spawn_frame(self.last_screenshot_time, self._preview_at):
+            return self.round_wait('等待合成预览新画面', wait=0.3)
+        self._preview_at = self.last_screenshot_time
         if self._gain_open():
+            if not self._confirmed:
+                return self.round_fail('合成确认前出现获得弹窗，未操作')
             return self.round_success('已确认合成')
         if not self._preview_open():
-            if self._confirm_clicks > 0:
+            if self._confirmed:
                 return self.round_success('已确认合成')
             return self.round_wait('等待一键合成预览弹窗', wait=0.5)
 
-        if self.crafted_count is None:
-            summary_text = screen.read_area(
-                self.ctx, self.last_screenshot, '贝果-存盘仓库', '一键合成数量',
-            )
-            self.crafted_count = parse_preview_craft_count(summary_text)
-            if self.crafted_count is not None:
-                log.info('贝果自动合成：预览预计合成高速迷宫存盘 %s 个', self.crafted_count)
-
-        if self._confirm_clicks >= CONFIRM_MAX_CLICKS:
-            log.warning('贝果自动合成：一键合成预览弹窗未关闭，可能齿轮硬币不足，取消本次合成')
+        if self._confirmed:
+            self._remaining_preview_frames += 1
+            if self._remaining_preview_frames < CONFIRM_WAIT_FRAMES:
+                return self.round_wait('等待合成结果', wait=0.8)
             clicked = self.round_by_find_and_click_area(
                 self.last_screenshot, '贝果-存盘仓库', '一键合成取消',
             ).is_success
@@ -313,27 +339,55 @@ class BagelCraftDisk(BagelOperation):
                 return self.round_success('取消合成', wait=0.6)
             return self.round_wait('等待识别预览弹窗取消按钮', wait=0.5)
 
-        clicked = self.round_by_find_and_click_area(
-            self.last_screenshot, '贝果-存盘仓库', '一键合成确认',
-        ).is_success
-        if clicked:
-            self._confirm_clicks += 1
-            return self.round_wait('已点击一键合成确认，等待合成结果', wait=0.8)
-        return self.round_wait('在预览弹窗底部寻找确认按钮', wait=0.5)
+        count = parse_preview_craft_count(screen.read_area(
+            self.ctx, self.last_screenshot, '贝果-存盘仓库', '一键合成数量',
+        ))
+        if count is None:
+            return self.round_retry('合成数量无法核实，等待新画面', wait=0.5)
+        if (self.max_crafts is None or count > self.max_crafts
+                or (self._craftable is not None and self._craftable != count)):
+            return self.round_fail('合成数量与本次入仓额度或仓库读数不符，未确认合成')
+        if self.crafted_count is None:
+            self.crafted_count = count
+            return self.round_wait('复核合成数量', wait=0.3)
+        if self.crafted_count != count:
+            return self.round_fail('合成数量发生变化，未确认合成')
+        button = warehouse_button_center(self, '一键合成确认', '贝果-存盘仓库')
+        if (self._preview_at is None or self._preview_pad != pad_driven(self.ctx)
+                or not self.ctx.run_context.is_context_running):
+            return self.round_fail('合成预览已中断，未确认合成')
+        if button is None:
+            return self.round_retry('未识别唯一的合成确认按钮', wait=0.5)
+        if dry_run.checkpoint(self, '贝果-合成'):
+            return self.round_fail('调试演练停止')
+        self._confirmed = True
+        if not self.ctx.controller.click(button):
+            return self.round_fail('合成确认未送达，请核对仓库')
+        log.info('贝果自动合成：确认本次合成高速迷宫存盘 %s 个', count)
+        return self.round_wait('已点击一键合成确认，等待合成结果', wait=0.8)
 
     @node_from(from_name='确认一键合成', status='已确认合成')
-    @node_from(from_name='点击一键合成', status='已打开获得弹窗')
-    @node_from(from_name='准备前往解算中心', status='已在获得弹窗')
     @operation_node(name='确认获得存盘', timeout_seconds=15)
     def confirm_gain(self) -> OperationRoundResult:
         """在「获得」弹窗 OCR 识别并点击「确认」按钮并等待弹窗关闭。"""
+        if (not self._confirmed or self._preview_at is None or self._preview_pad != pad_driven(self.ctx)
+                or not self.ctx.run_context.is_context_running):
+            return self.round_fail('缺少本次合成确认记录')
+        if not fresh_spawn_frame(self.last_screenshot_time, self._preview_at):
+            return self.round_wait('等待合成结果新画面', wait=0.3)
+        self._preview_at = self.last_screenshot_time
         if self._gain_open():
-            self._gain_seen = True
-            self._outcome_status = self.STATUS_CRAFTED
+            if self._gain_seen:
+                return self.round_wait('等待获得弹窗关闭', wait=0.6)
+            if (self._preview_at is None or self._preview_pad != pad_driven(self.ctx)
+                    or not self.ctx.run_context.is_context_running):
+                return self.round_fail('合成结果核对已中断')
             clicked = self.round_by_find_and_click_area(
                 self.last_screenshot, '贝果-存盘仓库', '获得确认',
             ).is_success
             if clicked:
+                self._gain_seen = True
+                self._outcome_status = self.STATUS_CRAFTED
                 return self.round_wait('已点击获得弹窗确认，等待关闭', wait=0.6)
             return self.round_wait('等待识别获得弹窗确认按钮', wait=0.5)
 
@@ -347,8 +401,8 @@ class BagelCraftDisk(BagelOperation):
             self._clear_frames += 1
             return self.round_wait('确认获得弹窗是否出现', wait=0.5)
 
-        if self._gain_seen or self._confirm_clicks > 0:
-            self._outcome_status = self.STATUS_CRAFTED
+        if not self._gain_seen:
+            return self.round_fail('未核实获得高速迷宫存盘，请核对仓库')
         return self.round_success('已关闭获得弹窗')
 
     @node_from(from_name='确认获得存盘', status='已关闭获得弹窗')

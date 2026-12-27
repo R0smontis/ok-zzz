@@ -92,7 +92,7 @@ class TransportBy3dMap(ZOperation):
         if self._background():
             from src.navigation.map import choose_area
             from src.navigation.patrol import as_wait
-            # 区域搜索自身有45步上限，不再被旧鼠标节点的20次重试提前截断。
+            # 区域搜索每个方向有独立的 45 步上限。
             return as_wait(self, choose_area(self, self.last_screenshot))
         if self.target_area.parent_area is None:
             target_area_name = self.target_area.area_name
@@ -230,7 +230,8 @@ class TransportBy3dMap(ZOperation):
 
         for key in ('_patrol_steps', '_patrol_visited', '_patrol_target_rel', '_patrol_nudges', '_patrol_blocked',
                     '_patrol_known', '_patrol_offset', '_patrol_shift', '_patrol_aim', '_patrol_pans', '_background_map_stalls', '_background_expected_point',
-                    '_background_map_motion', '_background_go_requests'):
+                    '_patrol_icons', '_patrol_discovery', '_background_map_motion', '_background_go_requests',
+                    '_patrol_last_progress'):
             self.__dict__.pop(key, None)
         log.info(f'初始化传送点搜索完成，目标：{self.target_tp_name}')
         return self.round_success()
@@ -397,7 +398,9 @@ class TransportBy3dMap(ZOperation):
         """搜索失败后关闭残留的传送点信息弹窗"""
         if self._background():
             # 保留有限搜索的失败原因，不能立即回到同一节点无限重试。
-            return self.round_fail(self._previous_round_result.status if self._previous_round_result else '未找到传送点')
+            previous = self._previous_round_result
+            return self.round_fail(previous.status if previous else '未找到传送点',
+                                   data=previous.data if previous else None)
         self.round_by_find_and_click_area(self.last_screenshot, '3D地图', '按钮-区域信息-关闭')
         return self.round_success()
 

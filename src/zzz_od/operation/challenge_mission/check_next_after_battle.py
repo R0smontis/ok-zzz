@@ -5,6 +5,7 @@
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 from typing import ClassVar
 
+from onedragon.base.operation import dry_run
 from onedragon.base.operation.application import application_const
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
@@ -33,7 +34,7 @@ class ChooseNextOrFinishAfterBattle(ZOperation):
         self.try_next: bool = try_next
         self.is_agent_plan: bool = is_agent_plan
 
-    @node_from(from_name='恢复电量', status='战斗结果-完成')
+    @node_from(from_name='检查重开后的补电弹窗', status='战斗结果-完成')
     @operation_node(name='判断再来一次', is_start_node=True)
     def check_next(self) -> OperationRoundResult:
         result = (self._check_next_by_gamepad() if getattr(self.ctx.controller, 'background_mode', False)
@@ -54,10 +55,16 @@ class ChooseNextOrFinishAfterBattle(ZOperation):
                 return result
 
         if self.try_next:
-            result = self.round_by_find_and_click_area(self.last_screenshot, '战斗画面', '战斗结果-再来一次',
-                                                       success_wait=1, retry_wait=1)
-            if result.is_success:
-                return result
+            if '战斗结果-再来一次' in dry_run.stop_before():
+                if self.round_by_find_area(self.last_screenshot, '战斗画面', '战斗结果-再来一次').is_success:
+                    if dry_run.checkpoint(self, '战斗结果-再来一次'):
+                        return self.round_fail('调试演练停止于：战斗结果-再来一次')
+                    return self.round_retry('等待调试断点生效', wait=.5)
+            else:
+                result = self.round_by_find_and_click_area(self.last_screenshot, '战斗画面', '战斗结果-再来一次',
+                                                           success_wait=1, retry_wait=1)
+                if result.is_success:
+                    return result
 
         return self.round_by_find_and_click_area(self.last_screenshot, '战斗画面', '战斗结果-完成',
                                                  success_wait=5, retry_wait=1)
@@ -84,19 +91,26 @@ class ChooseNextOrFinishAfterBattle(ZOperation):
         requests = getattr(self, '_pad_result_requests', 0)
         if requests >= 4:
             return self.round_fail(f'手柄选择{choice}未生效')
+        if button == 'x' and dry_run.checkpoint(self, '战斗结果-再来一次'):
+            return self.round_fail('调试演练停止于：战斗结果-再来一次')
+        if not pad(self.ctx, button):
+            return self.round_retry(f'手柄选择{choice}未送达，重新核验结算画面', wait=.5)
         self._pad_result_requests = requests + 1
         self._pad_result_choice = choice
-        pad(self.ctx, button)
         return self.round_wait(f'手柄选择{choice}，等待画面变化', wait=1.5)
 
     @node_from(from_name='判断再来一次', status='战斗结果-再来一次')
-    @operation_node(name='恢复电量')
+    @operation_node(name='检查重开后的补电弹窗')
     def restore_charge(self) -> OperationRoundResult:
         # 检查是否在恢复电量界面
         result = self.round_by_find_area(self.last_screenshot, '恢复电量', '标题-恢复电量')
         if not result.is_success:
             # 没有恢复弹窗，说明这次“再来一次”已直接生效
             return self.round_success(status='战斗结果-再来一次' if self.try_next else '战斗结果-完成')
+
+        # 直接重开时已进入下一场，通用节点断点会让战斗失去接管。
+        if dry_run.checkpoint(self, '恢复电量'):
+            return self.round_fail('调试演练停止于：恢复电量')
 
         config: ChargePlanConfig = self.ctx.run_context.get_config(
             app_id=charge_plan_const.APP_ID,
@@ -121,7 +135,8 @@ class ChooseNextOrFinishAfterBattle(ZOperation):
             self._pad_result_choice = None
             self._pad_result_requests = 0
             if getattr(self.ctx.controller, 'background_mode', False):
-                pad(self.ctx, 'b')
+                if not pad(self.ctx, 'b'):
+                    return self.round_retry('取消恢复电量未送达，重新核验弹窗', wait=.5)
                 return self.round_wait('未启用恢复电量，关闭弹窗后重新核验结算画面', wait=.5)
             result = self.round_by_find_and_click_area(self.last_screenshot, '恢复电量', '取消',
                                                        success_wait=1, retry_wait=1)

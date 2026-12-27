@@ -14,7 +14,7 @@ _HUB_GO = Rect(1190, 770, 1740, 983)
 _MAP = Rect(615, 195, 1120, 365)
 _MAP_READY = Rect(1440, 835, 1750, 980)
 _MAP_LOCK = Rect(930, 540, 1420, 760)
-from zzz_od.application.bagel.defs import MAP_RALLY, SELECT_PAGE_MAPS as _MAP_ORDER
+from zzz_od.application.bagel.defs import SELECT_PAGE_MAPS as _MAP_ORDER
 _MAP_CARDS = {'城郊幻境': Rect(230, 277, 490, 359), '雅努斯幻境': Rect(230, 493, 490, 563),
               '黑水基地': Rect(250, 715, 470, 786), '拉力调查模式': Rect(240, 930, 480, 1000)}
 _UNLOCK_TITLE = Rect(826, 449, 1094, 530)
@@ -113,9 +113,19 @@ def hub_visible(op, screen):
     return {'智造工坊', '研发中心', '仓储枢纽'}.issubset(station)
 
 
+def _fresh_button_frame(op, marker):
+    """OCR 处理和前台切换可能耗尽重按间隔，同一截图仍只允许一次操作。"""
+    previous = op.__dict__.get(marker)
+    current = op.last_screenshot_time
+    return (type(current) in (int, float) and isfinite(current)
+            and (previous is None or current > previous))
+
+
 def handle_entry_overlay(op, screen):
     """Advance only observed Bagel onboarding pages; unknown dialogs stay untouched."""
     from onedragon.utils.log_utils import log
+    if not _fresh_button_frame(op, '_bagel_intro_frame'):
+        return op.round_wait('等待贝果引导新画面', wait=.3)
     unlock = handle_map_unlock(op, screen)
     if unlock is not None:
         return unlock
@@ -163,12 +173,15 @@ def handle_entry_overlay(op, screen):
     now = time.monotonic()
     if now - op.__dict__.get('_bagel_intro_pressed_at', -100) < 1.2:
         return op.round_wait('等待贝果引导切换', wait=.3)
-    if bump(op, '_bagel_intro_presses', 20):
+    presses = op.__dict__.get('_bagel_intro_presses', 0)
+    if presses >= 20:
         return op.round_fail('贝果引导未能结束，停止并保留现场')
-    op._bagel_intro_pressed_at = now
     log.info('贝果入口引导：已核验页面，手柄 %s', button.upper())
     if not press(op.ctx, button, hold):
         return op.round_retry('贝果引导输入未送达', wait=.5)
+    op._bagel_intro_presses = presses + 1
+    op._bagel_intro_frame = op.last_screenshot_time
+    op._bagel_intro_pressed_at = time.monotonic()
     return op.round_wait('处理贝果入口引导，等待新画面', wait=.6)
 
 
@@ -239,11 +252,13 @@ def map_selection(op, screen):
     return header if header and not map_obscured(op, screen) else None
 
 
-def rally_locked(op, screen):
-    if op.map_name != MAP_RALLY:
+def map_card_locked(op, screen):
+    """只核对左栏的目标卡，难度标签和相邻地图也会显示 LOCKED。"""
+    card = _MAP_CARDS.get(op.map_name)
+    if card is None:
         return False
-    words = _words(op, screen, _menu(op, _MAP_CARDS[MAP_RALLY]))
-    return any(word.upper() == 'LOCKED' for word in words)
+    words = _words(op, screen, _menu(op, card))
+    return any(word.upper() == 'LOCKED' or word == '未解锁' for word in words)
 
 
 def map_card_center(op, screen):
@@ -262,16 +277,14 @@ def prepare_visible(op, screen):
 
 
 def _recommended_value(words: list[str], label: str) -> str | None:
-    # 金币可能把标签和数字分成两个 OCR 框。只接受完整金额，不能拼接截断或冲突的数字。
-    if len(words) == 2 and words[0].rstrip(':：') == label:
-        return words[1] if re.fullmatch(r'[0-9]{5,6}', words[1]) else None
-    if len(words) == 1:
-        # 原生 16:9 选图页的金币被 OCR 读成 ⚽，仅允许它出现在标签与完整金额之间。
-        coin = '⚽?' if label == '推荐装备价值' else ''
-        match = re.fullmatch(rf'{label}[:：]?{coin}([0-9]{{5,6}})', words[0])
-        if match:
-            return match[1]
-    return None
+    # 选图页的金币会贴在标签末尾、金额开头或单独成框。金额只能来自最后一个完整框。
+    if not 1 <= len(words) <= 3 or not words[0].startswith(label):
+        return None
+    coin = '[⚽😂@]?' if label == '推荐装备价值' else ''
+    if len(words) == 3 and words[1] not in ('⚽', '😂', '@'):
+        return None
+    match = re.fullmatch(rf'{label}[:：]?{coin}([0-9]{{5,6}})', ''.join(words))
+    return match[1] if match and words[-1].endswith(match[1]) else None
 
 
 def prepare_recommended_value(op, screen) -> str | None:
@@ -901,16 +914,13 @@ def unload_slot(op, screen, center):
 
 
 def _step(op, counter, key, status, *, limit=6):
-    stamp = op.__dict__.get('_bagel_menu_input_frame')
-    current = op.last_screenshot_time
-    if (type(current) not in (float, int) or not isfinite(current)
-            or (stamp is not None and current <= stamp)):
+    if not _fresh_button_frame(op, '_bagel_menu_input_frame'):
         return op.round_wait('等待贝果菜单刷新', wait=.4)
     if bump(op, counter, limit):
         return op.round_fail(f'{status}未生效')
     if not press(op.ctx, key):
         return op.round_retry('手柄输入未送达', wait=.5)
-    op._bagel_menu_input_frame = current
+    op._bagel_menu_input_frame = op.last_screenshot_time
     return op.round_wait(status, wait=.6)
 
 
@@ -952,8 +962,8 @@ def choose_map(op, screen):
         return op.round_retry('未核验选中地图，未操作', wait=.5)
     if current[0] == op.map_name:
         return op.round_success(f'已核对{op.map_name}')
-    if rally_locked(op, screen):
-        return op.round_fail('拉力调查模式未解锁')
+    if map_card_locked(op, screen):
+        return op.round_fail(f'{op.map_name}未解锁')
     down = _MAP_ORDER.index(current[0]) < _MAP_ORDER.index(op.map_name)
     return _step(op, '_bagel_map_steps', 'dpad_down' if down else 'dpad_up', f'手柄选择{op.map_name}')
 
@@ -1014,6 +1024,21 @@ def return_to_map(op, screen):
     return _step(op, '_bagel_prepare_back', 'b', '手柄从备战返回选图', limit=3)
 
 
+def _press_entry(op, button, status):
+    # 同一设备在拦截期间完全没有发出按下报告，才允许从新帧重读提示或备战。
+    # 短按后被打断也可能已经生效，不能再次发送。
+    pad = getattr(op.ctx.controller, 'btn_controller', None)
+    before = getattr(pad, 'pressed_reports', None)
+    if press(op.ctx, button):
+        return op.round_success(status)
+    if (type(before) is int and op.gamepad_interrupted and _pad_input_allowed(op)
+            and op.ctx.controller.btn_controller is pad and pad.pressed_reports == before):
+        op._entry_frame_time = op.last_screenshot_time
+        message = '重新核对入场提示' if button == 'a' else '重新核对备战和携带'
+        return op.round_retry('入场按键已拦截，' + message, wait=.3)
+    return op.round_fail('无法确认手柄入场请求是否生效，保留现场')
+
+
 def confirm_focused_dialog(op, screen, status, retry_status='未核验贝果入场提示，未操作'):
     """Send A only when the confirm button, not cancel, is uniquely highlighted."""
     if ('取消' not in _words(op, screen, _ENTRY_CANCEL)
@@ -1026,9 +1051,9 @@ def confirm_focused_dialog(op, screen, status, retry_status='未核验贝果入�
         return op.round_retry('未核验入场确认焦点，未操作', wait=.25)
     if not _pad_input_allowed(op):
         return op.round_fail('手柄确认中断，停止并保留现场')
+    if getattr(op, '_entry_use_pad', None) is True:
+        return _press_entry(op, 'a', status)
     if not press(op.ctx, 'a'):
-        if getattr(op, '_entry_use_pad', None) is True:
-            return op.round_fail('手柄入场确认未送达，停止并保留现场')
         return op.round_retry('手柄输入未送达', wait=.25)
     return op.round_success(status)
 
@@ -1066,9 +1091,7 @@ def start_from_prepare(op, screen):
         return op.round_fail('手柄入场中断，请重新核对选图与携带')
     if not _prepare_start_key_visible(op, screen):
         return op.round_retry('未识别手柄出发按键，未操作', wait=.5)
-    if not press(op.ctx, 'start'):
-        return op.round_fail('手柄入场请求未送达，停止并保留现场')
-    return op.round_success('手柄请求入场')
+    return _press_entry(op, 'start', '手柄请求入场')
 
 
 _GAMEPLAY_GUIDE_TITLE = Rect(300, 200, 550, 320)
@@ -1112,17 +1135,30 @@ def investment_controls(op, screen):
     return controls
 
 
+def _opening_map_seconds(header):
+    timers = [int(match[1]) for word in header if (match := re.fullmatch(r'即将开始00[:：]([0-5][0-9])', word))]
+    return timers[0] if len(timers) == 1 and header.count('图例') == 1 else None
+
+
 def run_map_visible(op, screen):
     """手柄的图例在键鼠识别框左侧，16:10 的顶栏还会整体下移。"""
-    return (getattr(screen, 'shape', None) == (1080, 1920, 3)
-            and '图例' in _words(op, screen, _RUN_MAP_HEADER))
+    if getattr(screen, 'shape', None) != (1080, 1920, 3):
+        return False
+    header = _words(op, screen, _RUN_MAP_HEADER)
+    seconds = _opening_map_seconds(header)
+    if seconds is not None:
+        from src.runtime import stage_watchdog
+        monitor = stage_watchdog.active
+        if monitor is not None:
+            monitor.countdown(op, seconds)
+    return '图例' in header
 
 
 def opening_map_back(op, screen):
     """局中大地图和撤离过渡也有图例及任务页签，只有开局显示「即将开始」。"""
     header = _words(op, screen, _RUN_MAP_HEADER)
-    timers = [match[1] for word in header if (match := re.fullmatch(r'即将开始00[:：]([0-5][0-9])', word))]
-    if header.count('图例') != 1 or len(timers) != 1 or int(timers[0]) <= 2:
+    seconds = _opening_map_seconds(header)
+    if seconds is None or seconds <= 2:
         return None
     if _words(op, screen, _RUN_MAP_TABS) != ['任务', '愿望单']:
         return None
@@ -1253,6 +1289,8 @@ def continue_result(op, screen):
     # 由节点超时判失败。补按只在标题与「继续」同时可见时发出，进到仓库后不会再按。
     if result_title(op, screen) is None or not result_continue_visible(op, screen):
         return op.round_retry('未核验结算页与继续键，未操作', wait=.5)
+    if not _fresh_button_frame(op, '_bagel_result_a_frame'):
+        return op.round_wait('等待结算新画面', wait=.6)
     now = time.monotonic()
     presses = getattr(op, '_bagel_result_a', 0)
     if presses:
@@ -1263,14 +1301,26 @@ def continue_result(op, screen):
     if not press(op.ctx, 'a'):
         return op.round_retry('手柄输入未送达', wait=.5)
     op._bagel_result_a = presses + 1
-    op._bagel_result_a_at = now
+    op._bagel_result_a_frame = op.last_screenshot_time
+    op._bagel_result_a_at = time.monotonic()
     return op.round_wait('等待结算仓库', wait=.6)
 
 
 def warehouse_capacity(op, screen):
     words = _words(op, screen, _WAREHOUSE_CAPACITY)
-    counts = [match[1] for word in words if (match := re.fullmatch(r'全部[（(]([0-9]+/[0-9]+)[）)]', word))]
-    return counts[0] if len(counts) == 1 else ''
+    pattern = r'全部[（(]([0-9]+/[1-9][0-9]*)[）)]'
+    if len(words) == 2 and words[0] == '全部':
+        # 入仓后的 34/70 实帧把标题和括号拆成两行，换框复核完整标题。
+        split = re.fullmatch(pattern, ''.join(words))
+        if not split:
+            return ''
+        words = _words(op, screen, Rect(1035, 195, 1325, 272))
+        if len(words) != 1 or not (check := re.fullmatch(pattern, words[0])) or check[1] != split[1]:
+            return ''
+    if len(words) != 1 or not (match := re.fullmatch(pattern, words[0])):
+        return ''
+    used, total = map(int, match[1].split('/'))
+    return match[1] if used <= total else ''
 
 
 def return_from_warehouse(op, screen):

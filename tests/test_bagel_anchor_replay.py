@@ -18,6 +18,8 @@ from test_bagel_entry_navigation import FIXTURES, _operation, real_ocr  # noqa: 
 from zzz_od.application.bagel.operation.extract import BagelExtract, anchor_prompt_visible
 from zzz_od.application.bagel.operation.exit import BagelExit
 from zzz_od.application.bagel.operation.wait_warehouse import BagelWaitWarehouse
+from zzz_od.application.bagel.route.anchor_return import AnchorReturn
+from zzz_od.application.bagel.route.route_model import BEACON, EXTRACT, BagelRoute, BagelRoutePoint
 from zzz_od.application.bagel.route.route_store import BagelRouteStore
 from zzz_od.application.bagel.vision.map_locator import (
     CROSS_MAP_SCORE, MultiMapLocator, crop_minimap, load_map_locators,
@@ -30,6 +32,28 @@ def anchor_assets():
     screens = ScreenContext()
     screens.reload()
     return screens, load_map_locators()
+
+
+@pytest.mark.parametrize('second, layer_name, x, y', [
+    (1264, '城郊幻境/Custom3', 205, 203),
+    (2314, '城郊幻境/05_1_0', 935, 661),
+])
+def test_recovery_relocalizes_real_frame_and_rejects_far_endpoint(anchor_assets, second, layer_name, x, y):
+    screens, layers = anchor_assets
+    ctx = _operation('困难').ctx
+    ctx.controller.frame_geometry = FrameGeometry(1152, 720).snapshot()
+    ctx.screen_loader = screens
+    screen = normalize_bgr(cv2.imread(str(FIXTURES / f'anchor-b-{second}.png')))
+
+    def locate(offset):
+        route = BagelRoute('test', '测试', 'north', points=[
+            BagelRoutePoint(x, y, layer_name, BEACON), BagelRoutePoint(x + offset, y, layer_name, EXTRACT),
+        ])
+        return AnchorReturn.from_route(route, layers)._locate(ctx, screen)
+
+    assert locate(5)[:2] == ((x, y), 5)
+    assert locate(20) is None
+    ctx.controller.btn_press.assert_not_called()
 
 
 @pytest.mark.parametrize('frames', [(37950, 37953), (37950, 37954), (69412, 69414, 69417, 69431)])
@@ -157,7 +181,36 @@ def test_replay_anchor_through_victory(real_ocr, start, countdown, result):
     ctx.controller.click.assert_not_called()
 
 
-def test_live_warehouse_routes_reach_the_pad_anchor_and_victory(real_ocr, anchor_assets, tmp_path):
+@pytest.mark.parametrize('point, position, ready', [
+    ('away', (933, 677), False), ('edge', (930, 676), True), ('anchor', (926, 675), True),
+])
+def test_live_warehouse_stairs_endpoint_and_interaction_zone(
+    real_ocr, anchor_assets, tmp_path, point, position, ready,
+):
+    screens, layers = anchor_assets
+    ctx = _operation('常规').ctx
+    ctx.controller.frame_geometry = FrameGeometry(1920, 1080).snapshot()
+    ctx.ocr_service = OcrService(real_ocr)
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    with np.load(FIXTURES / 'warehouse-stairs-live.npz', allow_pickle=False) as data:
+        frame[190:425, 1510:1760] = data[point + '_mini']
+        frame[430:760, 1150:1700] = data[point + '_prompt']
+    rect = screens.get_area('贝果-局内', '定位小地图').pc_rect
+    loc = MultiMapLocator(layers)
+    loc.lock_map('城郊幻境')
+    layer, _, center = loc.locate(crop_minimap(ctx, frame, rect))
+    assert layer.name == '城郊幻境/05_1_0' and center == position
+    assert anchor_prompt_visible(ctx, frame) is ready
+    if point == 'anchor':
+        routes, _ = BagelRouteStore(None, data_dir=tmp_path).load_routes()
+        stairs = [r for r in routes if r.route_id.endswith('楼梯撤离') and r.source == 'default']
+        assert len(stairs) >= 5
+        for route in stairs:
+            end = route.points[-1]
+            assert end.kind == EXTRACT and end.layer == layer.name and (end.x, end.y) == center
+
+
+def test_live_warehouse_pad_anchor_and_victory(real_ocr, anchor_assets):
     screens, layers = anchor_assets
     ctx = _operation('常规').ctx
     ctx.controller.frame_geometry = FrameGeometry(1920, 1080).snapshot()
@@ -172,12 +225,8 @@ def test_live_warehouse_routes_reach_the_pad_anchor_and_victory(real_ocr, anchor
         loc = MultiMapLocator(layers)
         loc.lock_map('城郊幻境')
         layer, _, center = loc.locate(crop_minimap(ctx, frame, rect))
-        routes, _ = BagelRouteStore(None, data_dir=tmp_path).load_routes()
-        stairs = [r for r in routes if r.route_id.endswith('-楼梯撤离') and r.source == 'default']
-        assert stairs
-        for route in stairs:
-            end = route.points[-1]
-            assert end.layer == layer.name and np.hypot(end.x - center[0], end.y - center[1]) <= 3
+        # 另一局在提示区边缘也能长按。楼梯路线以新实测的提示区内部为终点。
+        assert layer.name == '城郊幻境/05_1_0' and center == (931, 678)
         op.last_screenshot, op.last_screenshot_time = frame, 1
         assert op.hold_anchor().status == '已按住撤离锚点，等待倒计时'
         # OcrService 按图像对象缓存。不同帧不能在同一张已识别的数组上改像素。

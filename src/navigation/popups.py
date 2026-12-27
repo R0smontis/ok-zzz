@@ -197,7 +197,8 @@ def dismiss_info_popup(op):
         if startup is not None:
             return startup
     popup = info_popup(op, screen)
-    if popup is None:
+    # 操作主动打开的详情由当前步骤读取并关闭。启动公告和更新仍按原流程处理。
+    if popup is None or popup[1] == getattr(op, 'expected_info_popup', None):
         op.__dict__.pop('_info_popup', None)
         return None
     close, title = popup

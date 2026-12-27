@@ -26,6 +26,7 @@ from onedragon.utils import cv2_utils
 from src.runtime.frame_geometry import FrameGeometry
 
 from ..defs import MAP_BLACKWATER, RESOURCE_ROOT, pad_driven
+from .track_path import tracking_path
 
 WALL_MAX_THICKNESS = 9
 
@@ -63,11 +64,13 @@ MIN_WINDOW_ENERGY = 1e-4
 """底图窗口方差下限。零方差窗口会返回有限的 1.0 假高分。"""
 
 
-def crop_minimap(ctx, screen: MatLike, rect) -> MatLike:
+def crop_minimap(ctx, screen: MatLike, rect, *, source_size=None) -> MatLike:
     """Restore only the top-right anchored minimap for controller captures."""
     geometry = getattr(ctx.controller, 'frame_geometry', None)
-    if pad_driven(ctx) and isinstance(geometry, dict) and screen.shape[:2] == (1080, 1920):
-        size = FrameGeometry(*geometry['source'])
+    if source_size is None and pad_driven(ctx) and isinstance(geometry, dict):
+        source_size = geometry['source']
+    if source_size is not None and screen.shape[:2] == (1080, 1920):
+        size = FrameGeometry(*source_size)
         sx, sy = size.ui_scale
         if (sx, sy) != (1, 1):
             x, y = size.ui_point(rect.x1, rect.y1, anchor=(1919, 0))
@@ -91,7 +94,7 @@ def high_pass(gray: MatLike, kernel: int = TEXTURE_HP_KERNEL) -> MatLike:
 
 
 def minimap_texture(rgb: MatLike) -> tuple[MatLike, MatLike]:
-    """提取小地图纹理，圆外清零；不使用颜色或朝向约束。
+    """提取小地图纹理和有效区掩码，排除圆外区域。
 
     Args:
         rgb: 小地图 RGB 图，正方形。
@@ -104,6 +107,17 @@ def minimap_texture(rgb: MatLike) -> tuple[MatLike, MatLike]:
     valid = np.zeros((height, width), np.float32)
     cv2.circle(valid, (width // 2, height // 2), MINIMAP_INNER_RADIUS, 1.0, -1)
     return high_pass(gray) * valid, valid
+
+
+def _texture_candidates(rgb: MatLike):
+    """保持已录路线的定位基准，原图未达到定位门槛时再去除引导线重试。"""
+    texture, valid = minimap_texture(rgb)
+    yield texture, valid
+    _, overlay = tracking_path(rgb)
+    if overlay is not None:
+        masked = valid.copy()
+        masked[overlay > 0] = 0
+        yield texture * masked, masked
 
 
 def _blackwater_texture(rgb: MatLike, valid: MatLike) -> MatLike:
@@ -373,7 +387,13 @@ class MultiMapLocator:
         Returns:
             (命中的层, 评分, 全局坐标圆心)，无法定位时返回 None。
         """
-        texture, valid = minimap_texture(minimap_rgb)
+        for texture, valid in _texture_candidates(minimap_rgb):
+            result = self._locate_texture(minimap_rgb, preferred_layers, texture, valid)
+            if result is not None:
+                return result
+        return None
+
+    def _locate_texture(self, minimap_rgb, preferred_layers, texture, valid):
         if self._map_id == MAP_BLACKWATER:
             texture = _blackwater_texture(minimap_rgb, valid)
         if float(np.abs(texture).sum()) < MINIMAP_MIN_TEXTURE:
@@ -482,7 +502,13 @@ class MultiMapLocator:
         Returns:
             (命中的层, 评分, 全局坐标圆心)；没有候选达到 ``ACCEPT_SCORE`` 时返回 None。
         """
-        texture, valid = minimap_texture(minimap_rgb)
+        for texture, valid in _texture_candidates(minimap_rgb):
+            result = self._locate_at_texture(minimap_rgb, anchors, texture, valid)
+            if result is not None:
+                return result
+        return None
+
+    def _locate_at_texture(self, minimap_rgb, anchors, texture, valid):
         if float(np.abs(texture).sum()) < MINIMAP_MIN_TEXTURE:
             return None
         indices = {locator.name: index for index, locator in enumerate(self.locators)}

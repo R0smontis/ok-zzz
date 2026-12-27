@@ -30,3 +30,61 @@ def test_press_uses_default_duration():
     c = ctx('ds4')
     press(c, 'b')
     c.controller.btn_press.assert_called_once_with('ds4_circle', press_time=.12)
+
+
+@pytest.mark.parametrize('configured,isolated,actual,shortcut', [
+    ('ds4', True, 'xbox', 'xbox_back'),
+    ('ds4', False, 'ds4', 'ds4_touchpad'),
+    ('xbox', True, 'xbox', 'xbox_back'),
+])
+def test_device_and_shortcuts_follow_the_same_desktop_without_saving(monkeypatch, configured, isolated, actual, shortcut):
+    from src.controls import gamepad
+    from zzz_od.config.game_config import GameConfig
+    config = GameConfig.__new__(GameConfig)
+    raw = {'background_gamepad_type': configured}
+    config.get = raw.get
+    config.update = Mock()
+    probe = Mock(return_value=isolated)
+    monkeypatch.setattr(gamepad, '_isolated_desktop', probe)
+    gamepad.bind_gamepad_desktop(config, lambda: 123)
+    assert config.background_gamepad_type == actual
+    assert config.get_gamepad_action_keys()['minimap'] == [shortcut]
+    assert gamepad.pad_key(SimpleNamespace(game_config=config), 'a') == (
+        'ds4_cross' if actual == 'ds4' else 'xbox_a')
+    if configured == 'xbox':
+        probe.assert_not_called()
+    else:
+        probe.assert_called_once_with(123)
+        for result in (None, OSError('desk locked')):
+            probe.side_effect = [result]
+            gamepad.bind_gamepad_desktop(config, lambda: 123)
+            assert config.background_gamepad_type == actual
+        probe.side_effect = [False]
+        gamepad.bind_gamepad_desktop(config, lambda: 45)
+        assert config.background_gamepad_type == 'ds4'
+    config.update.assert_not_called()
+    assert raw == {'background_gamepad_type': configured}
+
+
+@pytest.mark.parametrize('name,active,window,expected', [
+    ('Default', 'Default', 8, False),
+    ('Default', 'Winlogon', 8, False),
+    ('private', 'Default', 8, True),
+    ('private', 'Default', 0, True),
+    ('private', 'Default', 77, None),
+    ('private', 'Winlogon', 8, None),
+    ('private', 'private', 8, None),
+])
+def test_only_bind_a_verified_private_desktop(monkeypatch, name, active, window, expected):
+    import win32service
+    from src.controls.gamepad import _isolated_desktop
+    game = Mock(label=name)
+    game.EnumDesktopWindows.return_value = [8]
+    opened = Mock(label=active)
+    opener = Mock(return_value=opened)
+    monkeypatch.setattr(win32service, 'GetThreadDesktop', lambda tid: game)
+    monkeypatch.setattr(win32service, 'OpenInputDesktop', opener)
+    monkeypatch.setattr(win32service, 'GetUserObjectInformation', lambda desk, _: desk.label)
+    assert _isolated_desktop(window) is expected
+    assert opened.CloseDesktop.call_count == opener.call_count
+    game.CloseDesktop.assert_not_called()

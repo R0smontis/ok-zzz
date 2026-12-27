@@ -6,6 +6,7 @@
 import time
 from typing import ClassVar
 
+from onedragon.base.operation import dry_run
 from onedragon.base.operation.application import application_const
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
@@ -72,6 +73,7 @@ class WitheredDomainApp(ZApplication):
 
     def _reset_round_state(self):
         self.level = self.phase = 1
+        self._pad_result_pending = None
         for key in tuple(self.__dict__):
             if key.startswith(('_hollow_', '_leader_')):
                 self.__dict__.pop(key, None)
@@ -90,18 +92,27 @@ class WitheredDomainApp(ZApplication):
 
     @operation_node(name='初始画面识别', is_start_node=True)
     def check_first_screen(self) -> OperationRoundResult:
+        previous = dry_run.resuming_squad()
+        if previous is not None:
+            from src.navigation.hollow import resume_squad
+            mission, leader = previous
+            if not self._background() or mission != self.mission_name:
+                return self.round_fail('编队续跑需要相同副本和后台手柄')
+            if self.run_record.is_finished_by_week() or self.run_record.is_finished_by_day():
+                return self.round_fail('已达到计划次数，取消出战')
+            return resume_squad(self, self.last_screenshot, leader)
+        if self._background():
+            # 结算页的「确定」也会匹配鸣徽选择，须在通用事件识别前核对标题和成绩。
+            popup = self._hollow_popup_status()
+            if popup:
+                self.level = self.phase = -1
+                return self.round_success(popup)
         event_name = hollow_event_utils.check_screen(self.ctx, self.last_screenshot, set())
         # 特殊兼容：已在副本内，接力运行（层信息忽略）
         if (event_name is not None
                 and event_name not in [
                     HollowZeroSpecialEvent.OLD_CAPITAL.value.event_name,  # 旧都失物是左上角的返回符合 有较多地方存在 不适合这里判断
                 ]):
-            self.level = -1
-            self.phase = -1
-            return self.round_success(WitheredDomainApp.STATUS_IN_HOLLOW)
-
-        if self._background() and self._hollow_popup_visible():
-            # 空洞内弹窗会遮住背包；不能当作未知画面去走快捷手册（那会经菜单放弃本局）。
             self.level = -1
             self.phase = -1
             return self.round_success(WitheredDomainApp.STATUS_IN_HOLLOW)
@@ -118,12 +129,19 @@ class WitheredDomainApp(ZApplication):
 
         return self.round_success('未识别初始画面', wait=1)
 
-    def _hollow_popup_visible(self) -> bool:
+    def _hollow_popup_status(self) -> str | None:
         from onedragon.base.geometry.rectangle import Rect
+        from src.navigation.hollow_events import challenge_summary
         rows = self.ctx.ocr_service.get_ocr_result_list(image=self.last_screenshot, rect=Rect(300, 100, 1620, 1060))
-        words = [str(r.data).replace(' ', '') for r in rows] if isinstance(rows, (list, tuple)) else []
+        if not isinstance(rows, (list, tuple)):
+            return None
+        if challenge_summary(rows):
+            return '空洞挑战结果'
+        words = [str(r.data).replace(' ', '') for r in rows]
         titles = ('受到侵蚀', '获得战利品', '获得')
-        return (any(any(w.startswith(t) for t in titles) for w in words) and any(w in ('确认', '确定') for w in words))             or any(w == '背包' for w in words)
+        if '背包' in words or (any(w.startswith(titles) for w in words) and {'确认', '确定'}.intersection(words)):
+            return self.STATUS_IN_HOLLOW
+        return None
 
     @node_from(from_name='初始画面识别', status='可前往快捷手册')
     @node_from(from_name='初始画面识别', status='未识别初始画面')
@@ -157,7 +175,7 @@ class WitheredDomainApp(ZApplication):
     @node_from(from_name='前往枯萎之都-入口')
     @operation_node(name='选择副本类型')
     def choose_mission_type(self) -> OperationRoundResult:
-        if (self.run_record.is_finished_by_week()
+        if (dry_run.resuming_squad() is not None or self.run_record.is_finished_by_week()
             or self.run_record.is_finished_by_day()):
             return self.round_success(WitheredDomainApp.STATUS_TIMES_FINISHED)
         if self._background():
@@ -214,9 +232,14 @@ class WitheredDomainApp(ZApplication):
 
         return self.round_retry(wait=1)
 
+    @node_from(from_name='初始画面识别', status='已复核出战编队')
     @node_from(from_name='下一步', status='出战')
     @operation_node(name='检测编队')
     def check_squad(self) -> OperationRoundResult:
+        previous = dry_run.resuming_squad()
+        if previous is not None:
+            from src.navigation.hollow import resume_squad
+            return resume_squad(self, self.last_screenshot, previous[1])
         if self._background():
             from src.navigation.hollow import squad_step
             return squad_step(self, self.last_screenshot, self.ctx.withered_domain.challenge_config.target_agents)
@@ -228,6 +251,15 @@ class WitheredDomainApp(ZApplication):
         op = Deploy(self.ctx)
         return self.round_by_op_result(op.execute())
 
+    @node_from(from_name='初始画面识别', status='空洞挑战结果')
+    @operation_node(name='接续挑战结果')
+    def resume_result(self) -> OperationRoundResult:
+        from src.navigation.hollow_events import result_confirm
+        if not self._background():
+            return self.round_fail('接续挑战结果需要后台手柄')
+        return result_confirm(self, self.last_screenshot, resume=True)
+
+    @node_from(from_name='接续挑战结果')
     @node_from(from_name='初始画面识别', status=STATUS_IN_HOLLOW)  # 最开始就在
     @node_from(from_name='下一步', status='继续-确认')
     @node_from(from_name='出战')

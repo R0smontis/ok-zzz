@@ -174,6 +174,55 @@ def test_pad_only_uses_visible_rows_and_rechecks_position(op, monkeypatch):
     op.ctx.controller.btn_press.assert_not_called()
 
 
+@pytest.mark.parametrize('change', ['rotation', 'name', 'price', 'safe', 'missing', 'unidentified'])
+def test_moving_icon_needs_matching_details_before_confirm(op, monkeypatch, change):
+    from onedragon.base.geometry.point import Point
+    from zzz_od.application.bagel.vision.slots import SafeSlotIndices
+    crops = cv2.imread(str(FIXTURES / 'document-rotation.png'))[:, :, ::-1]
+    first, next_frame = [np.zeros((1080, 1920, 3), np.uint8) for _ in range(2)]
+    first[430:550, 209:309] = crops[:, :100]
+    next_frame[430:550, 209:309] = crops[:, 100:]
+    op._centers = (Point(259, 490),)
+    assert organizer.slot_appearance_changed(first, next_frame, op._centers[0])
+    if change == 'missing':
+        next_frame[:] = 0
+    op._pending_before = first
+    op._pending_item_name = None if change == 'unidentified' else '机密资料'
+    op._pending_item_value = 100000
+    op._pending_safe = SafeSlotIndices((), (0,), (1, 2, 3, 4))
+    op.ctx.controller.screenshot.return_value = (11., next_frame)
+    monkeypatch.setattr(organizer, 'read_item_name', lambda *_: '其他' if change == 'name' else '机密资料')
+    monkeypatch.setattr(organizer, 'read_item_worth', lambda *_: Mock(total=300 if change == 'price' else 100000))
+    monkeypatch.setattr(organizer, 'inspect_safe_slots', lambda *_: None if change == 'safe' else op._pending_safe)
+
+    def navigate(ctx, *args, screenshot, on_before_confirm, press, **kwargs):
+        frame = screenshot()
+        return frame is not None and on_before_confirm(frame) and press('a'), 0
+
+    monkeypatch.setattr(pad_transfer, 'pad_store_to_safe', navigate)
+    assert op._pad_store(0) is (change == 'rotation')
+    assert op.ctx.controller.btn_press.call_count == int(change == 'rotation')
+
+
+@pytest.mark.parametrize('fresh', [True, False])
+def test_pad_waits_for_fresh_initial_frame_only(op, monkeypatch, fresh):
+    _load(op, 'B12690')
+    assert op.locate_grid().is_success
+    op._pending_before = op.last_screenshot
+    op._transfer_time = op.last_screenshot_time
+    op.ctx.controller.screenshot.side_effect = [
+        (stamp, op.last_screenshot) for stamp in (10., 10., 11. if fresh else 10., 10.)
+    ]
+    monkeypatch.setattr(organizer.time, 'sleep', lambda _: None)
+
+    def navigate(ctx, *args, screenshot, press, **kwargs):
+        return screenshot() is not None and press('r_thumb'), 0
+
+    monkeypatch.setattr(pad_transfer, 'pad_store_to_safe', navigate)
+    assert op._pad_store(0) is fresh
+    assert op.ctx.controller.btn_press.call_count == int(fresh)
+
+
 @pytest.mark.parametrize('case', ['valid', 'scroll', 'source_changed', 'obscured', 'repeated', 'mode_switch'])
 def test_pad_rechecks_source_during_navigation(op, monkeypatch, case):
     _load(op, 'B12690')

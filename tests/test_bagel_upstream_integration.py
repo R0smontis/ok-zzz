@@ -120,16 +120,57 @@ def test_buy_limit_and_count_disagreement_stop_before_buying(store, monkeypatch)
     assert app.check_ready().is_success
     shop = Mock()
     monkeypatch.setattr(bagel_app, 'BagelBuyKeycard', shop)
-    app._stock = KeycardStock({room: None}, (1, 10))
-    assert app.auto_buy_cards().is_fail
+    for count in (None, -1, True, False):
+        app._stock = KeycardStock({room: count}, (1, 10))
+        assert app.auto_buy_cards().is_fail
     shop.assert_not_called()
     app._stock = KeycardStock({room: 0}, (1, 10))
     shop.return_value.execute.return_value.success = True
     app.auto_buy_cards()
     assert shop.call_args.args[1] == [(app._room_names[room], 2)]
-    assert app._buy_pending == {room: 0}
+    assert app._buy_pending == {room: 2}
     assert app.auto_buy_cards().is_fail
     shop.assert_called_once()
+
+
+@pytest.mark.parametrize('mode', ['safe', 'warehouse'])
+def test_recovered_items_are_deposited_without_resale_or_crafting(monkeypatch, mode):
+    from onedragon.base.operation.operation_base import OperationResult
+
+    cfg = config(mode='extract', map=MAP_OUTSKIRTS, loadout_preset='', auto_clean_warehouse=True,
+                 auto_craft_disk=True, sell_mode=mode)
+    app = app_for(cfg)
+    app._map_layers = []
+    app._carried_disks = 5
+    app._after_round_wait = Mock()
+    app._record_route = Mock()
+    walker = Mock(lost_items_requested=True, last_screenshot=None, routes=[])
+    walker.execute.return_value = OperationResult(True, BagelRouteWalker.STATUS_DONE)
+    factory = Mock(return_value=walker, STATUS_DONE=BagelRouteWalker.STATUS_DONE)
+    monkeypatch.setattr(bagel_app, 'BagelRouteWalker', factory)
+    monkeypatch.setattr(bagel_app, 'collect_round_garbage', Mock())
+    deposit = Mock()
+    deposit.return_value.execute.return_value = OperationResult(
+        True, bagel_app.BagelDeposit.STATUS_DONE, data={'carried_s_disks': 3},
+    )
+    monkeypatch.setattr(bagel_app, 'BagelSettleWarehouse', deposit)
+    craft = Mock()
+    monkeypatch.setattr(bagel_app, 'BagelCraftDisk', craft)
+    back = Mock()
+    back.return_value.execute.return_value = OperationResult(True, '已返回')
+    monkeypatch.setattr(bagel_app, 'BagelReturn', back)
+
+    for attempted in (True, False):
+        walker.lost_items_requested = attempted
+        assert app.run_flow().is_success
+        assert app._protect_lost_items
+        assert app._settle_warehouse(finishing=True).success
+        deposit.assert_called_with(app.ctx, False, filter_groups=(), sell_due=True)
+        assert app._carried_disks == 0
+        assert app.return_after_success().is_success
+        craft.assert_not_called()
+    app._init_investigation()
+    assert not app._protect_lost_items
 
 
 def test_auto_sell_default_and_red_protection():

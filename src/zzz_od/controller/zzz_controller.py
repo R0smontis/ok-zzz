@@ -54,8 +54,9 @@ class ZzzController(ZPcController):
         allowed = self._battle_input_allowed()
         record_event('input_call', action='tap', key=key, allowed=allowed,
                      background=getattr(self, 'background_mode', None))
-        if allowed:
-            super().btn_tap(key)
+        if not allowed:
+            return False
+        return super().btn_tap(key) is not False
 
     def btn_press(self, key, press_time=None):
         allowed = self._battle_input_allowed()

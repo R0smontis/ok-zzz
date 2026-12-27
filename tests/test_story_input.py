@@ -47,6 +47,51 @@ def deliver(scene, action, allowed=lambda: True):
                              input_allowed=allowed)
 
 
+def gamepad(scene, action, allowed=lambda: True):
+    return send_story_action(scene.ctx, scene.screen, action, expected_hwnd=HWND,
+                             input_allowed=allowed, gamepad_only=True)
+
+
+@pytest.mark.parametrize('kind', ['xbox', 'ds4'])
+def test_gamepad_only_moves_once_and_confirms_on_fresh_focus(scene, kind):
+    scene.ctx.game_config = SimpleNamespace(background_gamepad_type=kind)
+    scene.controller.btn_press = Mock(return_value=True)
+    points = (Point(1510, 500), Point(1510, 600))
+    action = StoryAction('option', points[1], '再见', option_points=points)
+    scene.screen[473:527, 1390:1630] = (235, 210, 5)
+    assert not gamepad(scene, action)
+    scene.controller.btn_press.assert_called_once_with(kind + '_dpad_down', press_time=.12)
+    scene.screen[573:627, 1390:1630] = (235, 210, 5)
+    assert not gamepad(scene, action)
+    assert scene.controller.btn_press.call_count == 1
+    scene.screen[473:527, 1390:1630] = 0
+    assert gamepad(scene, action)
+    key = 'ds4_cross' if kind == 'ds4' else 'xbox_a'
+    scene.controller.btn_press.assert_called_with(key, press_time=.12)
+    assert scene.controller.btn_press.call_count == 2
+    scene.window.active.assert_not_called()
+    scene.move.assert_not_called()
+    scene.down.assert_not_called()
+
+
+@pytest.mark.parametrize('why', ['inactive', 'cancelled', 'sensitive', 'stale', 'guard', 'missing', 'no_focus'])
+def test_gamepad_only_rejection_never_falls_back_to_mouse(scene, why):
+    scene.ctx.game_config = SimpleNamespace(background_gamepad_type='xbox')
+    scene.controller.btn_press = Mock(return_value=why != 'guard')
+    scene.controller.background_mode = why != 'inactive'
+    target = Point(1520, 615)
+    if why != 'no_focus':
+        scene.screen[585:650, 1400:1700] = (247, 219, 0)
+    action = StoryAction('option', target, '购买' if why == 'sensitive' else '再见',
+                         option_points=() if why == 'missing' else (target,))
+    checks = iter((why != 'cancelled', why != 'stale'))
+    assert not gamepad(scene, action, lambda: next(checks))
+    assert scene.controller.btn_press.call_count == int(why == 'guard')
+    scene.window.active.assert_not_called()
+    scene.move.assert_not_called()
+    scene.down.assert_not_called()
+
+
 @pytest.mark.parametrize('background,message', [(False, False), (True, False), (False, True)])
 @pytest.mark.parametrize('kind', ['advance', 'option', 'skip', 'confirm_skip', 'menu', 'auto'])
 def test_every_story_action_uses_mouse_without_reconfiguring_other_tasks(scene, background, message, kind):

@@ -68,6 +68,24 @@ def test_real_map_value_and_level_agree(real_ocr, name, source, location, tier):
         'xbox_lb' if tier == '高危' else 'xbox_rb', press_time=.12)
 
 
+@pytest.mark.parametrize('words', [
+    ['推荐装备价值：😂', '12000'], ['推荐装备价值：', '@12000'],
+    ['推荐装备价值：', '⚽', '12000'], ['推荐装备价值：⚽12000'],
+])
+def test_native_map_coin_may_share_either_box(words):
+    assert nav._recommended_value(words, '推荐装备价值') == '12000'
+
+
+@pytest.mark.parametrize('words', [
+    ['推荐装备价值：12', '000'], ['推荐装备价值：', '12', '000'],
+    ['推荐装备价值：😂', '@12000'], ['推荐装备价值：', '@12000K'],
+    ['推荐装备价值：-12000'], ['推荐装备价值：😂', '12000', '12000'],
+    ['推荐装备价值：', '1@2000'], ['推荐装备价值：', '额外', '12000'],
+])
+def test_native_map_coin_never_joins_partial_or_conflicting_digits(words):
+    assert nav._recommended_value(words, '推荐装备价值') is None
+
+
 @pytest.mark.parametrize('target', ['困难', '高危'])
 @pytest.mark.parametrize('value', ['258000', '72', '72100K'])
 def test_map_inconsistent_or_incomplete_value_blocks_confirm_and_switch(target, value):
@@ -308,7 +326,7 @@ def test_entry_executor_stops_start_without_automatic_retry(error):
     op.ctx.controller.btn_press.return_value = False
     result = op.execute()
     assert not result.success
-    assert ('异常' if error else '未送达') in result.status
+    assert ('异常' if error else '无法确认手柄入场请求是否生效，保留现场') in result.status
     op.ctx.controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
 
 

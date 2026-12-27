@@ -21,7 +21,9 @@ from zzz_od.application.hollow_zero.lost_void.operation.interact.lost_void_artif
 )
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.zzz_operation import ZOperation
-from zzz_od.application.hollow_zero.lost_void.mission_screen import common_choice, focused_card, battle_result, single_event_choice, lottery_counts
+from zzz_od.application.hollow_zero.lost_void.mission_screen import (
+    battle_result, common_choice, focused_card, lottery_counts, normalize_choice_title, single_event_choice,
+)
 from src.controls.gamepad import press as pad
 
 
@@ -146,8 +148,15 @@ class LostVoidChooseCommon(ZOperation):
         if self.to_choose_num > 1:
             return self._choose_multiple_with_pad(screen, candidates, chosen)
         single_selected = self.to_choose_num == 1 and len(chosen) == 1
+        # 手柄进入鸣徽页时第一张默认显示“已选择”。有可选卡牌时仍须执行配置的优先级。
+        if single_selected and candidates and getattr(self, '_resonium_choice', False):
+            single_selected = False
         if self.to_choose_num == 1 and getattr(self, 'to_choose_gear_branch', False):
-            single_selected = single_selected or self._get_chosen_count_from_confirm_button(screen, 1) == 1
+            # 两个分支都清楚时按配置定位。默认高亮也会显示 1/1。
+            if {name[-2:] for name in names} == {'-a', '-b'} and len(names) == 2:
+                single_selected = False
+            else:
+                single_selected = single_selected or self._get_chosen_count_from_confirm_button(screen, 1) == 1
         if single_selected:
             if chosen:
                 self._pad_target = chosen[0]
@@ -628,7 +637,8 @@ class LostVoidChooseCommon(ZOperation):
         artifact_pos_list: list[LostVoidArtifactPos] = self.ctx.lost_void.get_artifact_pos(
             screen,
             to_choose_gear_branch=self.to_choose_gear_branch,
-            screen_name='迷失之地-通用选择'
+            screen_name='迷失之地-通用选择',
+            resonium_choice=self._resonium_choice,
         )
 
         can_choose_list = [i for i in artifact_pos_list if i.can_choose]
@@ -655,10 +665,8 @@ class LostVoidChooseCommon(ZOperation):
 
         title_words = [w.strip() for w in ocr_result if len(w.strip()) > 0]
         title_text = ''.join(title_words)
-        normalized_text = (
-            title_text.replace('（', '(').replace('）', ')')
-            .replace(' ', '').replace('　', '')
-        )
+        normalized_text = normalize_choice_title(title_text.replace('（', '(').replace('）', ')'))
+        self._resonium_choice = normalized_text in ('请选择1枚鸣徽', '请选择2枚鸣徽')
 
         def apply_rule(rule_id: str) -> None:
             if rule_id == 'GEAR_GAIN' or rule_id == 'GEAR_UPGRADE':

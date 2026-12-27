@@ -79,6 +79,16 @@ def test_sale_waits_for_each_transition_without_reclicking(sale):
     ]
 
 
+def test_sale_checkpoint_keeps_verified_dialog_open(sale, monkeypatch):
+    sale._preview_requested_at = 1
+    sale._has_area = Mock(return_value=True)
+    gate = Mock(return_value=True)
+    monkeypatch.setattr(clean.dry_run, 'checkpoint', gate)
+    assert sale.confirm_sale_dialog().status == '调试演练停止'
+    gate.assert_called_once_with(sale, '贝果-出售')
+    sale.ctx.controller.click.assert_not_called()
+
+
 def test_pause_during_preview_check_invalidates_confirmation(sale):
     def pause(name):
         sale.handle_pause()

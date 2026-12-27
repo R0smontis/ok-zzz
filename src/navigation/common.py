@@ -5,10 +5,14 @@
 按一次手柄键 → 用各自的计数器设上限。这里把其中逐字重复的部分收成一处，
 各模块的公开函数与返回语义保持不变（移植代码与测试都从原模块导入）。
 """
+from functools import lru_cache
+from pathlib import Path
+
 import cv2
 import numpy as np
 
 from onedragon.base.geometry.rectangle import Rect
+from onedragon.utils import cv2_utils, os_utils
 
 
 WHOLE_SCREEN = Rect(0, 0, 1920, 1080)
@@ -68,6 +72,53 @@ def has_cjk(row, minimum=2):
 
 def in_rect(point, rect):
     return rect.x1 <= point.x < rect.x2 and rect.y1 <= point.y < rect.y2
+
+
+@lru_cache(maxsize=8)
+def controller_template(group, name):
+    path = Path(os_utils.get_resource_path('assets', 'template', group, name, 'raw.png'))
+    if not path.exists():
+        path = Path(__file__).resolve().parents[2] / 'assets/template' / group / name / 'raw.png'
+    return cv2_utils.read_image(str(path))
+
+
+def xbox_green_pixels(screen, x, y):
+    """计数暗色手柄键位内的绿色笔画，避免将明亮底图当成按键。"""
+    if not isinstance(screen, np.ndarray) or screen.shape != (1080, 1920, 3):
+        return None
+    patch = screen[y-11:y+12, x-12:x+11].astype(np.int16)
+    if patch.shape != (23, 23, 3) or np.count_nonzero(patch.max(axis=2) < 60) < 240:
+        return None
+    r, g, b = np.moveaxis(patch, 2, 0)
+    return np.count_nonzero((g > 90) & (g - r > 45) & (g - b > 22))
+
+
+def xbox_interact_ready(screen):
+    """街区接近柜台时，绿色 A 会从移动键下方移至交互键下方。"""
+    interact, move = xbox_green_pixels(screen, 1455, 1034), xbox_green_pixels(screen, 1565, 1034)
+    return interact is not None and move is not None and 95 <= interact <= 215 and move < 25
+
+
+def xbox_a_positions(screen, rect, *, dialogue=False, large=False):
+    template = controller_template('hollow', 'dialog_continue_a')
+    part = screen[rect.y1:rect.y2, rect.x1:rect.x2]
+    if template is None or part.shape[0] < template.shape[0] or part.shape[1] < template.shape[1]:
+        return []
+    if large:
+        # HDD 的横幅对白使用放大一档的继续键，去掉会透出底图的图标外圈。
+        template = cv2.resize(template, (50, 51))[5:-5, 5:-5]
+    elif dialogue:
+        # 台词框背景会透过图标的四角，4K 缩放也会使字母边缘变软。
+        template = cv2.GaussianBlur(template, (5, 5), .75)[3:-3, 3:-3]
+    scores = cv2.matchTemplate(part, template, cv2.TM_SQDIFF_NORMED)
+    positions = []
+    for _ in range(4):
+        score, _, (x, y), _ = cv2.minMaxLoc(scores)
+        if score > .08:
+            break
+        positions.append((rect.x1 + x + template.shape[1] // 2, rect.y1 + y + template.shape[0] // 2))
+        scores[max(0, y - 25):y + 26, max(0, x - 25):x + 26] = 1
+    return positions
 
 
 def focus_mask(part):

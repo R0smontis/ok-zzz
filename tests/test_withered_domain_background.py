@@ -5,11 +5,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import cv2
+import numpy as np
 import pytest
+import yaml
 
 from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
 from src.navigation.hollow import entrance_step, mission_step, next_step, zone_step
+from test_bagel_entry_navigation import real_ocr  # noqa: F401
 from zzz_od.application.hollow_zero.withered_domain.withered_domain_app import WitheredDomainApp
 from test_lost_void_background_menus import operation
 
@@ -29,6 +32,40 @@ def frame(name, op=None):
 
 def pressed(op):
     return [call.args[0] for call in op.ctx.controller.btn_press.call_args_list]
+
+
+def test_capped_challenge_title_and_resume_from_saved_result(real_ocr):
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+    from onedragon.base.screen.screen_info import ScreenInfo
+    from onedragon.base.screen.screen_utils import FindAreaResultEnum, find_area_in_screen
+    op = operation(WitheredDomainApp)
+    op.ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    with np.load(BASE / 'capped-result.npz') as crops:
+        op.last_screenshot[236:409, 622:1293] = crops['header']
+        op.last_screenshot[550:870, 815:1380] = crops['details']
+    config = Path(__file__).parents[1] / 'assets/game_data/screen_info/hollow_zero_battle.yml'
+    info = ScreenInfo(yaml.safe_load(config.read_text(encoding='utf-8')))
+    title = next(a for a in info.area_list if a.area_name == '挑战结果')
+    assert find_area_in_screen(op.ctx, op.last_screenshot, title) == FindAreaResultEnum.TRUE
+    assert op.check_first_screen().status == '空洞挑战结果'
+    assert (op.level, op.phase) == (-1, -1)
+    assert not pressed(op)
+    assert op.resume_result().result == R.WAIT
+    assert pressed(op) == ['xbox_a']
+    op.last_screenshot = np.zeros_like(op.last_screenshot)
+    assert op.resume_result().result == R.WAIT
+    assert op.resume_result().is_success
+    assert pressed(op) == ['xbox_a']
+
+
+@pytest.mark.parametrize('missing', ('挑战结果', '总计用时：', '完成关卡', '暂离', '确定'))
+def test_resume_result_rechecks_title_score_and_both_buttons(missing):
+    op, image = frame('hollow-challenge-result')
+    op.last_screenshot = image
+    rows = op.ctx.ocr_service.get_ocr_result_list(None, None)
+    rows[:] = [r for r in rows if r.data != missing]
+    assert op.resume_result().result == R.RETRY
+    assert not pressed(op)
 
 
 @pytest.mark.parametrize('via_entrance,interval', [(True, 2), (False, 5)])
@@ -148,6 +185,38 @@ def test_next_is_pressed_on_the_menu_button_until_deployment():
     assert result.is_success and result.status == '出战'
 
 
+def test_picker_recognizes_full_rina_name():
+    from src.navigation.hollow import _leader_identity
+    for name in ['亚历山德丽娜·莎芭丝缇安', '丽娜']:
+        assert _leader_identity([SimpleNamespace(data=name, center=Rect(76,891,505,922).center)]).agent_id == 'rina'
+    assert _leader_identity([SimpleNamespace(data='等待丽娜', center=Rect(76,891,505,922).center)]) is None
+
+
+@pytest.mark.parametrize('case', ['ready', 'changed_leader', 'wrong_screen', 'different_mission',
+                                   'weekly_limit', 'daily_limit', 'foreground', 'empty'])
+def test_resume_squad_only_from_verified_deployment_page(monkeypatch, case):
+    from onedragon.base.operation import dry_run
+    fixture = {'empty': 'hollow-squad-empty', 'wrong_screen': 'hollow-picker-settled'}.get(case, 'hollow-leader-ready')
+    op, op_screen = frame(fixture)
+    op.last_screenshot = op_screen
+    op.ctx.controller.background_mode = case != 'foreground'
+    op.mission_name = '其他' if case == 'different_mission' else '旧都列车-内部'
+    op.run_record = SimpleNamespace(is_finished_by_week=lambda: case == 'weekly_limit',
+                                    is_finished_by_day=lambda: case == 'daily_limit')
+    monkeypatch.setattr(dry_run, 'resuming_squad', lambda: ('旧都列车-内部', 'rina' if case == 'changed_leader' else 'roxy'))
+    result = op.check_first_screen()
+    if case == 'ready':
+        assert result.is_success and result.status == '已复核出战编队'
+        assert op._hollow_leader == 'roxy'
+        assert op.check_squad().is_success
+        _, op.last_screenshot = frame('hollow-squad-empty', op)
+        assert op.check_squad().is_fail
+        assert op.choose_mission_type().status == op.STATUS_TIMES_FINISHED
+    else:
+        assert result.is_fail
+    assert not pressed(op)
+
+
 def test_squad_keeps_existing_leader_without_replacing_user_team():
     from src.navigation.hollow import squad_step
     op, screen = frame('hollow-leader-ready')
@@ -209,6 +278,7 @@ def test_unrelated_picker_and_mismatched_confirmation_do_not_succeed():
 def test_roster_selection_and_deploy_are_separate_nodes():
     entries = WitheredDomainApp.check_squad.operation_edge_annotation
     assert any(e.node_from_name == '下一步' and e.status == '出战' for e in entries)
+    assert any(e.node_from_name == '初始画面识别' and e.status == '已复核出战编队' for e in entries)
     deploy = WitheredDomainApp.deploy.operation_edge_annotation
     assert all(e.node_from_name == '检测编队' for e in deploy)
 

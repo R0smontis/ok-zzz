@@ -110,6 +110,27 @@ def test_wind_choices_and_measured_segments(store, clip, side, count):
     assert np.linalg.norm(np.diff(detour, axis=0), axis=1).max() < 25
 
 
+@pytest.mark.parametrize('side, cursor, count', [('高', 6, 31), ('低', 3, 28)])
+def test_ground_floor_motel_route_retains_safe_after_combat(store, side, cursor, count):
+    catalog = store.load_catalog()
+    route = next(r for r in catalog.routes if r.route_id == f'风蚀公路_{side}-旅馆一层绕行撤离')
+    assert not catalog.is_active(route)
+    assert catalog.selected_run(str(route.ref), '城郊幻境', require_extract=True) == route.ref
+    assert len(route.points) == count and all(p.layer == LAYER for p in route.points)
+    assert [p.kind for p in route.points if p.kind != BEACON] == ['electronic_safe', EXTRACT]
+    assert [(p.x, p.y) for p in route.points[cursor - 1:cursor + 4]] == [
+        (169, 382), (157, 384), (149, 382), (144, 381), (137, 380),
+    ]
+    reverse = route_walker.combat_return_path(route.points, cursor, LAYER, (212, 384))
+    assert [(p.x, p.y) for p in reverse] == [
+        (215, 384), (209, 399), (202, 414), (183, 406), (171, 400),
+        (171, 394), (170, 388), (173, 382), (169, 382),
+    ]
+    assert not route_walker.combat_return_path(route.points, cursor, LAYER + '_1', (212, 384))
+    assert not route_walker.combat_return_path(route.points, cursor, LAYER, (193, 381))
+    assert not route_walker.combat_return_path(route.points, cursor, LAYER, (158, 385))
+
+
 def test_wind_high_shortcut_to_motel(monkeypatch, store, context):
     catalog = store.load_catalog()
     routes = {r.route_id: r for r in catalog.routes}

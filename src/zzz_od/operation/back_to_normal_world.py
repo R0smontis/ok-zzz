@@ -23,6 +23,24 @@ from src.navigation.common import bump, focus_mask, has_cjk, in_rect, norm_text,
 from src.navigation.dialogue import SENSITIVE_OPTIONS
 
 
+def _transport_loading(screen: MatLike) -> bool:
+    """核对右下白色邦布，以及全黑背景或带有左上说明的街区传送插画。"""
+    if screen is None or screen.ndim != 3 or screen.shape[2] < 3:
+        return False
+    h, w = screen.shape[:2]
+    if h < 90 or w < 160:
+        return False
+    sample = screen[::max(1, h // 135), ::max(1, w // 240), :3]
+    if np.mean(np.ptp(sample, axis=2) > 20) > .015:
+        return False
+    panel = screen[h * 2 // 100:h * 32 // 100:3, w // 100:w * 29 // 100:3, 1]
+    icon = screen[h * 82 // 100:h * 95 // 100:2, w * 90 // 100:w * 984 // 1000:2, 1]
+    if not .025 < np.mean(icon > 200) < .4:
+        return False
+    return (np.mean(sample[:, :, 1] < 12) > .98
+            or (np.mean(panel < 18) > .55 and np.mean(panel > 200) > .025))
+
+
 class BackToNormalWorld(ZOperation):
 
     def __init__(self, ctx: ZContext, ensure_normal_world: bool = False, allow_battle: bool = False):
@@ -49,6 +67,8 @@ class BackToNormalWorld(ZOperation):
         self._agent_dialog_steps = 0
         self._agent_speaker = None
         self._narration_sent = False
+        self._hdd_notice_glyphs = None
+        self._hdd_notice_waits = self._hdd_notice_count = 0
         self._normal_arrival_waits = 0
         for key in tuple(self.__dict__):
             if key.startswith(('_map_open_', '_quick_nav_')):
@@ -70,6 +90,12 @@ class BackToNormalWorld(ZOperation):
         """
         screen_name_list = ['大世界-普通', '大世界-勘域']
         current_screen = self.check_and_update_current_screen()
+        if (current_screen not in screen_name_list and not getattr(self, '_escaping', False)
+                and getattr(self.ctx.controller, 'background_mode', False)
+                and getattr(getattr(self.ctx, 'run_context', None), 'current_app_id', None) == 'world_patrol'):
+            from zzz_od.application.world_patrol.operation.summoning_field import summoning_field_map
+            if summoning_field_map(self.last_screenshot) is not None:
+                current_screen = '大世界-勘域'
         if current_screen in screen_name_list:
             self.click_exit_battle = False
             self._exit_confirm_sent = False
@@ -85,6 +111,9 @@ class BackToNormalWorld(ZOperation):
                         return self.round_success('传送到录像店')
 
             return self.round_success(status=current_screen)
+
+        if getattr(self.ctx.controller, 'background_mode', False) and _transport_loading(self.last_screenshot):
+            return self.round_retry('等待街区传送加载', wait=.8)
 
         # 退出菜单/确认和战斗 HUD 必须先于通用返回、路径导航和小地图兜底。
         # 否则 B 会取消退出确认，小地图也会把仍在特殊模式的角色误当作已返回。
@@ -301,8 +330,12 @@ class BackToNormalWorld(ZOperation):
 
     def _back_by_gamepad(self) -> OperationRoundResult:
         """Controller fallback: the click fallbacks below report success while the game ignores them."""
+        from src.navigation.hdd import fairy_notice_step
         from src.navigation.menus import press_labelled
         screen = self.last_screenshot
+        notice = fairy_notice_step(self, screen)
+        if notice is not None:
+            return notice
         # Result screens show their actual controller button glyph.
         for label in ('退出', '完成'):
             button = press_labelled(self, screen, label, Rect(1300, 960, 1920, 1080))

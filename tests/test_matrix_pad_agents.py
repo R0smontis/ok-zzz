@@ -87,7 +87,7 @@ def test_selected_focused_card_is_identified_with_real_avatar_and_badge(template
     page = matrix_screen.read_team_page(op)
     match = agents._target_match(op, 'claret')
     assert match is not None and in_rect(match.center, page.focus)
-    assert agents._selected(page, page.focus)
+    assert agents._selected(op, page, page.focus)
 
 
 def card_rect(position):

@@ -5,6 +5,7 @@
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 import time
 
+from onedragon.base.operation import dry_run
 from onedragon.base.operation.application import application_const
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
@@ -30,11 +31,16 @@ class WorldPatrolApp(ZApplication):
     """世界巡逻:按路线自动跑图清怪、开传送点。无体力消耗,耗时较长。"""
 
     def __init__(self, ctx: ZContext):
+        self._trial_route = dry_run.patrol_route()
+        record = (WorldPatrolRunRecord(instance_idx=ctx.current_instance_idx, in_memory=True)
+                  if self._trial_route else ctx.run_context.get_run_record(
+                      app_id=world_patrol_const.APP_ID, instance_idx=ctx.current_instance_idx))
         ZApplication.__init__(
             self,
             ctx=ctx,
             app_id=world_patrol_const.APP_ID,
             op_name=world_patrol_const.APP_NAME,
+            run_record=record,
         )
 
         self.config: WorldPatrolConfig = self.ctx.run_context.get_config(
@@ -42,10 +48,7 @@ class WorldPatrolApp(ZApplication):
             instance_idx=self.ctx.current_instance_idx,
             group_id=application_const.DEFAULT_GROUP_ID,
         )
-        self.run_record: WorldPatrolRunRecord = self.ctx.run_context.get_run_record(
-            app_id=world_patrol_const.APP_ID,
-            instance_idx=self.ctx.current_instance_idx,
-        )
+        self.run_record: WorldPatrolRunRecord = record
 
         self.route_list: list[WorldPatrolRoute] = []
         self.route_idx: int = 0
@@ -58,6 +61,7 @@ class WorldPatrolApp(ZApplication):
         self.route_list = []
         self.route_idx = 0
         self.failed_routes = {}
+        self._unavailable_areas = {}
         self._round_failed = False
         self._round_summary = ''
         self.ctx.auto_battle_context.init_auto_op(self.config.auto_battle)
@@ -66,7 +70,12 @@ class WorldPatrolApp(ZApplication):
         for area in self.ctx.world_patrol_service.area_list:
             self.route_list.extend(self.ctx.world_patrol_service.get_world_patrol_routes_by_area(area))
 
-        if self.config.route_list != '':
+        trial = getattr(self, '_trial_route', None)
+        if trial:
+            self.route_list = [route for route in self.route_list if route.full_id == trial]
+            if len(self.route_list) != 1:
+                return self.round_fail(f'巡逻路线不存在或编号重复：{trial}')
+        elif self.config.route_list != '':
             route_list_configs = self.ctx.world_patrol_service.get_world_patrol_route_lists()
             config = None
             for route_list_config in route_list_configs:
@@ -91,10 +100,14 @@ class WorldPatrolApp(ZApplication):
                 ]
         if not self.route_list:
             return self.round_fail('所选路线清单中没有可执行路线')
-        self.run_record.total_rounds = self.config.daily_loop_count
+        self.run_record.total_rounds = 1 if trial else self.config.daily_loop_count
         self.run_record.set_routes_per_round(len(self.route_list))
         # 基于当日已完成轮数计算起始轮次，使重启任务能从下一轮继续
         self.run_record.current_round = self.run_record.completed_rounds + 1
+        # 在轮间等待时退出或调高每日轮数后，已结算的路线不能再次抵扣新一轮。
+        if (self.run_record.current_round <= self.run_record.total_rounds
+                and self.run_record.get('finished_round') == self.run_record.completed_rounds):
+            self.run_record.reset_finished()
         # 仅清本轮的计时字段，保留 finished 以支持任务中途停止后的续跑
         self.run_record.reset_round_timing()
         if self.run_record.current_round > self.run_record.total_rounds:
@@ -168,12 +181,21 @@ class WorldPatrolApp(ZApplication):
             self.route_idx += 1
             return self.round_wait(status=f'跳过已完成路线 {route.full_id}')
 
+        area = getattr(route, 'tp_area', None)
+        area_id = area.full_id if area is not None else None
+        unavailable = self.__dict__.setdefault('_unavailable_areas', {})
+        if area_id in unavailable:
+            reason = unavailable[area_id]
+            self.failed_routes[route.full_id] = reason
+            self.route_idx += 1
+            return self.round_wait(status=f'路线失败 {reason} {route.full_id}（本轮已查完整个区域列表）')
+
         def _is_stuck_over_limit_status(status: object) -> bool:
             return isinstance(status, str) and '重启当前路线' in status
 
         route_finished = False
         fail_status = None
-        retry_times = self.config.route_retry_times  # 同一条路线允许传送回当前路线起点重跑的最大次数
+        retry_times = 0 if getattr(self, '_trial_route', None) else self.config.route_retry_times
         attempt_idx = 0  # 当前是第几次尝试，0 表示首次执行，大于 0 表示已进入重试态
 
         while True:
@@ -188,6 +210,9 @@ class WorldPatrolApp(ZApplication):
             if result.success:
                 route_finished = True
                 break
+
+            if area_id and isinstance(result.data, dict) and result.data.get('area_list_exhausted'):
+                unavailable[area_id] = str(result.status)
 
             if str(result.status).startswith(WorldPatrolRunRoute.STATUS_STUCK_IN_BATTLE):
                 # 后台无法离开持续的战斗（地图键在战斗中打开的是菜单），后续路线同样无法出发。
@@ -318,6 +343,7 @@ class WorldPatrolApp(ZApplication):
         """跨轮重置：清空 finished 让下一轮所有路线重新执行，并重置本轮的时间字段。"""
         self.run_record.current_round += 1
         self.route_idx = 0
+        self._unavailable_areas = {}
         self.run_record.reset_finished()
         self.run_record.reset_round_timing()
         return self.round_success(status='进入下一轮')

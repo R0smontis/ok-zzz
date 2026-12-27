@@ -160,7 +160,7 @@ class DiagnosticRecorder:
             folder = root / 'debug' / 'diagnostics' / name
             (folder / 'frames').mkdir(parents=True)
             s = {'root': root, 'folder': str(folder), 'archive': None, 'state': '录制中',
-                 'start': time.monotonic(), 'wall_start': now, 'duration': float(duration),
+                 'duration': float(duration), 'generation': 0, 'resume_elapsed': 0.0,
                  'interval': float(image_interval), 'mode': mode, 'fps': fps,
                  'resolution': resolution, 'video_size': VIDEO_RESOLUTIONS[resolution],
                  'snapshot': snapshot_provider, 'queue': queue.Queue(maxsize=4096),
@@ -176,6 +176,9 @@ class DiagnosticRecorder:
             self._thread = threading.Thread(target=self._write, args=(s,),
                                             name='diagnostic-writer', daemon=False)
             self._thread.start()
+            # The writer and observers take this lock before reading either clock.
+            # Thread creation can take longer than the initial frame deadline.
+            s.update(start=time.monotonic(), wall_start=time.time())
             if idle_capture is not None:
                 threading.Thread(target=self._sample_idle, args=(s, idle_capture),
                                  name='diagnostic-capture', daemon=True).start()
@@ -185,10 +188,10 @@ class DiagnosticRecorder:
         # Normal task and live-debug frames arrive through observe(). A native
         # read can outlive a pause or stop, so recheck this session inside it.
         while not s['stop'].is_set():
-            generation = s['paused_total']
+            generation = s['generation']
 
             def recording():
-                return self._session is s and self.active and generation == s['paused_total']
+                return self._session is s and self.active and generation == s['generation']
 
             delay = .1
             if recording():
@@ -240,7 +243,7 @@ class DiagnosticRecorder:
             if s['pending_frames'] >= 3:
                 s['dropped'] += 1
                 return
-            elapsed, start, generation = self._elapsed(s, now), s['start'], s['paused_total']
+            elapsed, start, generation = self._elapsed(s, now), s['start'], s['generation']
         # The snapshot and the frame copy stay outside the lock: the user-input hook
         # records through it and must not wait behind a full-frame copy.
         captured_at = time.time() if captured_at is None else captured_at
@@ -254,10 +257,10 @@ class DiagnosticRecorder:
                 'shape': list(frame.shape), 'runtime': snapshot}
         private = private_frame(frame)
         with self._lock:
-            if self._session is not s or not self.active or generation != s['paused_total']:
+            if self._session is not s or not self.active or generation != s['generation']:
                 return
             try:
-                s['queue'].put_nowait(('frame', (private, item, now)))
+                s['queue'].put_nowait(('frame', (private, item, now, generation)))
                 s['pending_frames'] += 1
             except queue.Full:
                 s['dropped'] += 1
@@ -291,6 +294,9 @@ class DiagnosticRecorder:
             paused_for = now-s['paused_at']
             s['paused_total'] += paused_for
             s['paused_at'] = None
+            # Two control events can share one Windows clock tick.
+            s['generation'] += 1
+            s['resume_elapsed'] = self._elapsed(s, now)
             s['next_capture'] = 0
             s['next_image'] = now
             s['state'] = '录制中'
@@ -342,6 +348,7 @@ class DiagnosticRecorder:
         video_path = None
         latest = None
         latest_info = None
+        frame_generation = video_generation = 0
         next_video = 0.0
         # Allow the first real frame to arrive before encoding a missing-frame
         # marker. Keep the original video clock, including after a resume.
@@ -408,20 +415,14 @@ class DiagnosticRecorder:
                             user_inputs.write(line)
                             s['user_inputs'] += 1
                         s['events'] += 1
-                        if kind == 'control':
-                            latest = None
-                            latest_info = None
-                            previous_small = None
-                            latest_canvas = None
-                            next_video = item['elapsed']
-                            first_frame_deadline = next_video + .4
                     elif kind == 'frame':
-                        latest, latest_info, observed_at = item
+                        latest, latest_info, observed_at, frame_generation = item
                         latest_canvas = None
                         with self._lock:
                             s['pending_frames'] -= 1
+                            current = frame_generation == s['generation']
                         latest_info['sample'] = s['images']
-                        if observed_at >= s['next_image'] and s['images'] < MAX_IMAGES:
+                        if current and observed_at >= s['next_image'] and s['images'] < MAX_IMAGES:
                             s['next_image'] = observed_at + s['interval']
                             evidence = visual_evidence(latest)
                             small = cv2.resize(latest, (192, 108))
@@ -441,12 +442,21 @@ class DiagnosticRecorder:
                             s['images'] += 1
                     with self._lock:
                         elapsed = self._elapsed(s)
+                        # Resume takes effect even if its control event is behind
+                        # old frames, or the bounded queue was full at that instant.
+                        if s['generation'] != video_generation:
+                            video_generation = s['generation']
+                            next_video = s['resume_elapsed']
+                            first_frame_deadline = next_video + .4
+                        if frame_generation != video_generation:
+                            latest = latest_info = latest_canvas = previous_small = None
                         # A very short recording stopped before its first capture
                         # still needs a decodable video with a missing-frame marker.
                         finishing_empty = s['stop'].is_set() and not s['video_frames'] and s['queue'].empty()
                         write_video = writer is not None and (finishing_empty or (
                             elapsed >= next_video and self.active and
-                            (latest is not None or elapsed >= first_frame_deadline)))
+                            (latest is not None or (
+                                not s['pending_frames'] and elapsed >= first_frame_deadline))))
                     if write_video:
                         if (s['video_frames'] > segment_start_frame
                                 and (s['video_frames'] - segment_start_frame) % 30 == 0

@@ -2,6 +2,7 @@
 from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
+import re
 import cv2
 import numpy as np
 from onedragon.base.geometry.rectangle import Rect
@@ -13,7 +14,8 @@ from src.runtime.frame_geometry import FrameGeometry
 
 def _text(value):
     text = norm_text(value, 'map').replace('芭萊大廈前', '芭莱大厦前')
-    text = text.replace('空洞1斯卡莫空洞', '[空洞]斯卡莫空洞')
+    # 左上角小号标题的右方括号常被读成 1，只统一前缀，保留完整地名。
+    text = re.sub(r'^[【\[]?空洞[1】\]](?=[\u4e00-\u9fff])', '[空洞]', text)
     return 'HDD' if text.upper().replace('.', '') == 'HDD' else text
 
 
@@ -60,8 +62,10 @@ def map_state(op, screen, *, grid=_UNSET):
                 y = 330 + boxes[0][1] + boxes[0][3] / 2
                 selected = next((_text(r.data) for r in rows if abs(r.center.y-y) < 24 and r.center.x < 1720), None)
             title_text = _text(title.data).replace('绿像店', '录像店') if title else ''
+            locked = any('未解锁' in word for word in words)
             return dict(info=info, detail=detail, title=title_text,
-                        point=point, can_go='前往' in words, selected=selected, rows=rows)
+                        point=point, can_go='前往' in words and not locked, locked=locked,
+                        selected=selected, rows=rows)
     if grid is _UNSET:
         grid = _get_quick_nav_state(op, screen)
     if grid is not None and not grid['dialog']:
@@ -76,6 +80,13 @@ def _press(op, button, duration=.12) -> bool:
     return pad(op.ctx, {'back': 'b', 'confirm': 'a'}.get(button, button), duration)
 
 
+def _move_failed(op, status):
+    # 仅对能从画面重新定位的移动重读一帧，确认和交易有各自的核验逻辑。
+    if getattr(op, 'gamepad_interrupted', False) is True:
+        return op.round_wait('地图移动因系统界面中断，等待重新定位', wait=.4)
+    return op.round_fail(status)
+
+
 def _match(value, target):
     return _text(value) == _text(target) or SequenceMatcher(None, _text(value), _text(target)).ratio() >= .85
 
@@ -88,6 +99,17 @@ def _area_match(state, target):
     # Destination identity is still independently verified before pressing A.
     return _match(title, target) or (len(title) == len(target) == 3
                                     and SequenceMatcher(None, title, target).ratio() >= 2/3)
+
+
+def _initial_region_direction(op, current):
+    """巡逻数据的顶层区域只决定首次搜索方向，仍逐步核对画面及列表边界。"""
+    service = getattr(op.ctx, 'world_patrol_service', None)
+    areas = getattr(service, 'area_list', ())
+    if current and isinstance(areas, (list, tuple)):
+        names = [a.area_name for a in areas if a.parent_area is None]
+        if names.count(current) == names.count(op.area_name) == 1:
+            return 'down' if names.index(current) < names.index(op.area_name) else 'up'
+    return 'up'
 
 
 def choose_area(op, screen):
@@ -127,7 +149,7 @@ def choose_area(op, screen):
             dx, dy = target[1].x - current[1].x, target[1].y - current[1].y
             direction = ('down' if dy > 0 else 'up') if abs(dy) > 140 else ('right' if dx > 0 else 'left')
             if not _press(op, 'dpad_' + direction):
-                return op.round_fail('地图区域切换未送达')
+                return _move_failed(op, '地图区域切换未送达')
             message = f'手柄选择区域：{current[0]} → {op.area_name}'
         op._background_region_search = (current[0], unchanged, total + 1)
         return op.round_retry(message, wait=.6)
@@ -144,19 +166,25 @@ def choose_area(op, screen):
     if target_y is not None and current_y is not None:
         direction = 'up' if target_y < current_y else 'down'
     else:
-        # Current controller map groups/ordering differ from the old horizontal
-        # map data. Keep one search direction until the target is visible.
-        direction = getattr(op, '_background_region_direction', 'up')
+        direction = getattr(op, '_background_region_direction', None) or _initial_region_direction(op, current)
     prior, unchanged, total = getattr(op, '_background_region_search', (None, 0, 0))
     unchanged = unchanged + 1 if current == prior else 0
     if unchanged >= 3 and target_y is None and not getattr(op, '_background_region_reversed', False):
         direction = 'down' if direction == 'up' else 'up'
         op._background_region_reversed = True
-        unchanged = 0
+        op._background_region_sweep = set()
+        # 从列表顶端开始单独计算本次遍历。两次定位列表边界各需三次复核。
+        unchanged = total = 0
     elif unchanged >= 3 or total >= 45:
+        sweep = getattr(op, '_background_region_sweep', set())
+        if unchanged >= 3 and target_y is None and current and len(sweep) >= 10:
+            return op.round_fail(f'从首项到末项未找到地图区域：{op.area_name}',
+                                 data={'area_list_exhausted': op.area_name})
         return op.round_fail(f'后台区域切换未生效或未找到目标：{current} → {op.area_name}')
+    if current and hasattr(op, '_background_region_sweep'):
+        op._background_region_sweep.add(current)
     if not _press(op, 'dpad_' + direction):
-        return op.round_fail('地图区域切换未送达')
+        return _move_failed(op, '地图区域切换未送达')
     op._background_region_search = (current, unchanged, total + 1)
     op._background_region_direction = direction
     return op.round_retry(f'手柄查找地图区域：{current} → {op.area_name}', wait=.6)
@@ -440,7 +468,7 @@ def choose_point(op, screen):
             zoom_visible = cv2.minMaxLoc(np.nan_to_num(values, nan=10, posinf=10, neginf=10))[0] < .18
         if (op.tp_name in ('吼吼饼铺', '咖啡店', '柜台', '房间') and zooms < 3 and zoom_visible):
             if not _press(op, 'rt', .2):
-                return op.round_fail('地图缩放未送达')
+                return _move_failed(op, '地图缩放未送达')
             op._background_map_zooms = zooms + 1
             return op.round_retry(f'目标图标被遮挡，放大地图后重新识别：{op.tp_name}', wait=.8)
         return op.round_retry(f'未识别 {op.tp_name} 图标，未发送移动', wait=.6)
@@ -489,7 +517,7 @@ def steer_to(op, state, x, y):
     if op.ctx.controller.btn_press(button, press_time=duration) is False:
         op.__dict__.pop('_background_map_motion', None)
         op.__dict__.pop('_background_expected_point', None)
-        return op.round_fail('地图移动未送达')
+        return _move_failed(op, '地图移动未送达')
     op._background_map_motion = (axis, x if axis=='x' else y, duration, key)
     # The press is sized to cover about 75% of the distance; where the icon should be on the next frame.
     op._background_expected_point = (x+.75*dx, y) if axis=='x' else (x, y+.75*dy)
@@ -656,7 +684,7 @@ def _search_quick_nav_region(op, tiles, current):
             return op.round_fail(f'快捷导航中没有区域 {op.area_name}：{names}')
         direction, unchanged, presses = 'left', 0, 0
     if not _press(op, 'dpad_' + direction):
-        return op.round_fail('快捷导航区域切换未送达')
+        return _move_failed(op, '快捷导航区域切换未送达')
     op._quick_nav_region_search = direction, seen, unchanged, presses + 1
     return op.round_wait(f'手柄向{"右" if direction == "right" else "左"}查找区域：{current[0]} → {op.area_name}', wait=.6)
 
@@ -697,7 +725,7 @@ def quick_nav(op, screen, *, grid=_UNSET):
                 return op.round_fail('手柄打开快捷导航未生效')
             op._quick_nav_chosen = None
             if not _press(op, 'start'):
-                return op.round_fail('打开快捷导航未送达')
+                return _move_failed(op, '打开快捷导航未送达')
             op._quick_nav_opens = opens + 1
             return op.round_wait('手柄打开快捷导航，等待实际画面', wait=1.2)
         if confirms:
@@ -712,7 +740,7 @@ def quick_nav(op, screen, *, grid=_UNSET):
             return op.round_fail(f'{op.tp_name} 的传送确认未生效')
         if not state['confirm_focused']:
             if not _press(op, 'dpad_right'):
-                return op.round_fail('传送确认焦点切换未送达')
+                return _move_failed(op, '传送确认焦点切换未送达')
             return op.round_wait('手柄移至确认按钮', wait=.6)
         if not _press(op, 'confirm'):
             op.__dict__.pop('_quick_nav_confirms', None)
@@ -783,7 +811,7 @@ def quick_nav(op, screen, *, grid=_UNSET):
             op._quick_nav_strip = (seen, unchanged)
             op._quick_nav_strip_direction = direction
         if not _press(op, 'dpad_' + direction):
-            return op.round_fail('传送点切换未送达')
+            return _move_failed(op, '传送点切换未送达')
         return op.round_wait(f'手柄查找传送点：{current[0]} → {op.tp_name}', wait=.6)
     current = lit_tiles[0]
     if target_tile is None:
@@ -800,7 +828,7 @@ def quick_nav(op, screen, *, grid=_UNSET):
             # A can be consumed by a page/input-mode transition. Move focus
             # instead of confirming a point whose outline is unreadable.
             if not _press(op, 'dpad_right'):
-                return op.round_fail('快捷导航焦点切换未送达')
+                return _move_failed(op, '快捷导航焦点切换未送达')
             op._quick_nav_refocuses = refocuses + 1
             op._quick_nav_pending_waits = 0
             return op.round_wait('区域选择未切换到点位，重新核验快捷导航焦点', wait=.6)
@@ -816,5 +844,5 @@ def quick_nav(op, screen, *, grid=_UNSET):
     dx, dy = target_tile[1].x - current[1].x, target_tile[1].y - current[1].y
     direction = ('down' if dy > 0 else 'up') if abs(dy) > 140 else ('right' if dx > 0 else 'left')
     if not _press(op, 'dpad_' + direction):
-        return op.round_fail('快捷导航区域切换未送达')
+        return _move_failed(op, '快捷导航区域切换未送达')
     return op.round_wait(f'手柄选择区域：{current[0]} → {op.area_name}', wait=.6)

@@ -4,7 +4,6 @@
 # 路径: zzz_od/controller/zzz_pc_controller.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 import ctypes
-import time
 
 from cv2.typing import MatLike
 
@@ -94,87 +93,88 @@ class ZPcController(PcControllerBase):
         if self.ds4_controller is not None and self.btn_controller is self.ds4_controller:
             self.action_keys = self.game_config.get_action_keys('ds4')
             self.gamepad_action_keys = self.game_config.get_gamepad_action_keys('ds4')
-    def _action_btn(self, key: str, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def _action_btn(self, key: str, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """通用按键动作：按下/释放/点按"""
         if press:
-            self.btn_press(key, press_time)
+            return self.btn_press(key, press_time)
         elif release:
             self.btn_release(key)
         else:
-            self.btn_tap(key)
+            return self.btn_tap(key)
 
-    def dodge(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def dodge(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """闪避"""
-        self._action_btn(self.action_keys['dodge'], press, press_time, release)
+        return self._action_btn(self.action_keys['dodge'], press, press_time, release)
 
-    def switch_next(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def switch_next(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """切换角色-下一个"""
-        self._action_btn(self.action_keys['switch_next'], press, press_time, release)
+        return self._action_btn(self.action_keys['switch_next'], press, press_time, release)
 
-    def switch_prev(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def switch_prev(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """切换角色-上一个"""
-        self._action_btn(self.action_keys['switch_prev'], press, press_time, release)
+        return self._action_btn(self.action_keys['switch_prev'], press, press_time, release)
 
-    def switch_backup(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def switch_backup(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """切换后援"""
-        self._action_btn(self.action_keys['switch_backup'], press, press_time, release)
+        return self._action_btn(self.action_keys['switch_backup'], press, press_time, release)
 
-    def normal_attack(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def normal_attack(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """普通攻击"""
-        self._action_btn(self.action_keys['normal_attack'], press, press_time, release)
+        return self._action_btn(self.action_keys['normal_attack'], press, press_time, release)
 
-    def special_attack(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def special_attack(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """特殊攻击"""
-        self._action_btn(self.action_keys['special_attack'], press, press_time, release)
+        return self._action_btn(self.action_keys['special_attack'], press, press_time, release)
 
-    def ultimate(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def ultimate(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """终结技"""
-        self._action_btn(self.action_keys['ultimate'], press, press_time, release)
+        return self._action_btn(self.action_keys['ultimate'], press, press_time, release)
 
-    def chain_left(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def chain_left(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """连携技-左"""
-        self._action_btn(self.action_keys['chain_left'], press, press_time, release)
+        return self._action_btn(self.action_keys['chain_left'], press, press_time, release)
 
-    def chain_right(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def chain_right(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """连携技-右"""
-        self._action_btn(self.action_keys['chain_right'], press, press_time, release)
+        return self._action_btn(self.action_keys['chain_right'], press, press_time, release)
 
-    def move_w(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def move_w(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """向前移动"""
-        self._action_btn(self.action_keys['move_w'], press, press_time, release)
+        return self._action_btn(self.action_keys['move_w'], press, press_time, release)
 
-    def move_s(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def move_s(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """向后移动"""
-        self._action_btn(self.action_keys['move_s'], press, press_time, release)
+        return self._action_btn(self.action_keys['move_s'], press, press_time, release)
 
-    def move_a(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def move_a(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """向左移动"""
-        self._action_btn(self.action_keys['move_a'], press, press_time, release)
+        return self._action_btn(self.action_keys['move_a'], press, press_time, release)
 
-    def move_d(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def move_d(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """向右移动"""
-        self._action_btn(self.action_keys['move_d'], press, press_time, release)
+        return self._action_btn(self.action_keys['move_d'], press, press_time, release)
 
-    def interact(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def interact(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """交互"""
-        self._action_btn(self.action_keys['interact'], press, press_time, release)
+        return self._action_btn(self.action_keys['interact'], press, press_time, release)
 
-    def lock(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def lock(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """锁定敌人"""
-        self._action_btn(self.action_keys['lock'], press, press_time, release)
+        return self._action_btn(self.action_keys['lock'], press, press_time, release)
 
-    def chain_cancel(self, press: bool = False, press_time: float | None = None, release: bool = False) -> None:
+    def chain_cancel(self, press: bool = False, press_time: float | None = None, release: bool = False) -> bool | None:
         """取消连携"""
-        self._action_btn(self.action_keys['chain_cancel'], press, press_time, release)
+        return self._action_btn(self.action_keys['chain_cancel'], press, press_time, release)
 
     def start_moving_forward(self) -> None:
         """
         开始向前移动
         """
-        if self.is_moving:
+        # 系统界面拦截时虚拟手柄已归零。新一轮导航重新确认需要前进才让摇杆动作。
+        held = getattr(self.btn_controller, 'is_held', None)
+        if self.is_moving and (not callable(held) or held(self.action_keys['move_w'])):
             return
-        self.is_moving = True
-        self.move_w(press=True)
+        self.is_moving = self.btn_press(self.action_keys['move_w']) is not False
 
     def stop_moving_forward(self) -> None:
         """
@@ -234,7 +234,7 @@ class ZPcController(PcControllerBase):
             self._ensure_mouse_mode()
             ctypes.windll.user32.mouse_event(0x0001, int(dx), int(dy))
 
-    def _gamepad_turn(self, dx: float, dy: float) -> None:
+    def _gamepad_turn(self, dx: float, dy: float) -> bool | None:
         """
         手柄右摇杆模拟鼠标转向
 
@@ -251,7 +251,8 @@ class ZPcController(PcControllerBase):
         if gamepad_turn_speed <= 0:
             return
 
-        self._ensure_gamepad_mode()
+        if self._ensure_gamepad_mode() is False:
+            return False
 
         max_d = max(abs(dx), abs(dy))
         stick_x = dx / max_d
@@ -260,16 +261,5 @@ class ZPcController(PcControllerBase):
         duration = max_d / gamepad_turn_speed
 
         if hasattr(self.btn_controller, 'turn_right_stick'):
-            self.btn_controller.turn_right_stick(stick_x, stick_y, duration)
-            return
-        pad = getattr(self.btn_controller, 'pad', None)
-        if pad is None:
-            return
-        try:
-            pad.right_joystick_float(stick_x, stick_y)
-            pad.update()
-            time.sleep(duration)
-        finally:
-            if getattr(self.btn_controller, 'pad', None) is pad:
-                pad.right_joystick_float(0, 0)
-                pad.update()
+            return self.btn_controller.turn_right_stick(stick_x, stick_y, duration)
+        return False

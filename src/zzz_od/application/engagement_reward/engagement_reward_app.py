@@ -5,7 +5,7 @@
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 from typing import ClassVar
 from onedragon.base.geometry.rectangle import Rect
-from src.navigation.menus import menu_words, pad_press, compendium_tab
+from src.navigation.menus import menu_words, pad_press, pad_rejected, compendium_tab
 
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
@@ -89,7 +89,9 @@ class EngagementRewardApp(ZApplication):
                 return self.round_retry('未核验活跃度领取提示，未操作',wait=1)
             if self._pad_claims>=4:
                 return self.round_fail('活跃度奖励领取未生效，已停止重复领取')
-            pad_press(self,'x');self._pad_claims+=1
+            if pad_press(self, 'x') is False:
+                return pad_rejected(self, '领取活跃度奖励')
+            self._pad_claims += 1
             return self.round_success('手柄领取活跃度奖励，等待结果',wait=1)
         return self.round_by_find_and_click_area(self.last_screenshot, '快捷手册', '今日最大活跃度', success_wait=1, retry_wait=1)
 
@@ -100,7 +102,8 @@ class EngagementRewardApp(ZApplication):
             words=menu_words(self,Rect(680,350,1240,860))
             if '获得' in words and '确认' in words:
                 self._pad_reward_seen=True
-                pad_press(self,'a')
+                if pad_press(self, 'a') is False:
+                    return pad_rejected(self, '确认活跃度奖励')
                 return self.round_retry('已核验获得奖励，确认后等待返回日常页',wait=1)
             tab=compendium_tab(self,self.last_screenshot,'快捷手册-日常')
             if tab.is_success and self._reward_prompt() == '活跃奖励':

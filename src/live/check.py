@@ -31,9 +31,9 @@ class SubstituteGame:
     def snapshot(self):
         return {'window': self.target(), 'tasks': [], 'executor_paused': True}
 
-    def acquire(self, mode):
+    def acquire(self, mode, *, idle_only=False):
         self.control_target = self.target()
-        return {'mode': mode, 'automatic_tasks_stopped': True}
+        return {'mode': mode, 'gamepad_type': 'xbox', 'automatic_tasks_stopped': not idle_only}
 
     def release(self):
         self.control_target = None

@@ -33,6 +33,9 @@ class ScratchCardApp(ZApplication):
     def handle_init(self) -> None:
         super().handle_init()
         self._scratch_rounds = 0
+        self._scratch_strokes = 0
+        self._signin_ready = False
+        self._signin_interactions = 0
         self._scratch_opens = 0
         self._scratch_dialogue = 0
         self._signin_taken = False
@@ -53,12 +56,16 @@ class ScratchCardApp(ZApplication):
         return wait_world_round(self)
 
     @node_from(from_name='等待加载')
-    @operation_node(name='移动交互')
+    @operation_node(name='移动交互', node_max_retry_times=15)
     def move_and_interact(self) -> OperationRoundResult:
         """
         传送之后 往前移动一下 方便交互
         :return:
         """
+        if getattr(self.ctx.controller, 'background_mode', False):
+            if self.round_by_find_area(self.last_screenshot, '报刊亭', '刮刮卡').is_success:
+                return self.round_success('已进入报刊亭')
+            return signin.interact_step(self, walk=True)
         self.ctx.controller.move_w(press=True, press_time=1, release=True)
 
         time.sleep(1) # 防止交互无效 issue #2405 #2395 #2328

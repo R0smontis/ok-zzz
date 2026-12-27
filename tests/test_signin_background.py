@@ -9,6 +9,7 @@ import pytest
 from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
 from onedragon.base.screen.screen_loader import ScreenContext
+from src.navigation.common import xbox_interact_ready
 from src.navigation.signin import ALREADY_DONE, newsstand_step, scratch_step
 from zzz_od.application.scratch_card.scratch_card_app import ScratchCardApp
 from test_lost_void_background_menus import operation
@@ -34,6 +35,103 @@ def frame(name, op=None):
 
 def pressed(op):
     return [call.args[0] for call in op.ctx.controller.btn_press.call_args_list]
+
+
+def test_bakery_transport_waits_without_gamepad_back_and_requires_both_markers():
+    from test_world_recovery import recovery
+    from zzz_od.operation.back_to_normal_world import _transport_loading
+
+    screen = cv2.imread(str(BASE / 'bakery-loading.jpg'))
+    op = recovery()
+    op.last_screenshot = screen
+    result = op.check_screen_and_run()
+    assert result.result == R.RETRY and result.status == '等待街区传送加载'
+    assert not pressed(op)
+    loading = cv2.imread(str(BASE / 'login-loading.jpg'))
+    assert _transport_loading(loading)
+    loading[:] = 0
+    assert not _transport_loading(loading)
+    for region in ((slice(0, 380), slice(0, 620)), (slice(840, None), slice(1650, None))):
+        other = screen.copy()
+        other[region] = 0
+        assert not _transport_loading(other)
+    screen[300:840, 800:1240, 2] = 255
+    assert not _transport_loading(screen)
+    op.check_and_update_current_screen.return_value = '大世界-普通'
+    assert op.check_screen_and_run().is_success
+    assert not pressed(op)
+
+
+def test_blocked_signin_does_not_consume_attempts_or_report_the_reward():
+    from src.navigation.signin import trigrams_step
+    from zzz_od.application.trigrams_collection.trigrams_collection_app import TrigramsCollectionApp
+    op, screen = frame('trigram-2', operation(TrigramsCollectionApp))
+    op.claim_reward = False
+    op.ctx.controller.btn_press.return_value = False
+    assert trigrams_step(op, screen).result == R.RETRY
+    assert not op.claim_reward and not getattr(op, '_trigram_confirms', 0)
+    op, screen = frame('scratch-open')
+    op.ctx.controller.btn_press.return_value = False
+    assert newsstand_step(op, screen).result == R.RETRY
+    assert not getattr(op, '_signin_taken', False)
+    assert not getattr(op, '_signin_confirms', 0)
+
+
+def test_blocked_stroke_stops_until_a_fresh_card_is_verified():
+    op, screen = frame('scratch-page')
+    op.ctx.controller.btn_press.side_effect = [True, False] + [True] * 11
+    assert op.scratch().result == R.RETRY
+    assert len(pressed(op)) == 2 and op._scratch_strokes == 1
+    assert not getattr(op, '_scratch_rounds', 0)
+    op, _ = frame('scratch-stuck', op)
+    assert op.scratch().result == R.RETRY and len(pressed(op)) == 2
+    op, _ = frame('scratch-page', op)
+    assert op.scratch().result == R.WAIT
+    assert pressed(op)[1:3] == ['xbox_rs_right'] * 2
+    assert op._scratch_rounds == 1 and op._scratch_strokes == 0
+
+
+def test_interrupted_walk_rechecks_the_newsstand_action_before_moving_again():
+    op = operation(ScratchCardApp)
+    op.round_by_find_area = lambda *_: op.round_retry()
+    op.ctx.controller.move_w.return_value = False
+    op.ctx.controller.interact.return_value = True
+    for distance in ('far', 'near'):
+        image = cv2.imread(str(BASE / f'newsstand-{distance}-buttons.png'))
+        op.last_screenshot[920:1060, 1400:1630] = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        if distance == 'far':
+            assert not xbox_interact_ready(op.last_screenshot)
+            assert op.move_and_interact().result == R.RETRY
+        else:
+            assert xbox_interact_ready(op.last_screenshot)
+            assert op.move_and_interact().result == R.WAIT
+    op.ctx.controller.interact.assert_not_called()
+    assert op.move_and_interact().is_success
+    op.ctx.controller.move_w.assert_called_once()
+    op.ctx.controller.interact.assert_called_once()
+
+
+def test_green_button_without_a_unique_interact_prompt_is_not_a_counter():
+    screen = operation(ScratchCardApp).last_screenshot
+    image = cv2.imread(str(BASE / 'newsstand-near-buttons.png'))
+    screen[920:1060, 1400:1630] = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    assert not xbox_interact_ready(screen[::2, ::2])
+    screen[1023:1046, 1553:1576] = screen[1023:1046, 1443:1466]
+    assert not xbox_interact_ready(screen)
+    screen[1023:1046, 1553:1576] = 0
+    screen[1023:1046, 1443:1466] = [0, 180, 30]
+    assert not xbox_interact_ready(screen)
+
+
+def test_rejected_interaction_retries_without_walking_twice():
+    op = operation(ScratchCardApp)
+    op.round_by_find_area = lambda *_: op.round_retry()
+    op.ctx.controller.interact.side_effect = [False, None]
+    assert op.move_and_interact().result == R.WAIT
+    assert op.move_and_interact().result == R.RETRY
+    assert op.move_and_interact().is_success
+    assert op.ctx.controller.move_w.call_count == 1
+    assert op.ctx.controller.interact.call_count == 2
 
 
 def test_newsstand_opens_the_scratch_card_with_x():

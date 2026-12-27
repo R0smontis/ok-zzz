@@ -44,6 +44,9 @@ class Ds4ButtonEnum(Enum):
 
 class Ds4ButtonController(VirtualGamepadController):
 
+    # vgamepad 0.1.0 起 DS4 使用原生 HID 坐标，向上为负。移动和镜头共用转换。
+    _stick_y_sign = -1
+
     def __init__(self) -> None:
         VirtualGamepadController.__init__(self)
         if not pc_button_utils.is_vgamepad_installed():
@@ -51,6 +54,7 @@ class Ds4ButtonController(VirtualGamepadController):
 
         import vgamepad as vg
         self.pad = vg.VDS4Gamepad()
+        self._protect_desktop()
         btn = vg.DS4_BUTTONS
         dpad = vg.DS4_DPAD_DIRECTIONS
         special = vg.DS4_SPECIAL_BUTTONS
@@ -71,8 +75,8 @@ class Ds4ButtonController(VirtualGamepadController):
             self._register_button(key, const)
 
         # 扳机
-        self._register_trigger('ds4_l2', left=True)
-        self._register_trigger('ds4_r2', left=False)
+        self._register_trigger('ds4_l2', left=True, button=btn.DS4_BUTTON_TRIGGER_LEFT)
+        self._register_trigger('ds4_r2', left=False, button=btn.DS4_BUTTON_TRIGGER_RIGHT)
 
         # DPAD（DS4 需用 directional_pad API）
         none_dir = dpad.DS4_BUTTON_DPAD_NONE

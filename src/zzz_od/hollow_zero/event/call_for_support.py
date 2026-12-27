@@ -58,6 +58,8 @@ class CallForSupport(ZOperation):
     def handle_init(self):
         self.should_call_pos: int = 0  # 呼叫支援的位置
         self.new_agent: Optional[Agent] = None  # 本次加入的代理人
+        self._support_recorded = False
+        self._pad_button_pending = None
 
     @operation_node(name='画面识别', is_start_node=True)
     def check_screen(self) -> OperationRoundResult:
@@ -89,8 +91,10 @@ class CallForSupport(ZOperation):
 
         return self._best_match_agent(ocr_result)
 
-    def _best_match_agent(self, ocr_result: str) -> Optional[Agent]:
-        ocr_result = ocr_result.replace('「', '')
+    def _best_match_agent(self, ocr_result: Optional[str]) -> Optional[Agent]:
+        if not ocr_result:
+            return None
+        ocr_result = ocr_result.translate(str.maketrans('', '', '「」『』“”[] '))
         idx1 = ocr_result.find('响')
         idx2 = ocr_result.find('应')
         idx3 = ocr_result.find('了')
@@ -106,19 +110,19 @@ class CallForSupport(ZOperation):
         agent_list: List[Agent] = [agent.value for agent in AgentEnum]
         target_list: List[str] = [gt(agent.value.agent_name, 'game') for agent in AgentEnum]
 
-        results = difflib.get_close_matches(to_match, target_list, n=1, cutoff=0.1)
-
-        if results is not None and len(results) > 0:
-            idx = target_list.index(results[0])
-            return agent_list[idx]
-        else:
+        if to_match in target_list:
+            return agent_list[target_list.index(to_match)]
+        if len(to_match) < 2:
             return None
+        results = difflib.get_close_matches(to_match, target_list, n=2, cutoff=.7)
+        return agent_list[target_list.index(results[0])] if len(results) == 1 else None
 
     def _should_call_backup(self, agent_list: List[Agent], new_agent: Agent) -> Optional[int]:
         """
         是否应该呼叫增援
         """
-        targets = self.ctx.withered_domain.challenge_config.target_agents
+        configured = self.ctx.withered_domain.challenge_config.target_agents or []
+        targets = (list(configured) + [None, None, None])[:3]
         start_idx = 0
         for i in range(len(targets)):
             ta = targets[i]
@@ -216,8 +220,20 @@ class CallForSupport(ZOperation):
     @node_from(from_name='选择位置')
     @operation_node(name='确认')
     def confirm(self) -> OperationRoundResult:
+        if self._support_recorded:
+            return self.round_success('已更新增援队伍')
+        if getattr(self.ctx.controller, 'background_mode', False):
+            from src.navigation.hollow_events import confirm_support
+            result = confirm_support(self, self.last_screenshot)
+            if not result.is_success:
+                return result
+        else:
+            result = hollow_event_utils.click_empty(self)
+            if not result.is_success:
+                return result
         self.ctx.withered_domain.update_agent_list_after_support(self.new_agent, self.should_call_pos)
-        return hollow_event_utils.click_empty(self)
+        self._support_recorded = True
+        return result
 
     @node_from(from_name='画面识别', status=STATUS_NO_NEED)
     @operation_node(name='拒绝')

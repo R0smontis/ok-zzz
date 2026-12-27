@@ -259,6 +259,7 @@ class _SafeSaleHarness:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, planned: tuple[PlannedSaleSlot, ...], occupied_before: tuple[int, ...]) -> None:
         self.op = op = BagelSellSafeItems(Mock(), planned, occupied_before)
+        op.ctx.run_context.is_context_running = True
         self.time: float = 0.0
         self.warehouse_text: str = '全部(216/280)'
         self.gain_text: str = '320000'
@@ -295,6 +296,7 @@ class _SafeSaleHarness:
         monkeypatch.setattr('onedragon.base.operation.operation.time.sleep', lambda _: None)
         monkeypatch.setattr(screen_utils, 'find_and_click_area', self._click_area)
         monkeypatch.setattr(screen_utils, 'find_area', self._find_area)
+        monkeypatch.setattr(sell_safe, 'warehouse_button_center', lambda _, name: name if name in self.visible else None)
         op.ctx.screen_loader.get_area.return_value.goto_list = []
         op.ctx.controller.click.side_effect = self._click_point
         op.last_screenshot = np.zeros((1080, 1920, 3), dtype=np.uint8)
@@ -323,8 +325,12 @@ class _SafeSaleHarness:
         assert self.step(_PENDING_SELL).result == OperationRoundResultEnum.WAIT
         assert self.step(_PREVIEW).is_success
 
-    def _click_point(self, point: Point) -> None:
-        self.point_clicks.append(point)
+    def _click_point(self, point: Point | str) -> bool:
+        if isinstance(point, str):
+            self.area_clicks.append(point)
+        else:
+            self.point_clicks.append(point)
+        return True
 
     def step(self, visible: set[str], delta: float = 0.5):
         op = self.op
@@ -353,6 +359,65 @@ def test_slow_sell_bar_does_not_toggle_selected_slot(monkeypatch: pytest.MonkeyP
         assert h.step(visible).result == OperationRoundResultEnum.WAIT
     assert h.step(_PENDING_SELL).is_success
     assert h.point_clicks == [slot.center]
+
+
+@pytest.mark.parametrize('change', ['pause', 'during_ocr', 'stopped', 'unrequested', 'changed', 'device'])
+def test_modified_or_interrupted_sale_never_confirms(sale, monkeypatch, change):
+    sale.open_preview()
+    op = sale.op
+    if change == 'pause':
+        op.handle_pause()
+    elif change == 'during_ocr':
+        def pause(_, name):
+            op.handle_pause()
+            return name
+        monkeypatch.setattr(sell_safe, 'warehouse_button_center', pause)
+    elif change == 'stopped':
+        op.ctx.run_context.is_context_running = False
+    elif change == 'unrequested':
+        op._preview_requested = False
+    elif change == 'changed':
+        op._selected.clear()
+    elif change == 'device':
+        op.ctx.controller.background_mode = True
+    assert sale.step(_PREVIEW).is_fail
+    assert '出售弹窗确认' not in sale.area_clicks
+
+
+def test_sale_checkpoint_before_actual_confirmation(sale, monkeypatch):
+    sale.open_preview()
+    gate = Mock(return_value=True)
+    monkeypatch.setattr(sell_safe.dry_run, 'checkpoint', gate)
+    assert sale.step(_PREVIEW).status == '调试演练停止'
+    gate.assert_called_once_with(sale.op, '贝果-出售')
+    assert '出售弹窗确认' not in sale.area_clicks
+    assert not sale.op._confirmation_sent
+
+
+def test_delayed_preview_does_not_request_or_submit_sale_twice(sale):
+    sale.open_sell()
+    sale.step(_EMPTY_SELL)
+    sale.changed_slots.add(1)
+    assert sale.step(_PENDING_SELL).is_success
+    for _ in range(3):
+        assert sale.step(_PENDING_SELL).result == OperationRoundResultEnum.WAIT
+    assert sale.area_clicks.count('确认出售') == 1
+    assert sale.step(_PREVIEW).is_success
+    assert sale.step(_PREVIEW, delta=0).result == OperationRoundResultEnum.WAIT
+    assert sale.step(_PREVIEW).is_success
+    for _ in range(3):
+        assert sale.step(_PREVIEW).result == OperationRoundResultEnum.WAIT
+    assert sale.area_clicks.count('出售弹窗确认') == 1
+
+
+def test_rejected_confirmation_does_not_retry(sale):
+    sale.open_preview()
+    sale.op.ctx.controller.click.side_effect = None
+    sale.op.ctx.controller.click.return_value = False
+    sale.op.ctx.controller.click.reset_mock()
+    assert sale.step(_PREVIEW).is_fail
+    assert sale.step(_PREVIEW).is_fail
+    sale.op.ctx.controller.click.assert_called_once_with('出售弹窗确认')
 
 
 def test_unchanged_slot_can_retry_after_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -637,13 +702,17 @@ def test_confirm_actual_sale_cards(
     planned = tuple(slot for slot in slots if slot.index == 0)
     assert len(planned) == 1
     op = BagelSellSafeItems(Mock(), planned, occupied)
+    op._warehouse_before = (216, 280)
+    op._selected = set(op._planned_indices)
+    op._preview_requested = True
+    op.ctx.run_context.is_context_running = True
     op.last_screenshot = np.zeros_like(warehouse)
     op.last_screenshot[447:577, 509:623] = _sale_card(target)
     op.last_screenshot_time = 1
-    click = Mock(return_value=op.round_success())
+    click = op.ctx.controller.click
     monkeypatch.setattr(op, '_has_area', lambda _: True)
     monkeypatch.setattr(op, '_after_round_wait', Mock())
-    monkeypatch.setattr(op, 'round_by_find_and_click_area', click)
+    monkeypatch.setattr(sell_safe, 'warehouse_button_center', lambda *_: '出售弹窗确认')
     monkeypatch.setattr(op, '_save_preview', Mock())
     monkeypatch.setattr(BagelSellSafeItems, 'operation_usage_time', property(lambda _: 1))
     info = Mock()

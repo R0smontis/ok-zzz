@@ -142,6 +142,62 @@ def test_chinese_enum_choice_saves_original_internal_value(ui_task):
     assert priority.boxes[0].currentText() == '高保真母盘'
 
 
+def test_shiyu_presets_are_one_based_and_independent(ui_task):
+    from src.tasks.app_tasks import App_ShiyuDefense
+    task, card = ui_task(App_ShiyuDefense)
+    first, second = [card.config_widget_by_key[f'critical_team_{i}'].combo_box for i in (1, 2)]
+    assert (first.currentText(), second.currentText()) == ('预备编队 1', '预备编队 2')
+    third = card.config_widget_by_key['critical_team_3'].combo_box
+    assert first.count() == second.count() == third.count() == 20
+    assert third.currentText() == '预备编队 3'
+    first.setCurrentText('预备编队 20')
+    assert (task.config['critical_team_1'], task.config['critical_team_2']) == (20, 2)
+
+
+def test_suibian_resource_controls(ui_task):
+    from src.tasks.app_tasks import App_SuibianTemple
+    task, card = ui_task(App_SuibianTemple)
+    quantity = card.config_widget_by_key['craft_quantity_limit'].spin_box
+    assert quantity.value() == 1
+    quantity.setValue(0)
+    assert task.config['craft_quantity_limit'] == 0
+    for key in ('sales_restock_enabled', 'yum_cha_submit_enabled', 'pawnshop_purchase_enabled'):
+        assert key in card.config_widget_by_key
+        assert task.config[key] is False
+    assert task.config['boo_box_refresh_limit'] == 0
+    assert task.config['good_goods_quantity_limit'] == 1
+    assert task.config['adventure_dispatch_enabled'] is True
+    from src.desktop.forms import fields
+    schema = {f['key']: f for f in fields(task, task.config)}
+    assert schema['good_goods_purchase_enabled']['conditions'][0]['keys'] == ['good_goods_quantity_limit']
+    assert schema['craft_quantity_limit']['min'] == 0
+    assert len(schema['adventure_dispatch_enabled']['conditions'][0]['keys']) == 5
+    for key, limit in [('boo_box_refresh_limit', 20), ('good_goods_quantity_limit', 300)]:
+        spin = card.config_widget_by_key[key].spin_box
+        assert spin.minimum() == schema[key]['min'] == 0
+        assert spin.maximum() == schema[key]['max'] == limit
+        for invalid in (-1, limit + 1, True, str(limit)):
+            with pytest.raises(ValueError):
+                task._parse_option(key, invalid)
+
+
+@pytest.mark.parametrize('node, teams', [(2, (2, 2, 3)), (5, (1, 1, 2))])
+def test_shiyu_rejects_duplicate_presets_before_changing_app_config(ui_task, monkeypatch, node, teams):
+    from unittest.mock import Mock
+    from src.tasks.app_tasks import App_ShiyuDefense
+    task, _card = ui_task(App_ShiyuDefense)
+    task.config.update(critical_max_node_idx=node, critical_team_1=teams[0],
+                       critical_team_2=teams[1], critical_team_3=teams[2])
+    saved = SimpleNamespace(data={}, team_list=[], update=Mock(), save=Mock())
+    ctx = SimpleNamespace(current_instance_idx=0,
+                          run_context=SimpleNamespace(get_config=Mock(return_value=saved)))
+    monkeypatch.setattr(og, 'my_app', SimpleNamespace(context=ctx))
+    with pytest.raises(ValueError, match='预备编队'):
+        task.apply_options()
+    saved.update.assert_not_called()
+    saved.save.assert_not_called()
+
+
 def test_numeric_choice_preserves_integer_and_legacy_custom_values(ui_task):
     from src.tasks.app_tasks import App_NotoriousHunt, App_WorldPatrol, App_IntelBoard
     task, card = ui_task(App_NotoriousHunt)
@@ -235,7 +291,10 @@ def test_bagel_panel_selects_recording_and_saved_route(ui_task, monkeypatch, tmp
         assert fields['buy_keycard_count'].isHidden() and fields['keycard_room'].isHidden()
         assert not fields['loadout_preset'].isHidden() and not fields['difficulty'].isHidden()
         assert not fields['max_loadout_value'].isHidden()
+        assert fields['extract_combat'].isHidden() == (name != '撤离')
+        assert fields['run_combat'].isHidden()
     mode.setCurrentText('跑刀')
+    assert fields['extract_combat'].isHidden() and not fields['run_combat'].isHidden()
     assert fields['loadout_preset'].isHidden() and not fields['route_override'].isHidden()
     assert fields['max_loadout_value'].isHidden()
     assert task.config['auto_buy_keycard'] is True

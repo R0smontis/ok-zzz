@@ -243,6 +243,7 @@ class BagelSettleWarehouse(BagelOperation):
                 return self.round_fail(f'第 {index} 步出售未完成确认（{result.status}），停止并保留现场')
             log.info('贝果仓库清理第 %s 步完成：%s', index, result.status)
             if result.status == BagelCleanWarehouse.STATUS_DONE:
+                self.sale_confirmed = True
                 coins = result.data.get('sale_coins') if isinstance(result.data, dict) else None
                 self.sale_coins = None if coins is None or self.sale_coins is None else self.sale_coins + coins
         self.sale_completed = True
@@ -291,5 +292,6 @@ class BagelSettleWarehouse(BagelOperation):
         log.info('贝果结算核验：普通背包和安全箱已空，仓库 %s/%s，允许结束结算', pair[0], pair[1])
         return self.round_success(self.deposit_status, data={
             'sale_completed': self.sale_completed, 'sale_coins': self.sale_coins,
-            **({'carried_s_disks': self.carried_s_disks} if self.count_carried_disks else {}),
+            **({'carried_s_disks': self.carried_s_disks, 'sale_confirmed': self.sale_confirmed}
+               if self.count_carried_disks else {}),
         })

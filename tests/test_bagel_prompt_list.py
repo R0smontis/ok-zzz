@@ -78,6 +78,7 @@ def test_visible_rows_use_real_icons_and_row_text(name: str, labels: dict[int, s
 @pytest.mark.parametrize('text', [
     '撤离锚点·南站', '撤离错点', '撤商锁点', '付费撤离', '消耗货币', '支付100', '收费', '扣费100',
     '收费纸箱', '支付开启电子保险箱', '传送门', '空间裂隙', '通往风蚀公路', '裂隙·通往风蚀公路', '助战物资',
+    '齿轮硬币0/3000', '齿轮硬币', '齒輪硬幣', '电源设备', '0/3000', '3000／3000', '0/3000金属门',
 ])
 @pytest.mark.parametrize('icon', [None, 'interact_icon', 'card_key_icon'])
 def test_anchor_or_payment_is_never_a_pickup_or_box(text, icon):

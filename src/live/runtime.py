@@ -6,8 +6,44 @@ import win32gui
 from PySide6.QtCore import QObject, Signal, Slot
 from ok import og
 
-from src.live.service import FRAME_INTERVAL, LiveError
+from src.live.run_settings import run_settings
+from src.live.service import FRAME_INTERVAL, InterruptedAction, LiveError
 from src.diagnostics.incident import sensitive_capture
+
+
+def application_progress(run):
+    """Give the monitor a small, consistent view of the innermost operation."""
+    from src.diagnostics.error_report import sanitize_text
+    from src.runtime import stage_watchdog
+    app = run.current_application
+    if app is None:
+        last = getattr(run, 'last_run_result', None)
+        if last is None:
+            return {}
+        outcome = getattr(run, 'last_application_result', None)
+        detail = getattr(outcome, 'status', None)
+        result = {'application': last.app_id, 'reason': str(last.finish_reason),
+                  'status': sanitize_text(str(detail or ''))[:240]}
+        if hasattr(run, 'debug_launch_id'):
+            result['launch_id'] = run.debug_launch_id
+        start, finish = getattr(run, 'started_at', None), getattr(run, 'finished_at', None)
+        if start is not None and finish is not None:
+            result.update(started_at=start, finished_at=finish, seconds=round(max(finish - start, 0), 2))
+        return {'last_run': result}
+    progress = {'application': run.current_app_id,
+                'node': getattr(getattr(app, '_current_node', None), 'cn', None)}
+    settings = run_settings(progress['application'], getattr(app, 'config', None))
+    if settings:
+        progress['settings'] = settings
+    monitor = stage_watchdog.active
+    step = monitor.current_step(run) if monitor is not None else None
+    if step:
+        name = f"{step['operation']} · {step['node']}"
+        status = run.progress_value('步骤状态') if run.progress_value('当前步骤') == name else ''
+        step.update(operation=sanitize_text(str(step['operation']))[:120],
+                    node=sanitize_text(str(step['node']))[:120], status=sanitize_text(status)[:240])
+        progress['step'] = step
+    return progress
 
 
 def runtime_xbox_pad(context):
@@ -61,7 +97,16 @@ class GameRuntime:
                'confirm', 'back', 'menu', 'dpad_up', 'dpad_down', 'dpad_left', 'dpad_right',
                'turn_left', 'turn_right', 'turn_up', 'turn_down'}
     actions |= {'map', 'region_list', 'focus_details', 'tab_prev', 'tab_next', 'interact', 'compendium'}
-    PAD_BUTTONS = ('a', 'b', 'x', 'y', 'lb', 'rb', 'lt', 'rt', 'start', 'back', 'l_thumb', 'r_thumb')
+    PAD_BUTTONS = ('a', 'b', 'x', 'y', 'lb', 'rb', 'lt', 'rt', 'start', 'back', 'l_thumb', 'r_thumb',
+                   'ls_up', 'ls_down', 'ls_left', 'ls_right')
+    PAD_ACTIONS = {
+        'confirm': ('a',), 'back': ('b',),
+        'region_list': ('l_thumb',), 'focus_details': ('r_thumb',),
+        'tab_prev': ('lb',), 'tab_next': ('rb',),
+        **{f'turn_{d}': (f'rs_{d}',) for d in ('up', 'down', 'left', 'right')},
+        **{f'dpad_{d}': (f'dpad_{d}',) for d in ('up', 'down', 'left', 'right')},
+        **{f'pad_{b}': (b,) for b in PAD_BUTTONS},
+    }
     actions |= {'pad_' + button for button in PAD_BUTTONS}  # raw buttons for exploring new pages
 
     def __init__(self, app, gui):
@@ -71,6 +116,8 @@ class GameRuntime:
         self.lock = threading.RLock()
         self.window_input = None
         self.pad = None
+        self.pad_type = 'xbox'
+        self._idle_context = None
         self.control_target = None
         self.mode = 'messages'
         self.keys = {}
@@ -159,28 +206,49 @@ class GameRuntime:
             'capture_backend': type(executor.method).__name__, 'recognition': runtime_status(),
             'capture_name': executor.method.get_name() if executor.method is not None else None,
             'capture_health': getattr(executor.method, '_zzz_capture_error', ''),
+            'pending_tasks': [type(t).__name__ for t in getattr(executor, 'onetime_tasks', ())
+                              if t.enabled and not t.running],
             'tasks': [{'class': type(t).__name__, 'name': t.name, 'enabled': bool(t.enabled),
                        'running': bool(t.running), 'paused': bool(t.paused),
                        'info': {str(k): str(v)[:2000] for k, v in list(t.info.copy().items())}}
                       for t in executor.get_all_tasks()],
             'current_task': type(current).__name__ if current else None}
         if context is not None:
+            pad = self.pad if self.pad is not None else getattr(getattr(context, 'controller', None), 'btn_controller', None)
+            guard = getattr(pad, 'focus_guard', None)
+            if guard is not None:
+                result['gamepad_blocked'] = guard.blocked is True
+                if type(guard.interruptions) is int:
+                    result['gamepad_interruptions'] = guard.interruptions
+                    result['gamepad_wait_seconds'] = round(guard.blocked_time, 2)
+                    if isinstance(getattr(guard, 'last_interrupted_at', None), (int, float)):
+                        result['gamepad_last_interruption'] = {
+                            'at': guard.last_interrupted_at, 'reason': guard.last_reason}
             run = context.run_context
-            app = run.current_application
-            result['application'] = run.current_app_id
-            result['node'] = getattr(getattr(app, '_current_node', None), 'cn', None)
+            result.update(application_progress(run))
+            if current is None:
+                # 单场演示直接驱动帧循环，不创建一条龙应用。
+                for task in executor.get_all_tasks():
+                    outcome = getattr(task, 'last_debug_result', None)
+                    if (isinstance(outcome, dict) and outcome.get('launch_id')
+                            and outcome['started_at'] > (result.get('last_run', {}).get('started_at') or 0)):
+                        result['last_run'] = dict(outcome)
             battle = context.__dict__.get('_auto_battle_context')
             if battle is not None:
                 result['recognition_queue'] = battle.recognition_checks.snapshot()
                 op = battle.auto_op
                 team = battle.agent_context.team_info
                 result['battle'] = {'attack_hud_visible': battle.last_check_in_battle,
+                    'reserves_defeated': getattr(battle, 'reserves_defeated', False) is True,
                     'operator_running': bool(op and op.is_running),
                     'template': getattr(op, 'module_name', None),
                     'expression': getattr(getattr(op, 'current_execution_info', None), 'expr_display', None),
                     'team': [{'agent': getattr(i.agent, 'agent_name', None), 'energy': i.energy,
                               'special_ready': i.special_ready, 'ultimate_ready': i.ultimate_ready}
                              for i in list(team.agent_list)]}
+                counts = getattr(battle, 'action_counts', None)
+                if counts is not None:
+                    result['battle']['actions'] = counts.snapshot()
         return result
 
     def _stop_automation(self):
@@ -205,7 +273,25 @@ class GameRuntime:
                 context.controller.cancel_inputs()
         return self.app.context
 
-    def acquire(self, mode):
+    @staticmethod
+    def _idle_for_step(context):
+        executor = og.executor
+        battle = getattr(context.__dict__.get('_auto_battle_context'), 'auto_op', None)
+        return (executor.current_task is None and context.run_context.is_context_stop
+                and not getattr(battle, 'is_running', False)
+                and not any(t.enabled and not getattr(t, 'recording_controls', False)
+                            for t in executor.get_all_tasks()))
+
+    def _claim_idle(self):
+        from onedragon.base.controller.input_guard import debug_control_owned
+        context = self.app.context
+        if self.service.stop_event.is_set() or debug_control_owned.is_set() or not self._idle_for_step(context):
+            raise LiveError('临时单步需要任务空闲且无人接管')
+        debug_control_owned.set()
+        self._idle_context = context
+        return context
+
+    def acquire(self, mode, *, idle_only=False):
         target = self.target()
         if not target['hwnd']:
             raise LiveError('请选择有效的游戏窗口')
@@ -214,7 +300,7 @@ class GameRuntime:
         if input_blocked_by_elevation(target['hwnd']):
             raise LiveError(ELEVATION_MESSAGE)
         try:
-            context = self.gui.call(self._stop_automation)
+            context = self.gui.call(self._claim_idle if idle_only else self._stop_automation)
             from onedragon.base.controller.pc_game_window import PcGameWindow
             window = PcGameWindow()
             def bound_hwnd():
@@ -223,6 +309,7 @@ class GameRuntime:
                         and self.target()['hwnd'] == target['hwnd'] else 0)
             window.window_provider = bound_hwnd
             backend = WindowMessageInput(window)
+            self.app.sync_game_hotkeys(context.game_config)
             pad = None
             if mode == 'gamepad':
                 # Reuse the application's device. Recreating a ViGEm device on
@@ -232,15 +319,27 @@ class GameRuntime:
                 if pad is None or pad.pad is None:
                     from src.controls.interaction import background_unavailable
                     raise LiveError(background_unavailable())
-            self.app.sync_game_hotkeys(context.game_config)
             with self.lock:
                 self.control_target = target
                 self.window_input, self.pad, self.mode = backend, pad, mode
-                self.keys = context.game_config.get_action_keys('xbox' if pad else 'keyboard')
+                self.keys = dict(context.game_config.get_action_keys(self.pad_type if pad else 'keyboard'))
+                if pad:
+                    # Transport opens the area map via the minimap shortcut. On DS4 this is
+                    # the touchpad, while the raw Xbox Back equivalent remains Share.
+                    shortcuts = context.game_config.get_gamepad_action_keys(self.pad_type)
+                    for action, name in (('map', 'minimap'), ('menu', 'menu'), ('compendium', 'compendium')):
+                        if shortcuts.get(name):
+                            self.keys[action] = list(shortcuts[name])
                 window.init_win()
-            return {'mode': mode, 'hwnd': target['hwnd'], 'automatic_tasks_stopped': True}
+            result = {'mode': mode, 'hwnd': target['hwnd'], 'automatic_tasks_stopped': not idle_only}
+            if pad:
+                result['gamepad_type'] = self.pad_type
+                if getattr(context.game_config, '_isolated_gamepad', False) is True:
+                    result['gamepad_fallback'] = 'isolated_desktop'
+            return result
         except Exception:
-            self.release()
+            if not idle_only or self._idle_context is not None:
+                self.release()
             raise
 
     def release(self):
@@ -255,28 +354,31 @@ class GameRuntime:
                         self.pad.reset()
                 finally:
                     self.window_input = self.pad = None
+                    self._idle_context = None
                     self._restore_controller()
         finally:
             debug_control_owned.clear()
 
     def _acquire_gamepad(self, context):
-        """Take the virtual Xbox pad, remembering the account's own controller mode.
-
-        runtime_xbox_pad() switches the application controller to the Xbox pad (live-debug
-        key maps are Xbox-only). Remember what it replaced, so 释放控制 gives 前台模式
-        keyboard / DS4 accounts their own device back instead of leaving them on Xbox.
-        """
+        """复用账号的虚拟设备，首次创建时保留原控制器及键位供释放控制后还原。"""
         if context.controller is None:
             context.init_controller(activate=False)
         controller = context.controller
-        if getattr(getattr(controller, 'xbox_controller', None), 'pad', None) is not None:
-            return controller.xbox_controller  # Already connected: reuse without switching
+        configured = getattr(getattr(context, 'game_config', None), 'background_gamepad_type', None)
+        self.pad_type = 'ds4' if configured == 'ds4' else 'xbox'
+        existing = getattr(controller, self.pad_type + '_controller', None)
+        if getattr(existing, 'pad', None) is not None:
+            return existing
         previous = (controller.btn_controller,
                     getattr(controller, 'action_keys', None),
                     getattr(controller, 'gamepad_action_keys', None))
-        pad_controller = runtime_xbox_pad(context)
-        if getattr(getattr(controller, 'xbox_controller', None), 'pad', None) is not None:
-            self.pad_restore = (controller, controller.xbox_controller, previous)
+        if self.pad_type == 'ds4':
+            controller.enable_ds4()
+            pad_controller = controller.ds4_controller
+        else:
+            pad_controller = runtime_xbox_pad(context)
+        if pad_controller is not None:
+            self.pad_restore = (controller, pad_controller, previous)
         return pad_controller
 
     def _restore_controller(self):
@@ -295,6 +397,9 @@ class GameRuntime:
     def control_target_valid(self):
         with self.lock:
             target = self.control_target
+            idle_context = self._idle_context
+        if idle_context is not None and not self._idle_for_step(idle_context):
+            return False
         current = self.target()
         return bool(target and current['hwnd'] == target['hwnd']
                     and current['geometry'] == target['geometry'])
@@ -310,39 +415,66 @@ class GameRuntime:
             op = c['op']
             if op == 'action':
                 action = c['action']
-                extras = ({'confirm': 'xbox_a', 'back': 'xbox_b', 'menu': 'xbox_start',
-                           'map': 'xbox_back', 'region_list': 'xbox_l_thumb', 'focus_details': 'xbox_r_thumb',
-                           'tab_prev': 'xbox_lb', 'tab_next': 'xbox_rb',
-                           'compendium': ['xbox_lt','xbox_a'],
-                           'turn_left': 'xbox_rs_left', 'turn_right': 'xbox_rs_right',
-                           'turn_up': 'xbox_rs_up', 'turn_down': 'xbox_rs_down',
-                           **{f'dpad_{d}': f'xbox_dpad_{d}' for d in ('up', 'down', 'left', 'right')},
-                           **{f'pad_{b}': f'xbox_{b}' for b in self.PAD_BUTTONS}}
-                          if pad else {'confirm': 'enter', 'back': 'esc', 'menu': 'esc',
-                           **{f'dpad_{d}': d for d in ('up', 'down', 'left', 'right')}})
-                from src.live.service import pad_combo
-                combo = pad_combo(action, self.PAD_BUTTONS) if pad else None
-                key = ([f'xbox_{b}' for b in combo] if combo else extras.get(action) or self.keys.get(action))
+                if pad:
+                    from src.controls.gamepad import button_key
+                    from src.live.service import pad_combo
+                    combo = pad_combo(action, self.PAD_BUTTONS)
+                    diagonal = combo and all(part.startswith('ls_') for part in combo)
+                    buttons = combo or self.PAD_ACTIONS.get(action)
+                    key = ([button_key(self.pad_type, b) for b in buttons]
+                           if buttons else self.keys.get(action))
+                else:
+                    extras = {'confirm': 'enter', 'back': 'esc', 'menu': 'esc',
+                              **{f'dpad_{d}': d for d in ('up', 'down', 'left', 'right')}}
+                    key = extras.get(action) or self.keys.get(action)
+                if pad and action in ('map', 'menu', 'compendium') and not key:
+                    raise LiveError('未配置该手柄快捷键')
                 if key is None:
                     raise LiveError('该动作需要手柄后台模式')
                 if pad:
                     backend.activate(self.control_target['hwnd'])
-                    for index, part in enumerate(key if isinstance(key,list) else [key]):
-                        if index:
-                            cancel.wait(pad.combo_press_time)
-                        pad.press(part)
+                    guard = getattr(pad, 'focus_guard', None)
+                    epoch = guard.interruptions if guard is not None else None
+                    if guard is not None and 'captured_at' in c and not guard.accepts_frame(c['captured_at'], epoch):
+                        return False
+                    pressed = []
             else:
                 key = c.get('key')
         if op == 'action' and pad:
+            parts = key if isinstance(key, list) else [key]
+
+            def interrupted():
+                return InterruptedAction(len(pressed), len(parts)) if pressed else False
+
             try:
-                deadline = time.monotonic()+duration
-                while not cancel.wait(min(.025, max(0, deadline-time.monotonic()))):
-                    if time.monotonic() >= deadline or not self.control_target_valid():
+                for index, part in enumerate(parts):
+                    if index and not diagonal and cancel.wait(pad.combo_press_time):
+                        return interrupted()
+                    with self.lock:
+                        if (cancel.is_set() or self.pad is not pad or not self.control_target_valid()
+                                or guard is not None and epoch != guard.interruptions):
+                            return interrupted()
+                        before = getattr(pad, 'pressed_reports', None)
+                        if pad.press(part) is False:
+                            if type(before) is int and pad.pressed_reports > before:
+                                pressed.append(part)
+                            return interrupted()
+                        pressed.append(part)
+                deadline = time.perf_counter() + duration
+                while not cancel.wait(min(.025, max(0, deadline - time.perf_counter()))):
+                    if guard is not None and epoch != guard.interruptions:
+                        return interrupted()
+                    if not self.control_target_valid():
+                        return interrupted()
+                    if time.perf_counter() >= deadline:
                         break
-                return not cancel.is_set() and self.control_target_valid()
+                if (cancel.is_set() or not self.control_target_valid()
+                        or guard is not None and epoch != guard.interruptions):
+                    return interrupted()
+                return True
             finally:
                 with self.lock:
-                    for part in reversed(key if isinstance(key,list) else [key]):
+                    for part in reversed(pressed):
                         pad.release(part)
         if cancel.is_set() or not self.control_target_valid():
             return False
@@ -375,6 +507,12 @@ class GameRuntime:
         result['capture_ready'] = bool(og.executor.can_capture())
         result['interaction_class'] = type(og.device_manager.interaction).__name__
         result['controller_frame_geometry'] = getattr(context.controller, 'frame_geometry', None)
+        if 'bagel_map' in command:
+            from src.live.bagel import inspect_map
+            result['bagel'] = inspect_map(context, screen, source_size, command['bagel_map'], bool(hud))
+        if 'patrol_near' in command:
+            from src.live.route_progress import inspect_position
+            result['patrol'] = inspect_position(context, screen, command['patrol_near'])
         if command.get('ocr', True):
             x, y, w, h = (int(v) for v in command.get('roi', [0, 0, 1920, 1080]))
             result['ocr'] = [{'text': r.data, 'confidence': r.confidence,
@@ -390,15 +528,28 @@ class GameRuntime:
                 raise LiveError('任务class不存在或不唯一')
             task = found[0]
             if action == 'start':
-                if getattr(task, 'debug_tool', False):
+                # 校准和有时限的单场演示共享单次执行器。录制、指令模板仍由调试页管理。
+                if getattr(task, 'debug_tool', False) and name not in (
+                        'App_PredefinedTeamChecker', 'App_MouseSensitivityChecker', 'BattleDemoTask'):
                     raise LiveError('调试工具请从调试页面启动')
+                if executor.current_task is not None or any(t.enabled for t in executor.onetime_tasks):
+                    raise LiveError('已有任务运行或等待启动')
                 if app is not None:
                     # One application by id (e.g. 刮刮卡, a 每日签到 choice) for a single debug run.
                     if not hasattr(task, 'run_single_application'):
                         raise LiveError('该任务不能按应用ID运行')
+                    if app not in task.ctx.run_context.get_application_name_map():
+                        raise LiveError('未知应用 ID')
                     task.live_application = app
-                task.enable()
-                executor.start()
+                try:
+                    task.enable()
+                    executor.start()
+                except Exception:
+                    if app is not None:
+                        task.live_application = None
+                    if task.enabled and not task.running:
+                        task.disable()
+                    raise
             elif action == 'pause':
                 task.pause()
             elif action == 'resume':
@@ -406,5 +557,7 @@ class GameRuntime:
                 executor.start()
             elif action == 'stop':
                 task.disable()
+                if not task.running and hasattr(task, 'live_application'):
+                    task.live_application = None
             return {'task': name, 'action': action}
         return self.gui.call(invoke)

@@ -7,6 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from ok import TriggerTask
+from onedragon.base.controller.pc_button.gamepad_focus import current_focus
 from onedragon.utils import thread_utils
 from onedragon.utils.log_utils import log
 from src.diagnostics.recorder import record_event
@@ -38,7 +39,10 @@ def list_battle_templates(sub_dir: str) -> list[str]:
         return [fallback]
 
 
-class BattleTriggerTask(ZzzBaseTask, TriggerTask):
+class BattleFrameTask(ZzzBaseTask):
+    """常驻助手和单场演示共用的识别、动作和输入保护。"""
+
+    stop_on_result = False
     config_key = '战斗配置'
     config_sub_dir = 'auto_battle'
     COMBAT_DURATION = 10.0
@@ -54,6 +58,7 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         '_engine_hwnd': None,
         '_last_settings': None,
         '_actions_running': False,
+        '_engaged': False,
         '_input_phase': 'idle',
         '_clash_until': 0.0,
         '_clash_last_seen': 0.0,
@@ -62,6 +67,7 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         '_ui_paused': False,
         '_last_burst_end': None,
         '_input_until': 0.0,
+        '_counter_only_at': 0.0,
         '_last_screen_time': 0.0,
         '_last_frame_seen': 0.0,
         '_last_capture_time': None,
@@ -206,6 +212,8 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
     def _action_allowed(self, action):
         if not self._input_allowed():
             return False
+        if self._counter_only_at and time.monotonic() >= self._counter_only_at:
+            return self._input_phase == 'normal' and action == 'normal_attack'
         if self._input_phase == 'clash':
             return action == 'normal_attack'
         if self._input_phase == 'ultimate':
@@ -216,8 +224,10 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         return self._input_phase == 'normal' or action in ('chain_left', 'chain_right', 'chain_cancel')
 
     def _session_input_allowed(self, deadline=None):
+        focus = current_focus(self.ctx)
         return (self.enabled and self._engine_started
                 and self._engine_op is self.ctx.auto_battle_context.auto_op
+                and (focus is None or focus.accepts_frame(getattr(self, '_gamepad_frame_time', None)))
                 and time.monotonic() < (self._input_until if deadline is None else deadline)
                 and time.monotonic() - self._last_frame_seen < self._frame_lease()
                 and self._window_input_allowed())
@@ -233,6 +243,7 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         return lambda: generation == self._input_generation and self._input_allowed()
 
     def _suspend_actions(self, preserve_states=False):
+        self._counter_only_at = 0.0
         record_event('assistant_suspend', task=self.name, was_running=self._actions_running,
                      throttle=f'assistant_suspend:{self.name}')
         self._input_until = 0.0
@@ -341,11 +352,18 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
                 self._publish_dodge_event(state_name, screenshot_time)
                 return True
             self._suspend_actions()
-            self.ctx.auto_battle_context.clear_all_states()
+            # 本帧刚识别的后场状态仍有效，清理上次预警的动作即可。
+            self.ctx.auto_battle_context.clear_all_states(preserve_team=True)
             self._engine_op.event_started_at = screenshot_time
             # Bounded response permits configured dodge/counter/assist follow-ups.
             self._input_until = time.monotonic() + 0.8
+            # 极限支援的停顿比闪避长。原响应时间结束后仅接受模板中的普攻追击。
+            self._counter_only_at = 0.0
+            if state_name == '闪避识别-黄光':
+                self._counter_only_at = self._input_until
+                self._input_until += .45
             self._actions_running = True
+            self._engaged = True
             self._actions_wake.set()
             self.info['助手状态'] = f'响应{state_name}'
             self._publish_dodge_event(state_name, screenshot_time)
@@ -359,6 +377,9 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
             return '攻击按钮不可见或连携画面'
         if not self._window_input_allowed():
             return '窗口输入条件不满足'
+        focus = current_focus(self.ctx)
+        if focus is not None and not focus.accepts_frame(screenshot_time):
+            return '等待手柄恢复后的新画面'
         if self._engine_op is not self.ctx.auto_battle_context.auto_op:
             return '战斗引擎已切换'
         if screenshot_time < self._session_started or screenshot_time < self._last_screen_time:
@@ -396,7 +417,14 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
 
     def _publish_dodge_event(self, state_name, screenshot_time):
         from onedragon.base.conditional_operation.state_recorder import StateRecord
-        service = self.ctx.auto_battle_context.state_record_service
+        battle = self.ctx.auto_battle_context
+        service = battle.state_record_service
+        if (self.config_sub_dir == 'dodge' and state_name == '闪避识别-黄光'
+                and getattr(battle, 'reserves_defeated', False)):
+            # 保留黄光检测和去重记录，只切换模板动作，避免已阵亡的队友无法弹刀。
+            record_event('assistant_dodge_fallback', task=self.name, warning=state_name,
+                         response='红光动作', reason='后场角色均已阵亡', captured_at=screenshot_time)
+            state_name = '闪避识别-红光'
         if self.config_sub_dir == 'auto_battle' and self.config.get('优先实时闪避', True):
             from zzz_od.auto_battle.atomic_op.realtime_response import WARNING_CODES
             service.batch_update_states([StateRecord('按键可用-普通攻击', screenshot_time),
@@ -418,7 +446,7 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
                           and time.monotonic() - self._last_burst_end <= .5)
             battle_ctx = self.ctx.auto_battle_context
             if not continuing:
-                battle_ctx.clear_all_states()
+                battle_ctx.clear_all_states(preserve_team=True)
             if attack_hud_at is not None:
                 # 本帧已提交实时识别，清状态后用本帧已核验的普攻按钮启动首击。
                 from onedragon.base.conditional_operation.state_recorder import StateRecord
@@ -428,6 +456,7 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
             self._last_burst_end = None
             self._input_until = time.monotonic() + self.COMBAT_DURATION
             self._actions_running = True
+            self._engaged = True
             self._actions_wake.set()
             self._ui_paused = False
             self._engine_op.start_running_async()
@@ -486,14 +515,9 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
                     # 开场敌人血条可能晚于普攻按钮出现，只提前补查一次。
                     self._next_enemy_scan = observed_at + self.FIRST_MISS_RECHECK_DELAY
 
-    def enable(self):
-        # UI 线程只更新启用状态，模型与控制器初始化交给执行线程。
-        self.stop_battle_triggers()
-        self.enable_passive_trigger()
-
     def on_create(self):
         super().on_create()
-        if self.config_sub_dir == 'auto_battle':
+        if self.config_sub_dir == 'auto_battle' and isinstance(self, TriggerTask):
             # Creating ZzzContext here built the whole battle engine on the UI thread at startup.
             from ok import og
             og.my_app.when_context_ready(self._install_realtime_dodge_provider)
@@ -522,7 +546,7 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         self._stop_engine()
         super().on_destroy()
 
-    def should_trigger(self):
+    def _update_interval(self):
         interval = self.config.get('截图间隔秒', 0.02)
         error = self.validate_config('截图间隔秒', interval)
         if error:
@@ -535,7 +559,7 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         if self._input_phase == 'idle' and not self._actions_running:
             frame_interval = max(frame_interval, self._detail_interval)
         self.trigger_interval = max(float(interval), frame_interval)
-        return self.enabled and super().should_trigger()
+        return self.enabled
 
     def _handle_clash(self, battle_ctx, screen_time, now):
         # A cinematic can outlast the ordinary ten-second burst. Never extend
@@ -558,7 +582,7 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         finally:
             self._clash_sender = None
 
-    def run(self):
+    def _process_battle_frame(self):
         if not self.enabled:
             return
         config_name = str(self.config.get(self.config_key,
@@ -608,11 +632,13 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
         wall_now = time.time()
         screen_time = captured_at if captured_at is not None else wall_now
         frame_age = max(0.0, wall_now - screen_time)
-        if frame_age >= self._frame_lease():
+        focus = current_focus(self.ctx)
+        if frame_age >= self._frame_lease() or focus is not None and not focus.accepts_frame(screen_time):
             with self._engine_lock:
                 self._last_screen_time = wall_now
                 self._suspend_actions()
             return
+        self._gamepad_frame_time = screen_time
         observed_at = now - frame_age
         self._last_frame_seen = observed_at
         from zzz_od.auto_battle.battle_presence import align_combat_hud
@@ -682,7 +708,7 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
             if check_detail:
                 next_due = self._next_detail_check + self._detail_interval
                 self._next_detail_check = next_due if next_due > now else now + self._detail_interval
-        stop_on_end = bool(self.config.get('战斗结束停止', False))
+        stop_on_end = self.stop_on_result or bool(self.config.get('战斗结束停止', False))
         in_battle = battle_ctx.check_battle_state(
             frame, screen_time,
             check_battle_end_normal_result=stop_on_end,
@@ -693,13 +719,32 @@ class BattleTriggerTask(ZzzBaseTask, TriggerTask):
             hud_screen=hud_frame, blocked_buttons=blocked_buttons,
             frame_paced_warnings=True, check_detail=check_detail,
         )
-        if stop_on_end and not in_battle and battle_ctx.last_check_end_result is not None:
-            self.log_info(f'战斗结束（{battle_ctx.last_check_end_result}），已停用自动战斗', notify=True)
-            self.disable()
-            return
+        if stop_on_end and not in_battle:
+            result = self._battle_result(frame)
+            if result is not None:
+                return result
         # 先提交实时预警；单独的敌情线程只接收空闲时的最新画面。
         if attack_hud and self.config_sub_dir != 'dodge':
             self._schedule_enemy_scan(hud_frame, battle_ctx, observed_at, screen_time, scan_generation)
+
+    def _battle_result(self, frame):
+        return self.ctx.auto_battle_context.last_check_end_result
+
+
+class BattleTriggerTask(BattleFrameTask, TriggerTask):
+    def enable(self):
+        # UI 线程只更新启用状态，模型与控制器初始化交给执行线程。
+        self.stop_battle_triggers()
+        self.enable_passive_trigger()
+
+    def should_trigger(self):
+        return self._update_interval() and super().should_trigger()
+
+    def run(self):
+        result = self._process_battle_frame()
+        if result is not None:
+            self.log_info(f'战斗结束（{result}），已停用自动战斗', notify=True)
+            self.disable()
 
 
 class AutoCombatTask(BattleTriggerTask):

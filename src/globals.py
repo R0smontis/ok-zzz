@@ -198,6 +198,8 @@ class Globals:
         sync_hotkeys(og.global_config.get_config(key_config_option), game_config)
         from src.controls.interaction import background_mode_selected
         game_config._framework_background_mode = background_mode_selected()
+        from src.controls.gamepad import bind_gamepad_desktop
+        bind_gamepad_desktop(game_config, self._window_provider)
 
     def window_hwnd(self):
         """当前截图层选中的游戏窗口句柄（0 表示未选择）。"""

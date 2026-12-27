@@ -3,6 +3,8 @@
 # 来源: https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon
 # 路径: zzz_od/application/email_app/email_app.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
+import numpy as np
+
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_notify import node_notify, NotifyTiming
@@ -35,27 +37,58 @@ class EmailApp(ZApplication):
         执行前的初始化 由子类实现
         注意初始化要全面 方便一个指令重复使用
         """
-        pass
+        self._email_returned_from_hollow = False
+        self._disabled_claim_seen = False
+
+    @staticmethod
+    def _claim_disabled(screen):
+        """仅在已识别邮件页核对灰色领取图标、文字和相邻亮色按钮，排除整页淡入。"""
+        if getattr(screen, 'shape', ()) != (1080, 1920, 3):
+            return False
+        footer = screen[1007:1045]
+        icon = footer[:, 78:112]
+        label = footer[:, 145:270]
+        adjacent = footer[:, 416:543]
+        return (np.count_nonzero(icon.min(axis=2) >= 60) >= 75
+                and np.count_nonzero(label.min(axis=2) >= 60) >= 850
+                and np.count_nonzero(footer[:, 78:270].max(axis=2) >= 155) < 12
+                and np.count_nonzero(adjacent.min(axis=2) > 170) >= 800)
 
     @operation_node(name='打开邮件', is_start_node=True)
     def goto_email(self) -> OperationRoundResult:
-        return self.round_by_goto_screen(screen_name='邮件')
+        result = self.round_by_goto_screen(screen_name='邮件')
+        if (result.status != self.STATUS_SCREEN_UNKNOWN or getattr(self, '_email_returned_from_hollow', False)
+                or not getattr(self.ctx.controller, 'background_mode', False)):
+            return result
+        # 一条龙可能从零号空洞结算后的周常入口启动。只退出已识别的两级入口。
+        from src.navigation.menus import lost_void_gateway_visible
+        from zzz_od.application.hollow_zero.lost_void.mission_screen import entry_header
+        if not entry_header(self.ctx, self.last_screenshot) and not lost_void_gateway_visible(self, self.last_screenshot):
+            return result
+        self._email_returned_from_hollow = True
+        back = self.back_to_world()
+        if not back.is_success:
+            return self.round_fail(back.status)
+        return self.round_wait('已离开零号空洞入口，重新打开邮件', wait=.5)
 
     @node_from(from_name='打开邮件')
     @node_notify(when=NotifyTiming.CURRENT_SUCCESS)
-    @operation_node(name='全部领取')
+    @operation_node(name='全部领取', timeout_seconds=20)
     def click_get_all(self) -> OperationRoundResult:
-        """
-        邮件画面 点击全部领取
-        就算时灰色的也能识别到
-        :return:
-        """
+        """核验邮件页的全部领取按钮。"""
         if getattr(self.ctx.controller, 'background_mode', False):
-            # The mail page ignores window-message clicks; X is 全部领取 (also when greyed out: nothing happens).
             result = self.round_by_find_area(self.last_screenshot, '邮件', '全部领取')
             if not result.is_success:
+                self._disabled_claim_seen = False
                 return self.round_retry(result.status, wait=1)
-            pad(self.ctx, 'x')
+            if self._claim_disabled(self.last_screenshot):
+                if getattr(self, '_disabled_claim_seen', False):
+                    return self.round_success('无可领取邮件')
+                self._disabled_claim_seen = True
+                return self.round_wait('复核邮件领取按钮已变灰', wait=.35)
+            self._disabled_claim_seen = False
+            if not pad(self.ctx, 'x'):
+                return self.round_retry('邮件领取键未送达', wait=.5)
             return self.round_success(result.status, wait=1)
         return self.round_by_find_and_click_area(self.last_screenshot, '邮件', '全部领取', success_wait=1, retry_wait=1)
 
@@ -76,7 +109,8 @@ class EmailApp(ZApplication):
             words = [str(r.data).strip() for r in rows] if isinstance(rows, (list, tuple)) else []
             if not any(word in target_word_list for word in words):
                 return self.round_retry('未匹配到目标文本', wait=1)
-            pad(self.ctx, 'a')
+            if not pad(self.ctx, 'a'):
+                return self.round_retry('邮件确认键未送达', wait=.5)
             return self.round_success('手柄确认领取', wait=1)
         return self.round_by_ocr_and_click_by_priority(
             target_cn_list=target_word_list,
@@ -84,6 +118,7 @@ class EmailApp(ZApplication):
             retry_wait=1,
         )
 
+    @node_from(from_name='全部领取', status='无可领取邮件')
     @node_from(from_name='确认')  # 确认之后返回
     @node_from(from_name='确认', success=False)  # 没有确认 其实就是没有东西能领取 也返回
     @node_from(from_name='全部领取', success=False)  # 没找到全部领取的话 也返回
@@ -95,7 +130,8 @@ class EmailApp(ZApplication):
         :return:
         """
         if getattr(self.ctx.controller, 'background_mode', False):
-            pad(self.ctx, 'b')
+            if not pad(self.ctx, 'b'):
+                return self.round_retry('邮件返回键未送达', wait=.5)
             return self.round_success('手柄返回菜单', wait=1)
         return self.round_by_find_and_click_area(self.last_screenshot, '菜单', '返回', success_wait=1, retry_wait=1)
 

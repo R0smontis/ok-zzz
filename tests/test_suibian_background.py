@@ -13,6 +13,7 @@ from src.navigation.suibian import (SuibianPadFlow, adventure_locations, adventu
                                     card_focused, craft_step, manage_page, neighbourhood_focused, sales_step, slot_focused,
                                     yum_cha_step)
 from src.navigation.suibian_shops import shop_step
+from zzz_od.application.suibian_temple.suibian_temple_config import CraftBudget
 from test_lost_void_background_menus import operation
 
 BASE = Path(__file__).parent / 'fixtures/suibian'
@@ -35,8 +36,12 @@ def shop_fixture(shop, rows):
 ])
 def test_good_goods_checks_item_quantity_and_total_before_confirm(item, quantity, cost, ok):
     labels = ['兌換确认', f'{item}×1', f'兌换数量×{quantity}', '日剩余×299', f'78721/{cost}', '确认']
-    op = shop_fixture('好物铺', [(label, 960, 520) for label in labels])
+    op = shop_fixture('好物铺', [(label, 960, 520) for label in labels[:-1]] + [('确认', 1134, 762)])
+    op.last_screenshot[751:772, 1015:1023] = (12, 178, 45)
+    op.config.good_goods_quantity_limit = 300
     op.quote = op.adjusted = True
+    shop_step(op, op.last_screenshot)
+    assert pressed(op) == []
     shop_step(op, op.last_screenshot)
     assert pressed(op) == (['xbox_a'] if ok else [])
     if ok:
@@ -60,12 +65,16 @@ def test_boo_box_checks_focused_type_and_hiring_threshold(limit, allowed):
     op = boo_fixture()
     op.config.boo_box_sell_price = limit
     shop_step(op, op.last_screenshot)
+    if allowed:
+        assert pressed(op) == []
+        shop_step(op, op.last_screenshot)
     assert pressed(op) == (['xbox_a'] if allowed else [])
 
 
 def test_boo_box_no_repeat_refresh_until_counter_decreases():
     op = boo_fixture('1500')
-    for _ in range(2):
+    op.config.boo_box_refresh_limit = 1
+    for _ in range(4):
         shop_step(op, op.last_screenshot)
     assert pressed(op) == ['xbox_rb']
 
@@ -120,6 +129,17 @@ def test_entry_opens_adventure_through_verified_focus():
     assert pressed(op) == (['xbox_a'] if focused == '游历' else ['xbox_dpad_right'])
 
 
+def test_interrupted_entry_rechecks_focus_before_last_attempt():
+    op, screen, _ = frame('entry', **adventure_op(_entry_presses=3))
+    op.ctx.controller.btn_press.return_value = False
+    assert adventure_step(op, screen).result == R.RETRY
+    assert op._entry_presses == 3
+    op.ctx.controller.btn_press.return_value = True
+    assert adventure_step(op, screen).result == R.WAIT
+    assert op._entry_presses == 4
+    assert adventure_step(op, screen).result == R.FAIL
+
+
 def test_real_map_reads_unlocked_and_focused_locations():
     op, screen, rows = frame('adventure-map')
     locations = adventure_locations(screen, rows)
@@ -136,7 +156,8 @@ def test_focused_unlocked_location_is_opened_and_others_steer_back():
     op, screen, _ = frame('adventure-map', **adventure_op())
     adventure_step(op, screen)
     assert pressed(op) == ['xbox_a'] and op._current == '制造区1'
-    op, screen, _ = frame('adventure-map-locked-focus', **adventure_op())
+    op, screen, rows = frame('adventure-map-locked-focus', **adventure_op())
+    next(r for r in rows if '游历小队' in r.data).data = '游历小队：0/1'
     adventure_step(op, screen)
     assert pressed(op) == ['xbox_dpad_left'] and getattr(op, '_current', None) is None
 
@@ -195,6 +216,98 @@ def test_panel_is_not_acted_on_while_its_reading_changes():
     op.ctx.controller.btn_press.assert_not_called()
     adventure_step(op, screen)
     assert pressed(op) == ['xbox_start']
+
+
+def test_interrupted_map_inputs_do_not_commit_unseen_focus_or_location():
+    op, screen, _ = frame('adventure-map', **adventure_op())
+    hidden = screen.copy()
+    hidden[300:520, 100:600] //= 4
+    op.ctx.controller.btn_press.return_value = False
+    assert adventure_step(op, hidden).result == R.RETRY
+    assert not op._focus_directions
+    assert adventure_step(op, screen).result == R.RETRY
+    assert getattr(op, '_current', None) is None
+    op.ctx.controller.btn_press.return_value = True
+    assert adventure_step(op, hidden).result == R.WAIT
+    assert op._focus_directions == {'dpad_up'}
+    assert adventure_step(op, screen).result == R.WAIT
+    assert op._current == '制造区1'
+
+
+def test_blocked_direction_does_not_use_last_map_move():
+    op, screen, rows = frame('adventure-map-locked-focus', **adventure_op(_map_moves=7))
+    next(r for r in rows if '游历小队' in r.data).data = '游历小队：0/1'
+    op.ctx.controller.btn_press.return_value = False
+    assert adventure_step(op, screen).result == R.RETRY
+    assert op._map_moves == 7 and not op._done
+    op.ctx.controller.btn_press.return_value = True
+    assert adventure_step(op, screen).result == R.WAIT
+    assert op._map_moves == 8
+    assert adventure_step(op, screen).result == R.FAIL
+    assert pressed(op) == ['xbox_dpad_left', 'xbox_dpad_left']
+
+
+@pytest.mark.parametrize('closed', [True, False])
+def test_interrupted_detail_close_rechecks_the_map_or_only_retries_back(closed):
+    op, screen, _ = frame('adventure-dispatched', claim=False, dispatch=True, duration='3分钟',
+                          _current='制造区1', _dispatched={'制造区1'}, _map_moves=6)
+    op.ctx.controller.btn_press.return_value = False
+    assert settled(op, screen).result == R.RETRY
+    assert not op._done and not op._results and op._map_moves == 6
+    op.ctx.controller.btn_press.return_value = True
+    if closed:
+        op, screen, rows = frame('adventure-map', op)
+        next(r for r in rows if '游历小队' in r.data).data = '游历小队：4/4'
+        assert adventure_step(op, screen).result == R.WAIT
+        assert not op._done and not op._results
+        assert adventure_step(op, screen).result == R.WAIT
+        assert pressed(op) == ['xbox_b']
+    else:
+        assert settled(op, screen).result == R.WAIT
+        assert pressed(op) == ['xbox_b', 'xbox_b']
+    assert op._done == {'制造区1'} and op._map_moves == 0
+    assert op._results == ['制造区1派遣']
+
+
+def test_interrupted_claim_does_not_use_start_on_early_return_button():
+    op, screen, _ = frame('adventure-claimable', **adventure_op(_current='制造区1'))
+    op.ctx.controller.btn_press.return_value = False
+    assert settled(op, screen).result == R.RETRY
+    assert getattr(op, '_claims', 0) == 0
+    op.ctx.controller.btn_press.return_value = True
+    op, screen, _ = frame('adventure-dispatched', op)
+    assert settled(op, screen).result == R.WAIT
+    assert pressed(op) == ['xbox_start', 'xbox_b']
+
+
+def test_interrupted_exit_rechecks_both_map_frames_before_back():
+    op, screen, _ = squad_map('0/4', claim=True, dispatch=False)
+    op.ctx.controller.btn_press.return_value = False
+    assert adventure_step(op, screen).result == R.WAIT
+    assert adventure_step(op, screen).result == R.RETRY
+    assert not getattr(op, '_left_map', False)
+    op.ctx.controller.btn_press.return_value = True
+    assert adventure_step(op, screen).result == R.WAIT
+    assert pressed(op) == ['xbox_b']
+    assert adventure_step(op, screen).result == R.WAIT
+    assert op._left_map and pressed(op) == ['xbox_b', 'xbox_b']
+
+
+def test_interrupted_shop_and_coin_pickup_keep_state_until_delivered():
+    op, screen, _ = frame('neighbourhood')
+    op.ctx.controller.btn_press.return_value = False
+    assert yum_cha_step(op, screen).result == R.RETRY
+    assert not getattr(op, 'shop_opened', False)
+    op.ctx.controller.btn_press.return_value = True
+    assert yum_cha_step(op, screen).result == R.WAIT
+    assert op.shop_opened
+    op, screen, _ = frame('sales-selling')
+    op.ctx.controller.btn_press.return_value = False
+    assert sales_step(op, screen).result == R.RETRY
+    assert not getattr(op, '_pickup_before', None)
+    op.ctx.controller.btn_press.return_value = True
+    assert sales_step(op, screen).result == R.WAIT
+    assert op._pickup_before == (0, 15) and not getattr(op, '_picked', False)
 
 
 def test_hidden_map_focus_is_revealed_once_then_required():
@@ -312,6 +425,49 @@ def test_manage_pages_are_read_from_scene_labels():
     assert manage_page(frame('research-page')[2]) == ('开物坊', '售卖', '制造')
 
 
+def test_manage_page_checks_title_and_one_consistent_neighbour():
+    _, _, rows = frame('sales-selling')
+    keep = [r for r in rows if r.data != '制造']
+    assert manage_page(keep) == ('售卖铺', '制造', '开物')
+    assert manage_page([r for r in keep if r.data != '开物']) is None
+    assert manage_page([r for r in rows if r.data != '售卖铺']) is None
+    left = next(r for r in rows if r.data == '制造')
+    left.data = '售卖'
+    assert manage_page(rows) is None
+
+
+def test_dim_card_focus_and_rejected_switch_only_charge_delivered_keys():
+    from src.navigation.suibian import goto_manage_page
+    op, screen, rows = frame('manage')
+    screen[300:800, 256:265] = screen[300:800, 685:694] = (144, 186, 1)
+    op.ctx.controller.btn_press.return_value = False
+    assert goto_manage_page(op, screen, rows, '制造坊').result == R.RETRY
+    assert not getattr(op, '_card_moves', 0)
+    op.ctx.controller.btn_press.return_value = True
+    assert goto_manage_page(op, screen, rows, '制造坊').result == R.WAIT
+    assert op._card_moves == 1 and pressed(op)[-1] == 'xbox_dpad_right'
+    op, screen, rows = frame('sales-selling', op)
+    op.ctx.controller.btn_press.return_value = False
+    assert goto_manage_page(op, screen, rows, '制造坊').result == R.RETRY
+    assert not getattr(op, '_page_switches', 0)
+
+
+@pytest.mark.parametrize('focused', [(), (475, 960), (960,)])
+def test_manage_cards_require_unique_highlight_before_confirming(focused):
+    from src.navigation.suibian import goto_manage_page
+    op, screen, rows = frame('manage')
+    screen[300:800] = 0
+    for x in focused:
+        screen[310:780, x-218:x-211] = screen[310:780, x+211:x+218] = (146, 187, 1)
+    result = goto_manage_page(op, screen, rows, '制造坊')
+    if len(focused) == 1:
+        assert result.result == R.WAIT and pressed(op) == ['xbox_a']
+    else:
+        assert result.result == R.RETRY
+        goto_manage_page(op, screen, rows, '制造坊')
+        assert not pressed(op)
+
+
 def test_craft_selects_the_verified_card_and_corrects_pages_with_shoulders():
     op, screen, rows = frame('manage')
     cards = [r for r in rows if r.data in ('开物清单', '制造台', '货架')]
@@ -335,8 +491,19 @@ def test_first_visit_guide_is_advanced_and_bounded():
     assert craft_step(op, screen).is_fail
 
 
+@pytest.mark.parametrize('label,x,y', [('请先选择邦布', 1270, 205), ('未选择邦布', 1490, 904)])
+def test_craft_leaves_unstaffed_station_without_starting(label, x, y):
+    op, screen, rows = frame('craft-list-craftable-focus')
+    rows.append(SimpleNamespace(data=label, center=SimpleNamespace(x=x, y=y)))
+    craft_step(op, screen)
+    assert pressed(op) == []
+    craft_step(op, screen)
+    assert pressed(op) == ['xbox_b']
+    assert op._craft_done and op._craft_results == ['制造台未选择邦布']
+
+
 def test_craft_collects_then_starts_the_first_craftable_good():
-    op, screen, _ = frame('craft-finished')
+    op, screen, _ = frame('craft-finished', craft_budget=CraftBudget(22))
     craft_step(op, screen)
     assert pressed(op) == ['xbox_y']
     op, screen, _ = frame('craft-collected', op)
@@ -347,6 +514,8 @@ def test_craft_collects_then_starts_the_first_craftable_good():
     op, screen, _ = frame('craft-list-locked-focus', op)
     craft_step(op, screen)  # 清神益气囊 is locked: move down to 适性符（可制造）
     op, screen, _ = frame('craft-list-craftable-focus', op)
+    craft_step(op, screen)  # 等待货品名称和制造数量稳定
+    assert pressed(op) == ['xbox_y', 'xbox_a', 'xbox_a', 'xbox_dpad_down']
     craft_step(op, screen)
     assert pressed(op) == ['xbox_y', 'xbox_a', 'xbox_a', 'xbox_dpad_down', 'xbox_a']
     op, screen, _ = frame('craft-running', op)
@@ -356,6 +525,63 @@ def test_craft_collects_then_starts_the_first_craftable_good():
     op, screen, _ = frame('entry', op)
     result = craft_step(op, screen)
     assert result.is_success and result.status == '制造收获；开始制造适性符'
+
+
+def split_craft_rows(*names):
+    op, screen, rows = frame('craft-list-craftable-focus', craft_budget=CraftBudget(22))
+    marker = next(r for r in rows if '可制造' in r.data)
+    marker.data = '40（可制造）'
+    marker.center = SimpleNamespace(x=570, y=542)
+    for i, name in enumerate(names):
+        rows.insert(rows.index(marker), SimpleNamespace(data=name, center=SimpleNamespace(x=380 + i * 80, y=540)))
+    return op, screen, rows
+
+
+def test_craft_split_name_waits_for_two_frames_and_never_repeats_start():
+    op, screen, _ = split_craft_rows('适性符')
+    craft_step(op, screen)
+    assert pressed(op) == []
+    craft_step(op, screen)
+    assert pressed(op) == ['xbox_a']
+    for _ in range(3):
+        craft_step(op, screen)
+    assert pressed(op) == ['xbox_a']
+
+
+@pytest.mark.parametrize('names', [(), ('适性符', '雪芽钵'), ('雪芽钵',)])
+def test_craft_unverified_split_name_does_not_confirm_or_scroll(names):
+    op, screen, _ = split_craft_rows(*names)
+    for _ in range(3):
+        craft_step(op, screen)
+    assert pressed(op) == []
+    craft_step(op, screen)
+    assert pressed(op) == ['xbox_b'] and op._craft_done
+
+
+@pytest.mark.parametrize('text,replacement', [
+    ('适性符', '雪芽钵'), ('库存211+22', '库存211+21'), ('待制造 22', '待制造 0'),
+])
+def test_craft_inconsistent_details_do_not_confirm_or_scroll(text, replacement):
+    op, screen, rows = frame('craft-list-craftable-focus')
+    next(r for r in rows if r.data == text).data = replacement
+    for _ in range(3):
+        craft_step(op, screen)
+    assert pressed(op) == []
+
+
+@pytest.mark.parametrize('updates', [
+    {'适性符2（可制造）': '雪芽钵16（可制造）', '适性符': '雪芽钵'},
+    {'待制造 22': '待制造 21', '库存211+22': '库存211+21'},
+])
+def test_craft_changed_name_or_quantity_needs_two_new_frames(updates):
+    op, screen, rows = frame('craft-list-craftable-focus', craft_budget=CraftBudget(22))
+    craft_step(op, screen)
+    for row in rows:
+        row.data = updates.get(row.data, row.data)
+    craft_step(op, screen)
+    assert pressed(op) == []
+    craft_step(op, screen)
+    assert pressed(op) == ['xbox_a']
 
 
 def test_running_craft_is_left_alone():
@@ -377,8 +603,82 @@ def test_sales_picks_up_coins_once_and_reports_shelves():
     sales_step(op, screen)
     op, screen, _ = frame('entry', op)
     result = sales_step(op, screen)
-    assert result.is_success and result.status == '货架售卖中'
+    assert result.is_success and result.status == '今日拾遗从 0 增至 5/15，货架售卖中'
+    assert op._picked
     assert pressed(op) == ['xbox_rb', 'xbox_r_thumb', 'xbox_b']
+
+
+@pytest.mark.parametrize('after', ['0/30', '0/15', '14/10', '', '1/30'])
+def test_pickup_only_counts_a_visible_increase_with_the_same_limit(after):
+    op, screen, rows = frame('sales-selling')
+    row = next(r for r in rows if '拾遗次数' in r.data)
+    row.data = '今日拾遗次数：0/30'
+    assert sales_step(op, screen).result == R.WAIT
+    assert not getattr(op, '_picked', False)
+    assert sales_step(op, screen).status == '核对拾遗次数'
+    row.data = '今日拾遗次数：' + after
+    if after != '1/30':
+        assert sales_step(op, screen).status == '核对拾遗次数'
+    sales_step(op, screen)
+    assert pressed(op) == ['xbox_r_thumb']
+    assert bool(getattr(op, '_picked', False)) == (after == '1/30')
+    if after == '0/30':
+        assert '拾遗次数未变' in op._sales_done
+    elif after != '1/30':
+        assert '拾遗结果未核验' in op._sales_done
+
+
+@pytest.mark.parametrize('change', ['conflict', 'no_action', 'full', 'unknown'])
+def test_unclear_or_full_pickup_never_sends_right_stick(change):
+    op, screen, rows = frame('sales-selling')
+    row = next(r for r in rows if '拾遗次数' in r.data)
+    if change == 'conflict':
+        rows.append(SimpleNamespace(data='今日拾遗次数：3/15', center=row.center))
+    elif change == 'no_action':
+        rows[:] = [r for r in rows if not r.data.endswith('拾遗')]
+        screen[1019:1059, 1764:1871] = 0
+    else:
+        row.data = '今日拾遗次数：15/15' if change == 'full' else '今日拾遗次数：/15'
+    for _ in range(3):
+        sales_step(op, screen)
+        if getattr(op, '_sales_done', None):
+            break
+    assert not pressed(op)
+    assert ('已达上限' if change == 'full' else '未核验，跳过拾遗') in op._sales_done
+
+
+def test_sales_recovers_header_from_crop_and_button_from_pixels_on_the_current_frame():
+    op, screen, rows = frame('sales-selling')
+    get_rows = op.ctx.ocr_service.get_ocr_result_list
+
+    def read(image, rect):
+        visible = get_rows(image, rect)
+        return [r for r in visible if '拾遗' not in r.data or rect.x1 == 1440]
+
+    op.ctx.ocr_service.get_ocr_result_list = read
+    sales_step(op, screen)
+    assert op._pickup_before == (0, 15) and pressed(op) == ['xbox_r_thumb']
+
+
+@pytest.mark.parametrize('damaged', [None, 'icon', 'text'])
+def test_live_pickup_misread_requires_the_full_button_and_text(damaged):
+    op, screen, rows = frame('sales-selling')
+    crop = cv2.cvtColor(cv2.imread(str(BASE / 'pickup-raw.png')), cv2.COLOR_BGR2RGB)
+    screen[1004:1060, 1696:1908] = crop
+    next(r for r in rows if r.data == '拾遗').data = 'RS 拾选'
+    if damaged == 'icon':
+        screen[1019:1059, 1764:1815] = 0
+    if damaged == 'text':
+        screen[1019:1059, 1816:1871] = 0
+    sales_step(op, screen)
+    assert pressed(op) == ([] if damaged else ['xbox_r_thumb'])
+
+
+def test_zero_craft_budget_reports_idle_station_without_starting():
+    op, screen, _ = frame('craft-idle-slot', craft_budget=CraftBudget(0))
+    craft_step(op, screen)
+    assert op._craft_done and not pressed(op)
+    assert '剩余开工份数为 0' in op._craft_results[-1]
 
 
 def test_slice_helper_clamps_negative_bounds():
@@ -408,3 +708,275 @@ def test_duplicate_card_labels_end_the_step_instead_of_crashing():
             SimpleNamespace(data='货架', center=Rect(1200, 700, 1200, 700).center)]
     result = suibian.goto_manage_page(op, None, rows, '制造坊')
     assert result is not None and result.result == R.RETRY
+
+
+def squad_map(count, *, claim, dispatch):
+    op, screen, rows = frame('adventure-map', claim=claim, dispatch=dispatch, duration='20小时')
+    counter = next(r for r in rows if '游历小队' in r.data)
+    counter.data = f'游历小队：{count}▼'
+    return op, screen, counter
+
+
+@pytest.mark.parametrize('claim,dispatch,count', [(True, False, '0/4'), (False, True, '4/4')])
+def test_squad_count_returns_after_two_matching_map_frames(claim, dispatch, count):
+    op, screen, _ = squad_map(count, claim=claim, dispatch=dispatch)
+    assert adventure_step(op, screen).result == R.WAIT
+    assert pressed(op) == []
+    assert adventure_step(op, screen).result == R.WAIT
+    assert pressed(op) == ['xbox_b']
+    op, screen, _ = frame('entry', op)
+    assert adventure_step(op, screen).is_success
+
+
+def test_completed_marker_takes_priority_but_cannot_trigger_claim_without_panel():
+    op, screen, rows = frame('adventure-map', claim=True, dispatch=False)
+    for row in rows:
+        if 655 < row.center.x < 820 and 370 < row.center.y < 445:
+            row.data = '已解锁'
+    for x, y in [(324, 454), (743, 502)]:
+        screen[y - 158:y - 120, x - 126:x - 86] = 0
+        screen[y - 156:y - 122, x - 88:x + 88] = 0
+    screen[352:372, 627:647] = (238, 12, 16)
+    screen[353:373, 664:684] = (69, 135, 5)
+    assert '制造区2' in adventure_step(op, screen).status
+    assert pressed(op) == ['xbox_dpad_right']
+    screen[353:373, 664:684] = 0
+    adventure_step(op, screen)
+    assert pressed(op) == ['xbox_dpad_right', 'xbox_a']
+
+
+@pytest.mark.parametrize('count,badge,exit_map', [('1/4', False, True), ('2/4', False, False), ('1/4', True, False)])
+def test_all_squads_in_progress_requires_matching_orange_count_and_clear_header(count, badge, exit_map):
+    op, screen, _ = squad_map(count, claim=True, dispatch=False)
+    screen[:40, 1475:1560] = (240, 18, 0) if badge else 0
+    screen[296:334, 198:238] = 0
+    screen[298:332, 236:412] = 0
+    screen[306:326, 245:265] = (245, 123, 15)
+    adventure_step(op, screen)
+    if exit_map:
+        assert pressed(op) == []
+        adventure_step(op, screen)
+        assert pressed(op) == ['xbox_b'] and op._results == ['1 支游历小队仍在途中']
+    else:
+        assert pressed(op) == ['xbox_a']
+
+
+def test_real_locked_focus_map_with_one_active_squad_skips_visiting_occupied_location():
+    op, screen, _ = frame('adventure-map-locked-focus', **adventure_op())
+    settled(op, screen)
+    assert pressed(op) == ['xbox_b'] and op._results == ['1 支游历小队仍在途中']
+
+
+@pytest.mark.parametrize('interruption', ['游历小队', '游历小队：0/3'])
+def test_squad_count_requires_consecutive_readings(interruption):
+    op, screen, counter = squad_map('0/4', claim=True, dispatch=False)
+    adventure_step(op, screen)
+    counter.data = interruption
+    adventure_step(op, screen)
+    counter.data = '游历小队：0/4'
+    adventure_step(op, screen)
+    assert pressed(op) == []
+    adventure_step(op, screen)
+    assert pressed(op) == ['xbox_b']
+
+
+@pytest.mark.parametrize('claim,dispatch,count', [
+    (True, True, '0/4'), (True, True, '4/4'), (True, False, '4/4'), (False, True, '1/4'),
+])
+def test_squad_count_continues_when_work_is_possible(claim, dispatch, count):
+    op, screen, _ = squad_map(count, claim=claim, dispatch=dispatch)
+    adventure_step(op, screen)
+    assert op._debug_counter == ('队伍', *map(int, count.split('/')))
+    assert pressed(op) == ['xbox_a']
+
+
+def test_squad_count_processes_dispatch_result_before_leaving_map():
+    op, screen, _ = frame('adventure-dispatched', claim=False, dispatch=True,
+                          _current='制造区1', _dispatched={'制造区1'})
+    settled(op, screen)
+    assert pressed(op) == ['xbox_b'] and not getattr(op, '_left_map', False)
+    assert op._results == ['制造区1派遣']
+
+
+def test_missing_and_locked_configured_locations_exit_without_sending_an_alternate_team():
+    op, screen, _ = squad_map('0/4', claim=False, dispatch=True)
+    op.missions = {'制造区2': 4, '科研院旧址3': 4}
+    settled(op, screen)
+    assert pressed(op) == ['xbox_b']
+    assert op._results == ['制造区2未解锁，跳过派遣', '科研院旧址3未识别，跳过派遣']
+
+
+def test_dispatch_prefers_the_configured_location_over_current_focus():
+    op, screen, rows = frame('adventure-map', claim=False, dispatch=True, missions={'制造区2': 4, '制造区1': 4})
+    for row in rows:
+        if '游历小队' in row.data:
+            row.data = '游历小队：0/4'
+        if 655 < row.center.x < 820 and 370 < row.center.y < 445:
+            row.data = '已解锁'
+    result = adventure_step(op, screen)
+    assert '制造区2' in result.status and pressed(op) == ['xbox_dpad_right']
+
+
+def test_configured_level_downgrades_explicitly_to_highest_unlocked_subarea():
+    op, screen, _ = frame('adventure-duration-chosen', claim=False, dispatch=True, missions={'制造区1': 4},
+                          _current='制造区1', _duration_chosen='15分钟', _auto_chosen=True)
+    settled(op, screen)
+    assert op._results == ['制造区1第4区未解锁，使用第1区']
+    assert pressed(op) == ['xbox_start']
+
+
+def test_level_selection_happens_before_time_and_auto_choose():
+    op, screen, _ = frame('adventure-dispatchable', claim=False, dispatch=True, missions={'制造区1': 2},
+                          _current='制造区1')
+    screen[112:134, 1492:1559] = (170, 142, 96)
+    settled(op, screen)
+    assert pressed(op) == ['xbox_rb']
+    screen[112:134, 1391:1458] = (170, 142, 96)
+    screen[112:134, 1492:1559] = (247, 203, 0)
+    settled(op, screen)
+    assert pressed(op) == ['xbox_rb', 'xbox_a']
+
+
+@pytest.mark.parametrize('old,new', [
+    ('剩余15分00秒', '剩余20时00分'), ('41000-10', '3-10'), ('41000-10', '1000'),
+])
+def test_dispatch_refuses_unverified_time_or_energy(old, new):
+    op, screen, rows = frame('adventure-duration-chosen', claim=False, dispatch=True, missions={'制造区1': 1},
+                             _current='制造区1', _duration_chosen='15分钟', _auto_chosen=True)
+    next(r for r in rows if r.data == old).data = new
+    settled(op, screen)
+    assert pressed(op) == ['xbox_b'] and '跳过派遣' in op._results[-1]
+
+
+def test_three_minute_limit_never_falls_back_to_a_longer_trip():
+    op, screen, rows = frame('duration-15min-focused', claim=False, dispatch=True, duration='3分钟',
+                             _current='制造区1')
+    rows[:] = [r for r in rows if r.data != '3分钟']
+    settled(op, screen)
+    assert pressed(op) == ['xbox_b'] and op._duration_blocked
+    op, screen, _ = frame('adventure-dispatchable', op)
+    settled(op, screen)
+    assert op._results == ['制造区1没有符合配置的时长，跳过派遣']
+    assert pressed(op) == ['xbox_b', 'xbox_b']
+
+
+def warning_frame():
+    op, screen, rows = frame('duration-15min-focused', claim=False, dispatch=True,
+                             _current='社区旧址3', _duration_chosen='20小时')
+    rows.clear()
+    for text, x, y in [('邦布电量不足', 959, 501),
+                       ('部分邦布的电量无法进行当前时间的游历，是否继续选择该游历时间？', 955, 550),
+                       ('取消', 826, 647), ('确认', 1129, 647)]:
+        rows.append(SimpleNamespace(data=text, center=SimpleNamespace(x=x, y=y)))
+    screen[608:691, 671:945] = 0
+    screen[608:691, 962:1260] = (248, 218, 0)
+    return op, screen, rows
+
+
+def test_low_battery_during_duration_selection_keeps_time_then_rebuilds_team():
+    op, screen, _ = warning_frame()
+    adventure_step(op, screen)
+    assert pressed(op) == []
+    adventure_step(op, screen)
+    adventure_step(op, screen)
+    assert pressed(op) == ['xbox_a']
+    op, screen, _ = frame('adventure-duration-chosen', op)
+    settled(op, screen)
+    assert pressed(op) == ['xbox_a', 'xbox_y']
+    settled(op, screen)
+    assert pressed(op) == ['xbox_a', 'xbox_y', 'xbox_b']  # 实际仍显示 15 分钟，跳过派遣
+
+
+@pytest.mark.parametrize('reason', ['wrong_message', 'already_selected', 'no_time', 'wrong_focus', 'collect_only'])
+def test_low_battery_does_not_approve_dispatch_or_unrelated_confirmation(reason):
+    op, screen, rows = warning_frame()
+    if reason == 'wrong_message':
+        rows[1].data = '是否继续派遣？'
+    elif reason == 'already_selected':
+        op._auto_chosen = True
+    elif reason == 'no_time':
+        op._duration_chosen = None
+    elif reason == 'wrong_focus':
+        screen[608:691, 962:1260] = 0
+    else:
+        op.dispatch = False
+    for _ in range(3):
+        adventure_step(op, screen)
+    assert pressed(op) == []
+
+
+def test_dispatch_reads_separate_lightning_icon_and_preserves_real_energy_digits():
+    from src.navigation.suibian import _dispatch_quote
+    op, screen, rows = frame('adventure-duration-chosen', _duration_chosen='3分钟')
+    next(r for r in rows if r.data == '剩余15分00秒').data = '剩余03分00秒'
+    rows[:] = [r for r in rows if r.data != '41000-10']
+    # 社区旧址 3 实机帧。第三只邦布左侧的闪电图标时而被读作独立的数字 4。
+    for x in (1514, 1688):
+        screen[565:587, x + 15:x + 69] = screen[565:587, 1355:1409]
+    for value, x in [('+1000', 1325), ('-2', 1379), ('4', 1466), ('1000', 1509), ('-2', 1554),
+                     ('750-2', 1693), ('4', 1650)]:
+        rows.append(SimpleNamespace(data=value, center=SimpleNamespace(x=x, y=576)))
+    expected = (180, ((1000, 2), (1000, 2), (750, 2)))
+    assert _dispatch_quote(op, screen, rows) == expected
+    rows.pop()
+    assert _dispatch_quote(op, screen, rows) == expected
+    rows[-1].data = '4750-2'
+    assert _dispatch_quote(op, screen, rows)[1][-1] == (4750, 2)
+    screen[565:587, 1703:1757] = 0
+    assert _dispatch_quote(op, screen, rows) is None
+
+
+def test_dispatch_requires_two_consecutive_panels_after_missing_frame():
+    op, screen, rows = frame('adventure-duration-chosen', claim=False, dispatch=True,
+                             _current='制造区1', _duration_chosen='15分钟', _auto_chosen=True)
+    adventure_step(op, screen)
+    counter = next(r for r in rows if '游历小队' in r.data)
+    old, counter.data = counter.data, '游历小队'
+    adventure_step(op, screen)
+    counter.data = old
+    adventure_step(op, screen)
+    assert pressed(op) == []
+    adventure_step(op, screen)
+    assert pressed(op) == ['xbox_start']
+
+
+@pytest.mark.parametrize('counts', [('0/0',), ('2/1',), ('1/10',), ('0/4', '1/4')])
+def test_squad_count_rejects_invalid_or_conflicting_ocr(counts):
+    from src.navigation.suibian import _squads
+    rows = [SimpleNamespace(data=f'游历小队：{n}', center=Rect(1540, 30, 1730, 75).center) for n in counts]
+    assert _squads(rows) is None
+
+
+def test_clipped_map_label_does_not_reopen_an_already_checked_location():
+    op, screen, rows = frame('adventure-map', **adventure_op(_done={'制造区1'}))
+    next(r for r in rows if r.data == '制造区1').data = '造区1'
+    settled(op, screen)
+    assert pressed(op) == ['xbox_b']
+
+
+def test_adventure_resets_attempts_only_after_finishing_a_new_location():
+    op, screen, _ = frame('adventure-dispatched', **adventure_op(_current='制造区2', _map_moves=7,
+                                                                 _adventure_rounds=26))
+    settled(op, screen)
+    assert op._map_moves == op._adventure_rounds == 0
+    op._current = '制造区2'
+    settled(op, screen)
+    assert op._adventure_rounds == 2
+
+
+def test_unresponsive_map_stops_without_repeated_confirmations():
+    op, screen, rows = frame('adventure-map-locked-focus', **adventure_op())
+    next(r for r in rows if '游历小队' in r.data).data = '游历小队：0/1'
+    for _ in range(8):
+        assert adventure_step(op, screen).result == R.WAIT
+    assert adventure_step(op, screen).is_fail
+    assert pressed(op) == ['xbox_dpad_left'] * 8
+
+
+def test_adventure_does_not_wait_forever_on_an_unknown_page():
+    op, screen, rows = frame('adventure-map', **adventure_op())
+    rows.clear()
+    for _ in range(30):
+        assert adventure_step(op, screen).result == R.WAIT
+    assert adventure_step(op, screen).is_fail
+    assert pressed(op) == []

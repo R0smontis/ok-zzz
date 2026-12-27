@@ -7,12 +7,14 @@ import cv2
 import pytest
 
 from onedragon.base.matcher.match_result import MatchResult
+from onedragon.base.matcher.ocr.ocr_service import OcrService
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
 from src.navigation.hollow_events import advance_dialogue, dialogue_transition, event_option, free_resonium, pending_option
 from zzz_od.hollow_zero.event.choose_resonium import ChooseResonium
 from zzz_od.hollow_zero.event.resonium_utils import choose_resonium_by_priority
 from zzz_od.hollow_zero.game_data.hollow_zero_resonium import Resonium
 from zzz_od.hollow_zero.hollow_zero_data_service import HallowZeroDataService
+from test_bagel_entry_navigation import real_ocr  # noqa: F401
 from test_lost_void_background_menus import operation
 
 BASE = Path(__file__).parent / 'fixtures/withered'
@@ -342,6 +344,51 @@ def test_result_confirm_needs_the_result_screen():
     from src.navigation.hollow_events import result_confirm
     op, image, _ = frame('hollow-swift-supply')
     assert result_confirm(op, image).result == R.RETRY and pressed(op) == []
+
+
+def test_period_limit_followed_by_result_advances_floor_without_third_confirm(real_ocr, monkeypatch):
+    from unittest.mock import Mock
+    from zzz_od.hollow_zero.hollow_battle import HollowBattle
+    monkeypatch.setattr('zzz_od.hollow_zero.hollow_battle.time.sleep', lambda *_: None)
+    op = operation(HollowBattle)
+    op.run_record = Mock()
+    op.screenshot = lambda: op.last_screenshot
+    op.last_screenshot[469:686, 375:1545] = cv2.cvtColor(
+        cv2.imread(str(BASE / 'period-limit.png')), cv2.COLOR_BGR2RGB)
+    op.ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    assert op.period_reward_full().result == R.WAIT
+    assert pressed(op) == ['xbox_a'] and op.run_record.period_reward_complete is True
+    frame('hollow-challenge-result', op)
+    assert op.period_reward_full().result == R.WAIT
+    assert pressed(op) == ['xbox_a', 'xbox_a']
+    frame('hollow-resumed-board', op)
+    assert op.period_reward_full().result == R.WAIT
+    closed = op.period_reward_full()
+    assert closed.is_success
+    _, nodes, edges = op._analyse_node_annotations()
+    op._node_map = {node.cn: node for node in nodes}
+    op._current_node = op._node_map['结算周期上限']
+    op._node_edges_map = {'结算周期上限': [e for e in edges if e.node_from.cn == '结算周期上限']}
+    assert op._get_next_node(closed).cn == '更新楼层信息'
+    assert op._get_next_node(op.round_success('确定')).cn == '战斗结果-确定'
+    assert pressed(op) == ['xbox_a', 'xbox_a']
+
+
+def test_unrelated_centered_dialog_is_not_the_period_limit():
+    from src.navigation.hollow_events import result_confirm
+    op = operation(ChooseResonium)
+    rows = [MatchResult(1, 920, 600, 70, 40, data='确认')]
+    op.ctx.ocr_service = SimpleNamespace(get_ocr_result_list=lambda **kw: rows)
+    assert result_confirm(op, op.last_screenshot).result == R.RETRY
+    assert not pressed(op)
+
+
+def test_blocked_result_input_does_not_count_as_confirmation():
+    from src.navigation.hollow_events import result_confirm
+    op, image, _ = frame('hollow-challenge-result')
+    op.ctx.controller.btn_press.return_value = False
+    assert result_confirm(op, image).result == R.RETRY
+    assert getattr(op, '_pad_result_pending', None) is None
 
 
 def test_prompt_label_alone_locates_the_focused_card_when_ocr_drops_the_glyph():

@@ -203,6 +203,57 @@ def test_blackwater_can_be_left_in_both_input_modes(real_ocr, target, steps):
     assert keyboard.choose_difficulty().is_success
 
 
+@pytest.mark.parametrize('pad', [True, False])
+def test_new_account_closed_map_cards_stop_before_input(real_ocr, pad):
+    from zzz_od.application.bagel.defs import MAP_BLACKWATER, MAP_RALLY
+
+    scene = cv2.imread(str(FIXTURES / 'season4/map-locked-outskirts.jpg'))
+    frame = cv2.cvtColor(scene, cv2.COLOR_BGR2RGB)
+    for target in (MAP_BLACKWATER, MAP_RALLY):
+        op = _entry(real_ocr, target, '常规', pad=pad)
+        op.last_screenshot = frame
+        assert nav.map_selection(op, frame) == (MAP_OUTSKIRTS, '常规')
+        result = op.choose_map()
+        assert result.is_fail and result.status == f'{target}未解锁'
+        if pad:
+            op.prepare_shortcut_entry = True
+            result = op.open_hub()
+            assert result.is_fail and result.status == f'{target}未解锁'
+        op.ctx.controller.btn_press.assert_not_called()
+        op.ctx.controller.click.assert_not_called()
+    op = _entry(real_ocr, MAP_JANUS, '常规', pad=pad)
+    op.last_screenshot = frame
+    assert not nav.map_card_locked(op, frame)
+
+
+def test_only_guarded_map_preview_skips_first_transport(real_ocr, monkeypatch):
+    from onedragon.base.operation import dry_run
+
+    op = _entry(real_ocr, MAP_OUTSKIRTS, '常规')
+    op.prepare_shortcut_entry = True
+    op.last_screenshot = cv2.cvtColor(
+        cv2.imread(str(FIXTURES / 'season4/map-locked-outskirts.jpg')), cv2.COLOR_BGR2RGB)
+    op._at_main_page = lambda: False
+    op._has = lambda *a: False
+    monkeypatch.setattr(dry_run, 'previewing', lambda: True)
+    monkeypatch.setattr(dry_run, 'stop_before', lambda: {'贝果-确认入场'})
+    result = op.open_hub()
+    assert result.is_success and result.status is None
+    op.claim_auction = True
+    assert op.open_hub().status == '需要快捷手册入口'
+    op.claim_auction = False
+    op.red_tracker = object()
+    assert op.open_hub().status == '需要快捷手册入口'
+    op.red_tracker = None
+    monkeypatch.setattr(dry_run, 'stop_before', lambda: {'不相关断点'})
+    assert op.open_hub().status == '需要快捷手册入口'
+    monkeypatch.setattr(dry_run, 'stop_before', lambda: {'贝果-确认入场'})
+    monkeypatch.setattr(dry_run, 'previewing', lambda: False)
+    assert op.open_hub().status == '需要快捷手册入口'
+    op.ctx.controller.btn_press.assert_not_called()
+    op.ctx.controller.click.assert_not_called()
+
+
 def test_blackwater_is_a_runnable_target(real_ocr):
     assert '黑水基地' in MAPS
     op = _entry(real_ocr, '黑水基地')

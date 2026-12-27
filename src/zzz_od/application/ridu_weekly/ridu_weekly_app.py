@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 from onedragon.base.geometry.rectangle import Rect
 from src.navigation.common import focus_mask
-from src.navigation.menus import menu_words, pad_press, compendium_tab
+from src.navigation.menus import menu_words, pad_press, pad_rejected, compendium_tab
 
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
@@ -78,12 +78,15 @@ class RiduWeeklyApp(ZApplication):
                     return self.round_retry('未核验日常任务卡片，未操作',wait=1)
                 if self._pad_weekly_entry_steps>=12:
                     return self.round_fail('周纪入口滚动定位未生效')
-                pad_press(self,'dpad_left')
+                if pad_press(self, 'dpad_left') is False:
+                    return pad_rejected(self, '选择周纪入口')
                 self._pad_weekly_entry_steps+=1
                 return self.round_wait('向左定位丽都周纪，等待入口及焦点实际显示',wait=.6)
             if self._pad_weekly_open>=3:
                 return self.round_fail('丽都周纪入口确认未生效')
-            pad_press(self,'a');self._pad_weekly_open+=1
+            if pad_press(self, 'a') is False:
+                return pad_rejected(self, '打开周纪')
+            self._pad_weekly_open += 1
             return self.round_retry('打开丽都周纪，等待真实任务页',wait=1)
         return self.round_by_find_and_click_area(self.last_screenshot, '丽都周纪', '丽都周纪',
                                                  success_wait=2, retry_wait=1)
@@ -116,13 +119,16 @@ class RiduWeeklyApp(ZApplication):
                     return self.round_retry('未核验积分领取按钮，未操作',wait=1)
                 if self._pad_weekly_score>=12:
                     return self.round_fail('周纪积分领取未改变画面')
-                pad_press(self,'a');self._pad_weekly_score+=1
+                if pad_press(self, 'a') is False:
+                    return pad_rejected(self, '领取周纪积分')
+                self._pad_weekly_score += 1
                 return self.round_wait('领取已达成周纪积分，等待格子变为完成',wait=1)
             if current%3!=target%3:
                 direction='left' if current%3>target%3 else 'right'
             else:
                 direction='up' if current//3>target//3 else 'down'
-            pad_press(self,'dpad_'+direction)
+            if pad_press(self, 'dpad_'+direction) is False:
+                return pad_rejected(self, '定位周纪格子')
             return self.round_wait('定位实际可领取周纪格子',wait=.6)
         if screen is None:
             screen = self.last_screenshot
@@ -147,7 +153,8 @@ class RiduWeeklyApp(ZApplication):
         if getattr(self.ctx.controller,'background_mode',False):
             words=menu_words(self,Rect(500,300,1450,950))
             if '确认' in words and any('获得' in w for w in words):
-                pad_press(self,'a')
+                if pad_press(self, 'a') is False:
+                    return pad_rejected(self, '确认周纪特赏')
                 return self.round_retry('确认周纪积分特赏，等待真实任务页',wait=1)
             if not self._weekly_page():
                 return self.round_retry('未核验周纪奖励页，未操作',wait=1)
@@ -162,7 +169,9 @@ class RiduWeeklyApp(ZApplication):
                 # Mouse input can hide the controller footer while its cached mode still says gamepad.
                 # Re-establish that mode before X; missing OCR alone never proves rewards are complete.
                 self.ctx.controller.forget_game_input_mode()
-            pad_press(self,'x');self._pad_weekly_rewards+=1
+            if pad_press(self, 'x') is False:
+                return pad_rejected(self, '领取周纪特赏')
+            self._pad_weekly_rewards += 1
             return self.round_retry('领取周纪积分特赏，等待实际获得奖励',wait=1)
         return self.round_by_click_area('丽都周纪', '领取奖励',
                                         success_wait=1, retry_wait=1)

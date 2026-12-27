@@ -13,6 +13,7 @@ from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_round_result import OperationRoundResult
 from onedragon.utils import str_utils
 from onedragon.utils.i18_utils import gt
+from onedragon.base.controller.pc_button.gamepad_focus import current_focus
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.back_to_normal_world import BackToNormalWorld
 from zzz_od.operation.map_transport import MapTransport
@@ -92,7 +93,9 @@ class Transport(ZOperation):
         一次运行开始后约 20 秒内的 9 次按键都没有打开地图（未能复现原因），所以按时间而非
         按键次数限定重试。
         """
-        now = time.monotonic()
+        guard = current_focus(self.ctx)
+        # 与外层节点一致，正在等待系统界面释放手柄的时间不占用开图预算。
+        now = time.monotonic() - (guard.blocked_time if guard else 0)
         started = getattr(self, '_map_open_started', None)
         if started is None:
             started = self._map_open_started = now
@@ -110,7 +113,11 @@ class Transport(ZOperation):
             # The last press changed nothing; the game may have consumed it to switch input devices.
             self.ctx.controller.forget_game_input_mode()
         for key in keys:
+            if self.gamepad_interrupted:
+                return self.round_wait('开图前手柄受阻，重新核验地图和街区', wait=.3)
             if self.ctx.controller.btn_press(key, press_time=.12) is False:
+                if self.gamepad_interrupted:
+                    return self.round_wait('地图按键受阻，重新核验地图和街区', wait=.3)
                 return self.round_fail('手柄地图按键未送达')
         self._map_open_requests = requests + 1
         return self.round_wait('手柄打开地图，等待实际地图画面', wait=2)

@@ -3,11 +3,19 @@
 # 来源: https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon
 # 路径: zzz_od/application/suibian_temple/suibian_temple_config.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
+from dataclasses import dataclass
 from enum import StrEnum
 
 from onedragon.base.operation.application.application_config import ApplicationConfig
 from zzz_od.application.suibian_temple.operations.suibian_temple_adventure_dispatch import \
     SuibianTempleAdventureDispatchDuration
+
+
+@dataclass
+class CraftBudget:
+    """同一轮饮茶仙和制造坊共用的开工份数。"""
+
+    remaining: int
 
 
 class SuibianTempleConfig(ApplicationConfig):
@@ -25,6 +33,15 @@ class SuibianTempleConfig(ApplicationConfig):
         self.update('yum_cha_sin', value)
 
     @property
+    def yum_cha_submit_enabled(self) -> bool:
+        """允许提交定期采办订单。"""
+        return self.get('yum_cha_submit_enabled', False) is True
+
+    @yum_cha_submit_enabled.setter
+    def yum_cha_submit_enabled(self, value: bool):
+        self.update('yum_cha_submit_enabled', value)
+
+    @property
     def yum_cha_sin_period_refresh(self) -> bool:
         """饮茶仙-定期采办-是否刷新"""
         return self.get('yum_cha_sin_period_refresh', True)
@@ -32,6 +49,15 @@ class SuibianTempleConfig(ApplicationConfig):
     @yum_cha_sin_period_refresh.setter
     def yum_cha_sin_period_refresh(self, value: bool):
         self.update('yum_cha_sin_period_refresh', value)
+
+    @property
+    def adventure_dispatch_enabled(self) -> bool:
+        """游历-收获后继续派遣"""
+        return self.get('adventure_dispatch_enabled', True) is True
+
+    @adventure_dispatch_enabled.setter
+    def adventure_dispatch_enabled(self, value: bool):
+        self.update('adventure_dispatch_enabled', value)
 
     @property
     def adventure_duration(self) -> str:
@@ -81,29 +107,69 @@ class SuibianTempleConfig(ApplicationConfig):
     @property
     def craft_drag_times(self) -> int:
         """制造-最大下拉次数"""
-        return self.get('craft_drag_times', 10)
+        value = self.get('craft_drag_times', 10)
+        return value if type(value) is int and value >= 0 else 0
 
     @craft_drag_times.setter
     def craft_drag_times(self, value: int):
         self.update('craft_drag_times', value)
 
     @property
+    def craft_quantity_limit(self) -> int:
+        """每轮制造总份数上限。零或无效值只收获已完成的货品。"""
+        limit = self.get('craft_quantity_limit', 1)
+        return limit if type(limit) is int and limit > 0 else 0
+
+    @craft_quantity_limit.setter
+    def craft_quantity_limit(self, value: int):
+        self.update('craft_quantity_limit', value)
+
+    @property
+    def sales_restock_enabled(self) -> bool:
+        """允许为货架补货。"""
+        return self.get('sales_restock_enabled', False) is True
+
+    @sales_restock_enabled.setter
+    def sales_restock_enabled(self, value: bool):
+        self.update('sales_restock_enabled', value)
+
+    @property
     def good_goods_purchase_enabled(self) -> bool:
         """好物铺购买-开关"""
-        return self.get('good_goods_purchase_enabled', False)
+        return self.get('good_goods_purchase_enabled', False) is True
 
     @good_goods_purchase_enabled.setter
     def good_goods_purchase_enabled(self, value: bool):
         self.update('good_goods_purchase_enabled', value)
 
     @property
+    def good_goods_quantity_limit(self) -> int:
+        """每轮兑换邦布能源插件的数量上限。"""
+        value = self.get('good_goods_quantity_limit', 1)
+        return value if type(value) is int and 0 <= value <= 300 else 0
+
+    @good_goods_quantity_limit.setter
+    def good_goods_quantity_limit(self, value: int):
+        self.update('good_goods_quantity_limit', value)
+
+    @property
     def boo_box_purchase_enabled(self) -> bool:
         """邦巢-购买"""
-        return self.get('boo_box_purchase_enabled', False)
+        return self.get('boo_box_purchase_enabled', False) is True
 
     @boo_box_purchase_enabled.setter
     def boo_box_purchase_enabled(self, value: bool):
         self.update('boo_box_purchase_enabled', value)
+
+    @property
+    def boo_box_refresh_limit(self) -> int:
+        """每轮允许付费刷新的次数，缺省只看当前六张卡片。"""
+        value = self.get('boo_box_refresh_limit', 0)
+        return value if type(value) is int and 0 <= value <= 20 else 0
+
+    @boo_box_refresh_limit.setter
+    def boo_box_refresh_limit(self, value: int):
+        self.update('boo_box_refresh_limit', value)
 
     @property
     def boo_box_adventure_price(self) -> str:
@@ -133,9 +199,18 @@ class SuibianTempleConfig(ApplicationConfig):
         self.update('boo_box_sell_price', value)
 
     @property
+    def pawnshop_purchase_enabled(self) -> bool:
+        """德丰大押总开关。旧的币种开关不能单独触发兑换。"""
+        return self.get('pawnshop_purchase_enabled', False) is True
+
+    @pawnshop_purchase_enabled.setter
+    def pawnshop_purchase_enabled(self, value: bool):
+        self.update('pawnshop_purchase_enabled', value)
+
+    @property
     def pawnshop_omnicoin_enabled(self) -> bool:
-        """德丰大押-百宝通-开关"""
-        return self.get('pawnshop_omnicoin_enabled', True)
+        """德丰大押-百通宝-开关"""
+        return self.get('pawnshop_omnicoin_enabled', True) is True
 
     @pawnshop_omnicoin_enabled.setter
     def pawnshop_omnicoin_enabled(self, value: bool):
@@ -156,7 +231,7 @@ class SuibianTempleConfig(ApplicationConfig):
     @property
     def pawnshop_crest_enabled(self) -> bool:
         """德丰大押-云纹徽-开关"""
-        return self.get('pawnshop_crest_enabled', True)
+        return self.get('pawnshop_crest_enabled', True) is True
 
     @pawnshop_crest_enabled.setter
     def pawnshop_crest_enabled(self, value: bool):
@@ -177,7 +252,7 @@ class SuibianTempleConfig(ApplicationConfig):
     @property
     def pawnshop_crest_unlimited_denny_enabled(self) -> bool:
         """德丰大押-云纹徽-不限购丁尼-开关"""
-        return self.get('pawnshop_crest_unlimited_denny_enabled', False)
+        return self.get('pawnshop_crest_unlimited_denny_enabled', False) is True
 
     @pawnshop_crest_unlimited_denny_enabled.setter
     def pawnshop_crest_unlimited_denny_enabled(self, value: bool):

@@ -11,6 +11,14 @@ from urllib.error import HTTPError
 import uuid
 
 
+class InputRejected(ValueError):
+    """服务确认未执行本次输入。"""
+
+
+class AnalysisExpired(ValueError):
+    """只读分析未执行，需要更新截图。"""
+
+
 class LiveClient:
     def __init__(self, session):
         self.session = Path(session)
@@ -57,10 +65,17 @@ class LiveClient:
             time.sleep(.1)
             job = self.request('/jobs/'+job['id'])
         if job['state'] != 'done':
+            if command['op'] == 'analyze' and job.get('frame_expired') is True:
+                raise AnalysisExpired(job['error'])
+            if command['op'] in ('action', 'action_once') and (
+                    job.get('input_sent') is False or job['state'] == 'cancelled'):
+                raise InputRejected(job.get('error', '指令已取消'))
             raise ValueError(job.get('error', job['state']))
         return job
 
     def save_frame(self, destination):
+        from src.live.agent import _check_path
+        path, _ = _check_path(self, Path(destination))
         status = self.request('/status')
         frame = status['frame']
         if frame is None:
@@ -70,7 +85,6 @@ class LiveClient:
         captured_id = int(headers['X-Frame-Id'])
         if captured_id != frame_id:
             raise ValueError('截图帧与状态帧不一致')
-        path = Path(destination).resolve()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         sidecar = path.with_suffix('.json')
@@ -123,16 +137,64 @@ def enable_session(root, timeout=15.0):
     raise ValueError(f'{timeout:g}秒内未开启实时调试：请确认ok-zzz正在 {root} 运行（版本需支持按需开启）')
 
 
-def run(argv=None):
+def _check_output(args, session):
+    """在接管或发出指令之前，阻止结果文件覆盖会话、命令或证据。"""
+    if not args.output:
+        return
+    output = Path(args.output).resolve()
+    if args.operation == 'daily-plan':
+        if output.exists() or any(output.is_relative_to((Path(args.root) / folder).resolve())
+                                  for folder in ('config', 'configs')):
+            raise ValueError('请为每日预检指定配置目录以外的新文件')
+    reserved = [Path(session).resolve()]
+    trace = getattr(args, 'trace', None)
+    if trace is not None:
+        reserved.append(trace)
+        if output.is_relative_to(trace.resolve().with_suffix('.frames')):
+            raise ValueError('结果文件不能写入关键帧目录')
+    if args.operation == 'trace-summary':
+        if output.is_relative_to(args.path.with_suffix('.frames').resolve()):
+            raise ValueError('结果文件不能写入关键帧目录')
+        if args.sheet:
+            reserved.append(args.sheet)
+    path = getattr(args, 'path', None) or getattr(args, 'save', None)
+    if path:
+        image = Path(path).resolve()
+        reserved.extend([image, image.with_suffix('.json')])
+    if args.operation == 'step':
+        reserved.extend(args.folder/name for name in ('before.png', 'before.json', 'after.png', 'after.json'))
+    if args.operation == 'bundle':
+        reserved.extend(Path(args.folder)/name for name in ('frame.png', 'frame.json', 'events.json'))
+    if args.operation == 'command' and args.json.startswith('@'):
+        reserved.append(Path(args.json[1:]))
+    if any(output == name.resolve() or output.exists() and name.exists() and output.samefile(name)
+           for name in reserved):
+        raise ValueError('结果文件与会话、输入或证据文件重名，请更换 --output')
+
+
+def run(argv=None, *, default_root=None):
     # Chinese Windows consoles default to GBK; task names contain emoji that GBK cannot encode.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(errors='backslashreplace')
     parser = argparse.ArgumentParser(description='ok-zzz本机实时调试客户端')
     parser.add_argument('--session', help='debug/live/session.json的绝对路径')
-    parser.add_argument('--root', default=str(Path.cwd()))
+    parser.add_argument('--root', default=str(default_root or Path.cwd()))
     parser.add_argument('--output', help='保存JSON结果，适用于无控制台EXE')
     subs = parser.add_subparsers(dest='operation', required=True)
+    from src.live import agent
+    agent.register(subs)
+    subs.add_parser('daily-plan', help='只读检查每日队列、刷本计划和资源消耗选项')
+    focus = subs.add_parser('focus-check', help='独立检测输入桌面和系统焦点，仅读取状态')
+    focus.add_argument('--seconds', type=int, default=4, help='采样时长，1 到 30 秒')
+    focus.add_argument('--details', action='store_true', help='分别统计各项系统查询的耗时和超时次数')
+    summary = subs.add_parser('trace-summary', help='离线检查运行时间线的耗时、重复节点、战斗和手柄等待')
+    summary.add_argument('path', type=Path)
+    summary.add_argument('--limit', type=int, default=5, help='各类记录显示条数，默认 5')
+    summary.add_argument('--sheet', type=Path, help='将关键帧拼成新的 .jpg 文件')
+    summary.add_argument('--match', help='按任务、操作、步骤或中断原因筛选拼图')
+    summary.add_argument('--between', nargs=2, type=float, metavar=('START', 'END'), help='筛选拼图的起止秒数')
+    summary.add_argument('--tiles', type=int, help='拼图最多显示的张数，默认 12，范围 1 至 24')
     subs.add_parser('status')
     enable = subs.add_parser('enable', help='请求正在运行的ok-zzz开启实时调试并等待会话')
     enable.add_argument('--timeout', type=float, default=15)
@@ -150,16 +212,37 @@ def run(argv=None):
     watch.add_argument('--seconds', type=float, default=0, help='0表示持续监控')
     watch.add_argument('--interval', type=float, default=1)
     args = parser.parse_args(argv)
+    offline = args.operation in ('trace-summary', 'focus-check', 'daily-plan')
     try:
-        if args.operation == 'enable':
-            session = Path(args.session) if args.session else enable_session(args.root, args.timeout)
-            client = LiveClient(session)
-            status = client.request('/status')
+        if offline:
+            session = args.session or Path(args.root) / 'debug/live/session.json'
+            if args.output and Path(args.output).resolve().name.casefold() == 'session.json':
+                raise ValueError('结果文件不能覆盖调试会话')
         else:
-            client = LiveClient(args.session or find_session(args.root))
-        if args.operation == 'enable':
+            session = args.session or (enable_session(args.root, args.timeout) if args.operation == 'enable'
+                                       else find_session(args.root))
+        _check_output(args, session)
+    except Exception as error:
+        print(json.dumps({'error': str(error)}, ensure_ascii=False))
+        return 1
+    try:
+        client = None if offline else LiveClient(session)
+        if args.operation == 'daily-plan':
+            from src.live.daily_plan import daily_plan
+            result = daily_plan(args.root)
+        elif args.operation == 'focus-check':
+            from src.live.focus_check import check_focus
+            result = check_focus(args.seconds, details=args.details)
+        elif args.operation == 'trace-summary':
+            from src.live.trace_summary import summarize
+            result = summarize(args.path, args.limit, sheet=args.sheet, match=args.match,
+                               between=args.between, tiles=args.tiles)
+        elif args.operation == 'enable':
+            status = client.request('/status')
             result = {'session': str(session), 'url': client.url, 'monitoring': status['monitoring'],
                       'session_id': status['session_id']}
+        elif args.operation in ('snapshot', 'wait', 'step', 'inspect', 'run', 'guards', 'patrol-routes'):
+            result = agent.execute(client, args)
         elif args.operation == 'status':
             result = client.request('/status')
         elif args.operation == 'release':
@@ -195,8 +278,15 @@ def run(argv=None):
     text = json.dumps(result, ensure_ascii=False, indent=2)
     if args.output:
         output = Path(args.output)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(text, encoding='utf-8')
+        try:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with output.open('x' if args.operation == 'daily-plan' else 'w', encoding='utf-8') as file:
+                file.write(text)
+        except OSError:
+            print(json.dumps({'error': '无法写入结果文件'}, ensure_ascii=False))
+            return 1
     else:
         print(text)
-    return 1 if 'error' in result else 0
+    if 'error' in result or (args.operation == 'daily-plan' and not result['valid']):
+        return 1
+    return 1 if args.operation == 'focus-check' and not result['ready'] else 0

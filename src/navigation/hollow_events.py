@@ -4,16 +4,13 @@ A glyph identifies dialogue continuation / a selected card; the event option its
 yellow. Every selection waits for the old option to disappear before reporting success.
 """
 from difflib import SequenceMatcher
-from functools import lru_cache
-from pathlib import Path
 
 import cv2
 import numpy as np
 
 from onedragon.base.geometry.rectangle import Rect
-from onedragon.utils import cv2_utils, os_utils
 from src.controls.gamepad import press as pad
-from src.navigation.common import norm_text, ocr_rows
+from src.navigation.common import norm_text, ocr_rows, xbox_a_positions
 from src.navigation.menus import focus_mask, label_focused
 from zzz_od.hollow_zero.game_data.hollow_zero_event import HollowZeroSpecialEvent
 
@@ -25,30 +22,6 @@ DUELS = {HollowZeroSpecialEvent.CRITICAL_STAGE_ENTRY.value.event_name,
 
 def _text(value):
     return norm_text(value, 'hollow_events')
-
-
-@lru_cache(maxsize=1)
-def _a_template():
-    path = Path(os_utils.get_resource_path('assets', 'template', 'hollow', 'dialog_continue_a', 'raw.png'))
-    if not path.exists():
-        path = Path(__file__).resolve().parents[2] / 'assets/template/hollow/dialog_continue_a/raw.png'
-    return cv2_utils.read_image(str(path))
-
-
-def _a_positions(screen, rect):
-    template = _a_template()
-    part = screen[rect.y1:rect.y2, rect.x1:rect.x2]
-    if template is None or part.shape[0] < template.shape[0] or part.shape[1] < template.shape[1]:
-        return []
-    scores = cv2.matchTemplate(part, template, cv2.TM_SQDIFF_NORMED)
-    positions = []
-    for _ in range(4):
-        score, _, (x, y), _ = cv2.minMaxLoc(scores)
-        if score > .08:
-            break
-        positions.append((rect.x1 + x + template.shape[1] // 2, rect.y1 + y + template.shape[0] // 2))
-        scores[max(0, y - 25):y + 26, max(0, x - 25):x + 26] = 1
-    return positions
 
 
 def _event_focus(screen):
@@ -105,7 +78,7 @@ def advance_dialogue(op, screen):
     # A highlighted option is a decision, never paragraph continuation.
     if _event_focus(screen) is not None:
         return op.round_retry('存在未匹配的事件选项，不擅自确认', wait=.5)
-    positions = _a_positions(screen, Rect(1780, 480, 1890, 880))
+    positions = xbox_a_positions(screen, Rect(1780, 480, 1890, 880))
     if len(positions) != 1:
         return op.round_retry('事件段落A提示未核验，未操作', wait=.5)
     steps = getattr(op, '_pad_dialogue_steps', 0)
@@ -153,7 +126,7 @@ def dialogue_transition(op, screen):
         return None
     if {'回复生命值', '降低压力值'} <= footer and footer & {'获得齿轮硬币', '获取齿轮硬币'}:
         return op.round_success('已进入补给选择')
-    if _event_focus(screen) is not None or _a_positions(screen, EVENT):
+    if _event_focus(screen) is not None or xbox_a_positions(screen, EVENT):
         return None
     if any(_text(r.data).startswith('当前层数') for r in ocr_rows(op, screen, Rect(280, 10, 570, 90))):
         return op.round_success('已返回空洞棋盘')
@@ -171,7 +144,7 @@ def _selection_a_positions(rows, screen, word='选择'):
     # OCR may drop the glyph; only the focused card shows the prompt, so a single label suffices.
     if len(labels) == 1:
         return [(labels[0].center.x - 22 * len(word), labels[0].center.y)]
-    return _a_positions(screen, Rect(330, 725, 1580, 815))
+    return xbox_a_positions(screen, Rect(330, 725, 1580, 815))
 
 
 def free_resonium(op, screen):
@@ -349,6 +322,24 @@ def bottom_button(op, screen, labels, band=Rect(240, 730, 1750, 900)):
     return op.round_wait(f'手柄定位按钮：{_text(focused[0].data)} → {_text(target.data)}', wait=.5)
 
 
+def confirm_support(op, screen):
+    """增援加入时显示居中姓名和确认键，右侧的对话提示已消失。"""
+    from zzz_od.game_data.agent import AgentEnum
+
+    if getattr(op, '_pad_button_pending', None) is None:
+        rows = ocr_rows(op, screen, Rect(540, 448, 1380, 575))
+        title = ''.join(_text(r.data) for r in sorted(rows, key=lambda r: r.center.x)
+                        if 480 < r.center.y < 565)
+        title = title.translate(str.maketrans('', '', '「」『』“”[]'))
+        joined = next((a.value for a in AgentEnum if title == a.value.agent_name + '加入队伍'), None)
+        if joined is None:
+            return op.round_retry('等待核验支援代理人加入队伍', wait=.45)
+        if op.new_agent is not None and op.new_agent.agent_id != joined.agent_id:
+            return op.round_fail('加入队伍的代理人与增援提示不一致')
+        op.new_agent = joined
+    return bottom_button(op, screen, ['确认'], band=Rect(740, 570, 1180, 700))
+
+
 def pad_option(op, screen, words, status=None, lcs=.6):
     """Event-panel option chosen by its text, then verified like other event options.
 
@@ -387,7 +378,17 @@ def back_out(op, screen, visible):
     return op.round_wait('手柄返回', wait=.8)
 
 
-def result_confirm(op, screen):
+def challenge_summary(rows):
+    """中途接手时同时核验空洞结算标题、成绩和底部手柄操作。"""
+    labels = [(_text(r.data), getattr(r, 'center', None)) for r in rows]
+    return (any(w == '挑战结果' and p and 550 < p.x < 1370 and 90 < p.y < 422 for w, p in labels)
+            and any(w.startswith('总计用时') for w, _ in labels)
+            and any(w == '完成关卡' for w, _ in labels)
+            and any(w == '暂离' and p and 830 < p.x < 1040 and 800 < p.y < 1032 for w, p in labels)
+            and any(w == '确定' and p and 1010 < p.x < 1268 and 800 < p.y < 1032 for w, p in labels))
+
+
+def result_confirm(op, screen, *, resume=False):
     """挑战结果 (A 确定) and the 结算周期上限 dialog (确认) after a hollow battle."""
     rows = ocr_rows(op, screen,Rect(0, 0, 1920, 1080))
 
@@ -396,25 +397,35 @@ def result_confirm(op, screen):
 
     words = [_text(r.data) for r in rows]
     result = any('挑战结果' in w for w in words) or ('总计用时' in ''.join(words) and '完成关卡' in words)
-    dialog = any(_text(r.data) == '确认' and inside(r, 878, 598, 1074, 656) for r in rows)
-    confirm = any(_text(r.data) == '确定' and inside(r, 1048, 810, 1268, 1032) for r in rows)
+    dialog = ('上限' in ''.join(words) and '结算奖励' in ''.join(words)
+              and any(_text(r.data) == '确认' and inside(r, 878, 598, 1074, 656) for r in rows))
+    confirm = any(_text(r.data) == '确定' and inside(r, 1010, 800, 1268, 1032) for r in rows)
     pending = getattr(op, '_pad_result_pending', None)
+    if resume and pending is None and not challenge_summary(rows):
+        return op.round_retry('等待复核空洞挑战结果', wait=.6)
     if pending is not None:
+        # 周期上限弹窗和挑战结果可以连续出现。新一页有独立的确认键和等待次数。
+        if pending['dialog'] and not dialog and result and confirm:
+            if pad(op.ctx, 'a') is False:
+                return op.round_retry('等待手柄确认挑战结果', wait=.6)
+            op._pad_result_pending = dict(waits=0, gone=0, dialog=False)
+            return op.round_wait('手柄确认战斗结算', wait=1)
         pending['waits'] += 1
         pending['gone'] = 0 if (result or dialog) else pending['gone'] + 1
         if pending['gone'] >= 2:
             op._pad_result_pending = None
-            return op.round_success('确定')
+            return op.round_success('确定' if pending['dialog'] else '已关闭战斗结算')
         if pending['waits'] >= 8:
             return op.round_fail('战斗结算确认未生效，不重复确认')
-        if pending['waits'] % 4 == 0 and (dialog or (result and confirm)):
+        if pending['waits'] % 4 == 0 and (dialog if pending['dialog'] else result and confirm):
             # The prompt ignores presses for a moment after it appears; one spaced retry.
             pad(op.ctx, 'a')
         return op.round_wait('等待战斗结算关闭', wait=.6)
     if not (dialog or (result and confirm)):
         return op.round_retry('战斗结算确认未核验，未操作', wait=.6)
-    pad(op.ctx, 'a')
-    op._pad_result_pending = dict(waits=0, gone=0)
+    if pad(op.ctx, 'a') is False:
+        return op.round_retry('等待手柄确认战斗结算', wait=.6)
+    op._pad_result_pending = dict(waits=0, gone=0, dialog=dialog)
     return op.round_wait('手柄确认战斗结算', wait=1)
 
 

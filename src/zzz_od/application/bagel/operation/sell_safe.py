@@ -10,11 +10,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from onedragon.base.operation import dry_run
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.utils.log_utils import log
 
 from .. import screenshot
+from ..defs import pad_driven
+from ..route.spawn import fresh_spawn_frame
 from ..stats import parse_value
 from ..vision.sale_preview import (
     SALE_CENTERS,
@@ -25,6 +28,7 @@ from ..vision.sale_preview import (
 )
 from ..vision.screen import parse_warehouse_capacity, read_area
 from .operation import BagelOperation
+from .store_carried import warehouse_button_center
 
 if TYPE_CHECKING:
     from cv2.typing import MatLike
@@ -80,6 +84,10 @@ class BagelSellSafeItems(BagelOperation):
         self._preview_mismatch_frames: int = 0
         self._waiting_since: float = 0.0
         self._last_frame: float = 0.0
+        self._use_pad = pad_driven(ctx)
+        self._interrupted = False
+        self._preview_requested = False
+        self._confirmation_sent = False
         self._state: str = '未知画面'
         self._state_since: float = 0.0
         self._frames: int = 0
@@ -102,12 +110,34 @@ class BagelSellSafeItems(BagelOperation):
         self._preview_mismatch_frames = 0
         self._waiting_since = 0.0
         self._last_frame = 0.0
+        self._use_pad = pad_driven(self.ctx)
+        self._interrupted = False
+        self._preview_requested = False
+        self._confirmation_sent = False
         self._state = '未知画面'
         self._state_since = 0.0
         self._frames = 0
         self._gain_closed = False
         self._cancelled_empty = False
         self.sale_coins = None
+
+    def handle_pause(self) -> None:
+        # 玩家接管后可能已改选仓库旧物，原来的点击记录不能再用于出售。
+        self._interrupted = True
+        super().handle_pause()
+
+    def _active(self) -> bool:
+        run = self.ctx.run_context
+        return (not self._interrupted and run.is_context_running is True and run.is_context_stop is not True
+                and run.is_context_pause is not True and self._use_pad == pad_driven(self.ctx))
+
+    def _check_frame(self) -> OperationRoundResult | None:
+        if not self._active():
+            return self.round_fail('本局出售已中断，请核对现场')
+        if not fresh_spawn_frame(self.last_screenshot_time, self._last_frame):
+            return self.round_wait('等待本局出售的新画面', wait=0.3)
+        self._last_frame = self.last_screenshot_time
+        return None
 
     def _has_area(self, area_name: str) -> bool:
         """当前帧是否命中仓库指定文字区。"""
@@ -149,6 +179,8 @@ class BagelSellSafeItems(BagelOperation):
     @operation_node(name='打开批量出售', is_start_node=True, node_max_retry_times=8, timeout_seconds=12)
     def open_sell(self) -> OperationRoundResult:
         """核对两栏与仓库基线后进入批量出售态，已存在选中项时直接停止。"""
+        if blocked := self._check_frame():
+            return blocked
         if self._warehouse_idle():
             if sale_occupied_indices(self.ctx, self.last_screenshot) != self.occupied_before:
                 return self.round_fail('出售前本局物品状态不符，停止并保留现场')
@@ -185,6 +217,8 @@ class BagelSellSafeItems(BagelOperation):
     @operation_node(name='逐格点选本局物品', timeout_seconds=60)
     def select_safe_slots(self) -> OperationRoundResult:
         """每次点击前重新确认两栏占用，防止奖励栏消失后点到背包。"""
+        if blocked := self._check_frame():
+            return blocked
         bar = self._sell_bar()
         if bar is None:
             return self.round_wait('等待批量出售界面就绪', wait=0.4)
@@ -211,7 +245,8 @@ class BagelSellSafeItems(BagelOperation):
                 if self._pending_retries >= self._MAX_SLOT_RETRIES:
                     return self.round_fail(f'点击{slot.label} 后未能核对选中态，停止并保留现场')
                 self._pending_retries += 1
-                self.ctx.controller.click(slot.center)
+                if not self._active() or not self.ctx.controller.click(slot.center):
+                    return self.round_fail('重新点选本局待售物品未确认送达')
                 self._pending_clicked_at = self.operation_usage_time
                 return self.round_wait('重新点选本局待售物品', wait=0.35)
             else:
@@ -224,38 +259,47 @@ class BagelSellSafeItems(BagelOperation):
             return self.round_success('点选完成')
 
         next_slot = remaining[0]
-        self.ctx.controller.click(next_slot.center)
+        if not self._active() or not self.ctx.controller.click(next_slot.center):
+            return self.round_fail('点选本局待售物品未确认送达')
         self._pending_slot = next_slot
         self._pending_clicked_at = self.operation_usage_time
         self._pending_retries = 0
         return self.round_wait('等待本局物品选中态更新', wait=0.35)
 
     @node_from(from_name='逐格点选本局物品', status='点选完成')
-    @operation_node(name='点击确认出售', node_max_retry_times=8)
+    @operation_node(name='点击确认出售', node_max_retry_times=8, timeout_seconds=12)
     def click_sell(self) -> OperationRoundResult:
         """确认待售底栏后点击确认出售，等待弹出物品确认窗口。"""
+        if blocked := self._check_frame():
+            return blocked
         if self._has_area('出售确认标题'):
-            if not self.node_clicked:
+            if not self._preview_requested:
                 return self.round_fail('点选后意外出现出售弹窗，停止并保留现场')
             return self.round_success('确认出售')
+        if self._preview_requested:
+            return self.round_wait('等待本次出售预览', wait=0.5)
         if self._sell_bar() != '待售界面':
             return self.round_retry('等待待售底栏就绪', wait=0.4)
         if (sale_occupied_indices(self.ctx, self.last_screenshot) != self.occupied_before
                 or self._changed_slots() != self._planned_indices):
             return self.round_fail('待售格与本局计划不一致，停止并保留现场')
-        return self.round_by_find_and_click_area(
-            self.last_screenshot, '贝果-仓库', '确认出售',
-            until_find_all=[('贝果-仓库', '出售确认标题')],
-            success_wait=1.0, retry_wait=0.6,
-        )
+        button = warehouse_button_center(self, '确认出售')
+        if button is None:
+            return self.round_retry('未识别唯一的确认出售按钮', wait=0.5)
+        if not self._active() or not self.ctx.controller.click(button):
+            return self.round_fail('出售预览请求未确认送达')
+        self._preview_requested = True
+        return self.round_wait('等待本次出售预览', wait=1)
 
     @node_from(from_name='点击确认出售', status='确认出售')
     @operation_node(name='核对并确认出售弹窗', timeout_seconds=15)
     def confirm_sale_dialog(self) -> OperationRoundResult:
         """只在新的弹窗截图中核对各品质格数，避免同一帧重复计错。"""
-        if self.last_screenshot_time <= self._last_frame:
-            return self.round_wait('等待出售弹窗的新截图', wait=0.5)
-        self._last_frame = self.last_screenshot_time
+        if blocked := self._check_frame():
+            return blocked
+        if (self._warehouse_before is None or self._selected != self._planned_indices
+                or not self._preview_requested or self._confirmation_sent):
+            return self.round_fail('本局待售记录不完整或已经确认，停止并保留现场')
         if not self._has_area('出售确认标题'):
             return self.round_wait('等待出售确认弹窗', wait=0.5)
         self._preview_frame = self.last_screenshot.copy()
@@ -267,13 +311,19 @@ class BagelSellSafeItems(BagelOperation):
             self._save_preview('BagelSalePreviewMismatch')
             return self.round_fail(f'{verify.reason}，拒绝确认出售并保留现场')
         self._preview_mismatch_frames = 0
+        button = warehouse_button_center(self, '出售弹窗确认')
+        if button is None:
+            return self.round_retry('未识别唯一的出售弹窗确认按钮', wait=0.5)
+        if not self._active():
+            return self.round_fail('本局出售已中断，未确认出售')
+        if dry_run.checkpoint(self, '贝果-出售'):
+            return self.round_fail('调试演练停止')
+        self._confirmation_sent = True
+        if not self.ctx.controller.click(button):
+            return self.round_fail('出售确认未核实送达，停止并保留现场')
         log.info('贝果本局出售核对通过：%s 格', verify.preview_count)
-        result = self.round_by_find_and_click_area(
-            self.last_screenshot, '贝果-仓库', '出售弹窗确认',
-            success_wait=1.0, retry_wait=0.5,
-        )
         self._waiting_since = self.operation_usage_time
-        return result
+        return self.round_success('出售弹窗确认', wait=1.0)
 
     def _sale_state(self) -> str:
         """先判弹窗再判主界面，避免点穿被遮挡的底栏。"""
@@ -336,10 +386,9 @@ class BagelSellSafeItems(BagelOperation):
         if self.operation_usage_time - self._waiting_since >= 20:
             self._save_preview()
             return self.round_fail(f'确认出售后等待超时，最后停在{self._state}，停止并保留现场')
+        if blocked := self._check_frame():
+            return blocked
         stamp = self.last_screenshot_time
-        if stamp <= self._last_frame:
-            return self.round_wait('等待出售后的新截图', wait=0.5)
-        self._last_frame = stamp
         state = self._sale_state()
         if state != self._state or not self._frames:
             self._state, self._state_since, self._frames = state, stamp, 0

@@ -196,6 +196,52 @@ def test_startup_clearance_is_spent_even_when_entry_fails(monkeypatch, app):
     app._stats.start_round.assert_called_once()
 
 
+@pytest.mark.parametrize('node, sent, retained', [
+    ('选择预设组合', False, False),
+    ('贝果-确认入场', False, False),
+    ('贝果-确认入场提示', True, False),
+    ('贝果-零投资入场', True, False),
+    ('确认入场并等待加载', True, True),
+])
+def test_entry_breakpoint_counts_only_committed_rounds(monkeypatch, app, node, sent, retained):
+    stats = bagel_app.stats
+    app._stats = stats.BagelRunStats()
+    app._stats.start_round(1)
+    app._stats.set_income(126)
+    app._stats.set_outcome(stats.OUTCOME_SUCCESS)
+    app._stats.finish_round()
+    app.attempts = 1
+    _warehouse_rows(app, 0)
+    monkeypatch.setattr(bagel_app, 'safe_occupied_indices', lambda _: (0,))
+    monkeypatch.setattr(bagel_app.dry_run, 'previewing', lambda: True)
+    monkeypatch.setattr(bagel_app.dry_run, 'hits', lambda: [dict(node=node)])
+    op = bagel_app.BagelEnter.return_value
+    op.entry_requested = sent
+    op.execute.return_value = OperationResult(False, '调试演练停止于：' + node)
+    result = app.enter()
+    assert result.is_fail and result.status == op.execute.return_value.status
+    app._push_summary = Mock()
+    app._finish_stats(op.execute.return_value)
+    app._push_summary.assert_not_called()
+    assert app._stats.finished_rounds == 1 + int(retained)
+    assert app._stats.total_income == 126
+    assert app._stats.outcome_counts.get(stats.OUTCOME_UNFINISHED, 0) == int(retained)
+
+
+@pytest.mark.parametrize('status', ['人工结束', '入场失败', '入场加载超时'])
+def test_entry_without_breakpoint_preserves_failure_stats(monkeypatch, app, status):
+    _warehouse_rows(app, 0)
+    monkeypatch.setattr(bagel_app, 'safe_occupied_indices', lambda _: (0,))
+    monkeypatch.setattr(bagel_app.dry_run, 'previewing', lambda: True)
+    monkeypatch.setattr(bagel_app.dry_run, 'hits', lambda: [])
+    op = bagel_app.BagelEnter.return_value
+    op.entry_requested = False
+    op.execute.return_value = OperationResult(False, status)
+    assert app.enter().is_fail
+    app._stats.start_round.assert_called_once()
+    app._stats.cancel_round.assert_not_called()
+
+
 def test_defeat_keeps_only_unused_card_and_checks_again_on_reentry(monkeypatch, app):
     _warehouse_rows(app, 0)
     monkeypatch.setattr(bagel_app, 'safe_occupied_indices', lambda _: (0,))

@@ -281,6 +281,71 @@ def test_paused_executor_records_without_starting_tasks(recorder, tmp_path, monk
     assert timeline and all(row['captured_at'] for row in timeline)
 
 
+@pytest.mark.parametrize('pause', [False, True])
+def test_backlogged_writer_uses_first_queued_frame_after_start_or_resume(
+        recorder, tmp_path, monkeypatch, pause):
+    release = threading.Event()
+    original = recorder._video_writer
+
+    def delayed_open(*args, **kwargs):
+        assert release.wait(5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(recorder, '_video_writer', delayed_open)
+    frame = screen()
+    folder = Path(recorder.start(tmp_path))
+    captured = time.time()
+    try:
+        if pause:
+            recorder.observe(frame, source='earlier', captured_at=captured - .25)
+            assert recorder.pause() and recorder.resume()
+        recorder.record('note', action='test')
+        recorder.observe(frame, source='current', captured_at=captured)
+        time.sleep(.45)  # Let the first frame deadline expire while the encoder is busy.
+    finally:
+        release.set()
+    wait_samples(recorder)
+    recorder.stop(wait=True)
+    timeline = read_jsonl(folder / 'video-timeline.jsonl')
+    assert timeline and all(row['captured_at'] == diagnostics.timestamp(captured) for row in timeline)
+    assert [row['source'] for row in read_jsonl(folder / 'frames.jsonl')] == ['current']
+
+
+def test_pause_and_resume_within_one_clock_tick_reject_inflight_copy(recorder, tmp_path, monkeypatch):
+    frame = screen()
+    folder = Path(recorder.start(tmp_path, mode='截图'))
+    original = diagnostics.private_frame
+
+    def pause_and_resume(image):
+        assert recorder.pause() and recorder.resume()
+        return original(image)
+
+    now = time.monotonic()
+    with monkeypatch.context() as scoped:
+        scoped.setattr(diagnostics, 'time', SimpleNamespace(monotonic=lambda: now, time=time.time))
+        scoped.setattr(diagnostics, 'private_frame', pause_and_resume)
+        recorder.observe(frame, source='discard')
+    recorder.observe(frame, source='fresh')
+    wait_samples(recorder)
+    recorder.stop(wait=True)
+    assert [row['source'] for row in read_jsonl(folder / 'frames.jsonl')] == ['fresh']
+
+
+def test_recording_clock_starts_when_worker_is_available(recorder, tmp_path, monkeypatch):
+    started = []
+    original = threading.Thread.start
+
+    def delayed_start(thread):
+        if thread.name == 'diagnostic-writer':
+            time.sleep(.05)
+            started.append(time.monotonic())
+        original(thread)
+
+    monkeypatch.setattr(threading.Thread, 'start', delayed_start)
+    recorder.start(tmp_path, mode='截图')
+    assert recorder._session['start'] >= started[0]
+
+
 def test_discard_copy_crossing_pause_and_wait_for_fresh_resume_frame(recorder, tmp_path, monkeypatch):
     frame = screen()
     folder = Path(recorder.start(tmp_path, fps=10, image_interval=.2))

@@ -56,6 +56,7 @@ def _serve(server, token, bridge, process, done):
 
 def create_engine(config):
     from ok import OK
+    from src.controls.win32_compat import prepare_window_search
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication(['ok-zzz'])
     # Closing the transparent game layer must not quit the Flutter host.
@@ -64,7 +65,10 @@ def create_engine(config):
     from PySide6.QtCore import QLocale
     config.pop('gui', None)
     language = appearance()['language']
-    config.update(locale=QLocale.system().name() if language == 'Auto' else language, use_gui=False)
+    prepare_window_search()
+    # ok-script's external UI mode skips its own tray notifier. Flutter owns the tray.
+    config.update(locale=QLocale.system().name() if language == 'Auto' else language,
+                  use_gui=False, web_runtime=True)
     engine = OK(config)
     # Keep local diagnostics on the framework signal without dispatching to external channels.
     headless = engine.headless_app

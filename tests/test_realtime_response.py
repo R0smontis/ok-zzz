@@ -11,6 +11,11 @@ from test_skill_release import skills  # noqa: F401 (pytest fixture)
 from test_runtime_interactions import initialized_assistant, task_factory  # noqa: F401 (pytest fixture)
 
 
+def test_package_check_exercises_assist_and_defeated_reserve_fallback():
+    from src.diagnostics.package_check import _check_warning_responses
+    _check_warning_responses()
+
+
 def response(battle, warning, *, explicit=False, hud=True, age=0):
     now = time.time()
     records = [StateRecord(warning, now-age),

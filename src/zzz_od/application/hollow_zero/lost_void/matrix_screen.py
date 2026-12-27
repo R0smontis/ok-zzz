@@ -6,6 +6,7 @@ import numpy as np
 
 from onedragon.base.geometry.rectangle import Rect
 from src.navigation.common import focus_mask, in_rect, norm_text, ocr_rows
+from zzz_od.game_data.agent import AgentEnum
 from zzz_od.operation.agent_template_matcher import match_team_agent_template
 
 MAIN_SLOTS = Rect(1028, 162, 1430, 299)
@@ -68,6 +69,35 @@ def main_labels(page):
     return [row for row in page.words(MAIN_SLOTS) if norm_text(row.data) in ('主战', '主点')]
 
 
+def _slot_portrait(op, x):
+    """缩放画面可能丢失特征点。仅在主战标签上方用空洞头像的眼部模板复核。"""
+    face = cv2.cvtColor(op.last_screenshot[194:252, x-45:x+45], cv2.COLOR_RGB2GRAY)
+    scores = {}
+    for member in AgentEnum:
+        agent = member.value
+        for template_id in agent.template_id_list:
+            template = op.ctx.template_loader.get_template('hollow', f'avatar_{template_id}')
+            if template is None:
+                continue
+            width = template.raw.shape[1]
+            eyes = template.raw[:, round(width*.13):round(width*.87)]
+            gray = cv2.cvtColor(eyes, cv2.COLOR_RGB2GRAY)
+            if gray.std() < 12:
+                continue
+            for scale in (.85, .9, .95):
+                crop = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+                h, w = crop.shape
+                if not (24 <= h <= face.shape[0] and 50 <= w <= face.shape[1]):
+                    continue
+                score = float(cv2.matchTemplate(face, crop, cv2.TM_CCOEFF_NORMED).max())
+                scores[agent.agent_id] = max(scores.get(agent.agent_id, 0), score)
+    ranked = sorted(scores, key=scores.get, reverse=True)
+    if (len(ranked) >= 2 and scores[ranked[0]] >= .85
+            and scores[ranked[0]] - scores[ranked[1]] >= .1):
+        return ranked[0]
+    return None
+
+
 def main_agents(op, page):
     """识别主战槽角色及顺序；有槽位未识别时返回 None，而不是误报空队伍。"""
     matches = match_team_agent_template(op.ctx, op.last_screenshot, MAIN_SLOTS)
@@ -76,10 +106,20 @@ def main_agents(op, page):
         agent_id = match.data.agent_id
         if agent_id not in best or match.confidence > best[agent_id].confidence:
             best[agent_id] = match
-    ordered = sorted(best.values(), key=lambda match: match.center.x)
-    if len(ordered) != len(main_labels(page)):
+    labels = sorted(main_labels(page), key=lambda row: row.center.x)
+    if len(labels) > 3 or len(best) > len(labels):
         return None
-    return [match.data.agent_id for match in ordered]
+    roster = []
+    for label in labels:
+        x = label.center.x
+        found = [key for key, match in best.items() if abs(match.center.x - x) < 55]
+        if len(found) > 1:
+            return None
+        agent_id = found[0] if found else _slot_portrait(op, x)
+        if agent_id is None or agent_id in roster:
+            return None
+        roster.append(agent_id)
+    return roster if set(best).issubset(roster) else None
 
 
 def detail_visible(op):

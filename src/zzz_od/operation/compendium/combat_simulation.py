@@ -66,6 +66,7 @@ class CombatSimulation(ZOperation):
         self.plan: ChargePlanItem = plan
         self.scroll_count: int = 0  # 滑动次数计数器
         self._battle_charge_cost: int | None = None
+        self._card_editor = None
 
     def _fallback_battle_charge(self) -> int:
         # Default leaves the saved selection unchanged, including the five-card maximum.
@@ -204,20 +205,26 @@ class CombatSimulation(ZOperation):
         return self.round_success(status=CombatSimulation.STATUS_CHOOSE_SUCCESS, wait=1)
 
     @node_from(from_name='选择副本', status=STATUS_CHOOSE_SUCCESS)
-    @operation_node(name='进入选择数量')
+    @operation_node(name='进入选择数量', node_max_retry_times=8, timeout_seconds=25)
     def click_card(self) -> OperationRoundResult:
         if self.plan.card_num == CardNumEnum.DEFAULT.value.value:
             return self.round_success(self.plan.card_num)
         elif getattr(self.ctx.controller, 'background_mode', False):
-            # The card editor has no verified controller path; stop before changing the loadout.
-            return self.round_fail('手柄后台暂不支持修改卡片数量，请将卡片数量设为默认数量')
+            from src.navigation.simulation_cards import CardEditor
+            if self._card_editor is None:
+                self._card_editor = CardEditor(self.plan.card_num)
+            return self._card_editor.open(self, CardNumEnum.DEFAULT.value.value)
         else:
             return self.round_by_click_area('实战模拟室', '外层-卡片1',
                                             success_wait=1, retry_wait=1)
 
     @node_from(from_name='进入选择数量')
-    @operation_node(name='选择数量')
+    @operation_node(name='选择数量', node_max_retry_times=10, timeout_seconds=30)
     def choose_card_num(self) -> OperationRoundResult:
+        if getattr(self.ctx.controller, 'background_mode', False):
+            if self._card_editor is None:
+                return self.round_fail('未核验卡片编辑入口')
+            return self._card_editor.adjust(self)
         result = self.round_by_find_area(self.last_screenshot, '实战模拟室', '保存方案')
         if not result.is_success:
             return self.round_retry(result.status, wait=1)
@@ -246,11 +253,16 @@ class CombatSimulation(ZOperation):
         # 点击直到出战按钮出现
         result = self.round_by_find_area(self.last_screenshot, '实战模拟室', '出战')
         charge_plan_app = getattr(self, 'charge_plan_app', None)
+        editor = getattr(self, '_card_editor', None)
+        if editor and not result.is_success and not editor.verify_cost(self):
+            return self.round_retry('等待核验保存后的副本和电量', wait=.5)
         if charge_plan_app is not None and (result.is_success or self.round_by_find_area(
                 self.last_screenshot, '实战模拟室', '下一步').is_success):
             required = remember_battle_charge(
                 self, '实战模拟室', '剩余电量', '需要电量',
                 default_required=self._fallback_battle_charge())
+            if editor and required != editor.target * 20:
+                return self.round_fail('实际耗电量与计划卡片数量不符')
             if result.is_success and not charge_plan_app.can_afford_battle(required):
                 return self.round_success(status=CombatSimulation.STATUS_CHARGE_NOT_ENOUGH)
         if result.is_success:

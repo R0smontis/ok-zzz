@@ -8,7 +8,7 @@ preselected scheme (「确认方案」, X on controller prompts, 2026-10-21).
 """
 from onedragon.base.geometry.rectangle import Rect
 from src.navigation.common import bump, norm_text, ocr_rows
-from src.navigation.menus import pad_press, press_labelled, selected_tab
+from src.navigation.menus import pad_press, pad_rejected, press_labelled, selected_tab
 
 INTRO_BUTTON = '开启丽都城募'
 INTRO_RECT = Rect(1500, 980, 1920, 1065)
@@ -69,10 +69,14 @@ def _press(op, screen, label, rect, counter, action):
     if button:
         return op.round_wait(f'手柄{action}（{button.upper()}），等待实际画面', wait=1.5)
     op.__dict__[counter] -= 1  # Nothing was pressed.
+    if button is False:
+        return pad_rejected(op, action)
     # Keyboard prompts print no button letter; a d-pad press switches the game to controller prompts.
     if bump(op, '_city_fund_reveal_presses', REVEAL_PRESSES):
         return op.round_fail(f'未核验「{label}」的手柄提示，未操作')
-    pad_press(op, 'dpad_down')
+    if pad_press(op, 'dpad_down') is False:
+        op._city_fund_reveal_presses -= 1
+        return pad_rejected(op, '显示手柄提示')
     return op.round_wait(f'显示手柄提示以{action}', wait=1)
 
 

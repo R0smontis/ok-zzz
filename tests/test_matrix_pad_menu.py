@@ -160,14 +160,19 @@ def test_open_preset_leaves_support_list_and_restores_main_before_tab_success(op
     assert len(op.buttons) == 2
 
 
-def test_existing_main_labels_do_not_bypass_applying_configured_preset(op):
-    op.frame('matrix-preset-selected')
-    assert menu.select_preset(op).result == R.WAIT
-    assert op.buttons == ['xbox_a']
-    assert op.ctx.lost_void.predefined_team_idx == 7
+def test_checked_target_with_verified_roster_resumes_without_toggling_it_off(op):
     op.frame('matrix-preset-selected')
     assert menu.select_preset(op).is_success
-    assert op.buttons == ['xbox_a']
+    assert op.ctx.lost_void.predefined_team_idx == 0
+    assert op.buttons == []
+
+
+def test_checked_target_with_unknown_roster_waits_without_cancelling(op):
+    op.frame('matrix-preset-selected')
+    menu.main_agents.return_value = None
+    assert menu.select_preset(op).result == R.WAIT
+    assert op.ctx.lost_void.predefined_team_idx == 7
+    assert op.buttons == []
 
 
 def test_preset_next_visible_card_is_vertical_not_two_column(op):

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication
 from qfluentwidgets import SwitchButton
 from ok import og
@@ -52,7 +53,7 @@ def recording_ui(tmp_path, monkeypatch):
     card.dispose()
     card.close()
     card.deleteLater()
-    _QT_APP.processEvents()
+    _QT_APP.sendPostedEvents(card, QEvent.DeferredDelete)
 
 
 def test_buttons_start_pause_resume_stop_and_save_without_pausing_game(recording_ui):
@@ -117,6 +118,7 @@ def test_other_resident_task_keeps_switch(recording_ui, tmp_path):
         card.dispose()
         card.close()
         card.deleteLater()
+        _QT_APP.sendPostedEvents(card, QEvent.DeferredDelete)
 
 
 def test_video_dropdowns_reach_recorder_session(recording_ui):

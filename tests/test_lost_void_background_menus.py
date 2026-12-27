@@ -529,24 +529,144 @@ def test_store_purchase_requires_real_balance_change():
     op=operation(LostVoidBangbooStore)
     op.store_type='标识-金币'
     op.ctx.lost_void.challenge_config.store_gold=True
-    op._pad_purchase={'name':'商品','balance':1000,'confirms':0,'waits':0}
+    op._pad_purchase={'name':'商品','balance':1000,'price':600,'confirms':0,'waits':0}
     op.check_and_update_current_screen=Mock(return_value='迷失之地-邦布商店')
     op.round_by_find_area=Mock(return_value=op.round_retry())
     op._gold_balance=Mock(return_value=1000)
     assert op.buy_artifact_gold().result == R.WAIT
     assert op._pad_purchase is not None
     op.ctx.controller.btn_press.assert_not_called()
+    op._gold_balance.return_value=940
+    assert op.buy_artifact_gold().result == R.WAIT
+    assert op._pad_purchase is not None
     op._gold_balance.return_value=400
     assert op.buy_artifact_gold().result == R.WAIT
     assert op._pad_purchase is None
     assert not op.ctx.lost_void.priority_updated
 
 
+def test_ambiguous_store_type_does_not_default_to_gold():
+    op = operation(LostVoidBangbooStore)
+    op.store_type = None
+    assert op.buy_artifact_gold().is_fail
+    op.ctx.controller.btn_press.assert_not_called()
+
+
+def test_store_uses_only_delivered_presses_and_never_repeats_confirm():
+    op = operation(LostVoidBangbooStore)
+    op.store_type = '标识-金币'
+    op.refresh_times = 0
+    op.ctx.lost_void.challenge_config.store_gold = True
+    op.ctx.lost_void.challenge_config.buy_only_priority_2 = 1
+    op.check_and_update_current_screen = Mock(return_value='迷失之地-邦布商店')
+    op.round_by_find_area = Mock(return_value=op.round_success())
+    op._gold_balance = Mock(return_value=4200)
+    op.last_screenshot[783:842, 200:430] = (174, 235, 3)
+    item = SimpleNamespace(store_price=1600, rect=Rect(194, 368, 436, 399),
+                           artifact=SimpleNamespace(display_name='严选商品'))
+    op.get_artifact_pos = Mock(return_value=([item], []))
+    op.ctx.lost_void.get_artifact_by_priority.return_value = [item]
+    op.ctx.controller.btn_press.side_effect = [False, True, False, True]
+    op._confirm_focused = Mock(return_value=True)
+    assert op.buy_artifact_gold().result == R.RETRY
+    assert not getattr(op, '_pad_purchase', None)
+    assert op.buy_artifact_gold().result == R.WAIT
+    assert op._pad_purchase['price'] == 1600
+    assert op.buy_artifact_gold().result == R.RETRY
+    assert op._pad_purchase['confirms'] == 0
+    for _ in range(3):
+        assert op.buy_artifact_gold().result == R.WAIT
+    assert op.ctx.controller.btn_press.call_count == 4
+    assert op._pad_purchase['confirms'] == 1
+    op._gold_balance.return_value = 2600
+    op.round_by_find_area.return_value = op.round_retry()
+    assert op.buy_artifact_gold().result == R.WAIT
+    assert op._pad_purchase is None
+
+
+def _gear_refresh_op():
+    op = operation(LostVoidBangbooStore)
+    op.store_type = '标识-金币'
+    op.ctx.lost_void.challenge_config.store_gold = True
+    op.ctx.lost_void.challenge_config.buy_only_priority_2 = 3
+    op.refresh_times = 0
+    op._pad_scan_steps = 8
+    op._pad_cheapest = 1000
+    op._refresh_price = Mock(return_value=50)
+    op._confirm_focused = Mock(return_value=True)
+    op._gold_balance = Mock(return_value=2920)
+    op.check_and_update_current_screen = Mock(return_value='迷失之地-邦布商店')
+    op.round_by_find_area = Mock(return_value=op.round_retry())
+    return op
+
+
+def test_store_refresh_needs_two_quotes_and_exact_deduction():
+    op = _gear_refresh_op()
+    assert op.buy_artifact_gold().result == R.RETRY
+    op._gold_balance.return_value = 2880
+    assert op.buy_artifact_gold().result == R.RETRY
+    op.ctx.controller.btn_press.assert_not_called()
+    assert op.buy_artifact_gold().result == R.WAIT
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_r_thumb', press_time=.12)
+    op.round_by_find_area.return_value = op.round_success()
+    for _ in range(2):
+        assert op.buy_artifact_gold().result == R.WAIT
+    assert op.ctx.controller.btn_press.call_count == 2
+    op.round_by_find_area.return_value = op.round_retry()
+    op._gold_balance.return_value = 2800
+    assert op.buy_artifact_gold().result == R.WAIT
+    assert op.refresh_times == 0
+    op._gold_balance.return_value = 2830
+    assert op.buy_artifact_gold().result == R.WAIT
+    assert op.refresh_times == 1 and op._pad_purchase is None
+    assert op._pad_scan_steps == 0 and op._pad_cheapest is None
+    assert op.ctx.controller.btn_press.call_count == 2
+
+
+@pytest.mark.parametrize('rounds,price,balance,cheapest', [
+    (2, 50, 2920, 1000), (0, None, 2920, 1000), (0, 50, 1049, 1000), (0, 50, 2920, None),
+])
+def test_store_refresh_requires_unreleased_round_and_remaining_budget(rounds, price, balance, cheapest):
+    op = _gear_refresh_op()
+    op.refresh_times = rounds
+    op._refresh_price.return_value = price
+    op._gold_balance.return_value = balance
+    op._pad_cheapest = cheapest
+    assert op.buy_artifact_gold().is_fail
+    op.ctx.controller.btn_press.assert_not_called()
+
+
+def test_store_failed_delivery_and_missing_deduction_never_advance_round():
+    op = _gear_refresh_op()
+    op.ctx.controller.btn_press.side_effect = [False, True]
+    for _ in range(2):
+        assert op.buy_artifact_gold().result == R.RETRY
+    assert not getattr(op, '_pad_purchase', None)
+    assert op.buy_artifact_gold().result == R.WAIT
+    for _ in range(4):
+        assert op.buy_artifact_gold().result == R.WAIT
+    assert op.buy_artifact_gold().is_fail
+    assert op.refresh_times == 0
+    assert op.ctx.controller.btn_press.call_count == 2
+
+
+def test_pad_store_ambiguous_confirmation_keeps_pending_attempt():
+    op = _gear_refresh_op()
+    op.buy_artifact_gold()
+    op.buy_artifact_gold()
+    op._confirm_focused.return_value = False
+    op.round_by_find_area.return_value = op.round_success()
+    assert op.buy_artifact_gold().result == R.RETRY
+    op._confirm_focused.assert_called_once_with('刷新')
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_r_thumb', press_time=.12)
+    assert op._pad_purchase['confirms'] == 0
+
+
 def test_store_purchase_never_repeats_unacknowledged_buy():
     op=operation(LostVoidBangbooStore)
     op.store_type='标识-金币'
     op.ctx.lost_void.challenge_config.store_gold=True
-    op._pad_purchase={'name':'商品','balance':1000,'confirms':0,'waits':4}
+    op._pad_purchase={'name':'商品','balance':1000,'price':600,'confirms':0,'waits':4}
     op.check_and_update_current_screen=Mock(return_value='迷失之地-邦布商店')
     op.round_by_find_area=Mock(return_value=op.round_retry())
     op._gold_balance=Mock(return_value=1000)
@@ -1188,7 +1308,7 @@ def test_route_menu_never_closes_unknown_screen():
     assert op.back_to_world().result == R.WAIT
     op.ctx.controller.btn_press.assert_called_once()
     op.round_by_find_area.return_value=op.round_retry()
-    assert op.back_to_world().is_success
+    assert op.back_to_world().result == R.WAIT
     op.ctx.lost_void.in_normal_world.return_value=True
     assert op.back_to_world().is_success
 

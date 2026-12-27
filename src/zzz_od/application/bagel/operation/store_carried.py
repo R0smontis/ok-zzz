@@ -35,9 +35,9 @@ if TYPE_CHECKING:
     from zzz_od.context.zzz_context import ZContext
 
 
-def warehouse_button_center(op: Operation, name: str) -> Point | None:
+def warehouse_button_center(op: Operation, name: str, screen_name: str = '贝果-仓库') -> Point | None:
     """先定位按钮，调用方在 OCR 结束后复核操作是否中断，最后才发送输入。"""
-    area = op.ctx.screen_loader.get_area('贝果-仓库', name)
+    area = op.ctx.screen_loader.get_area(screen_name, name)
     if area is None or not area.can_match or not area.text:
         return None
     rows = ocr_rows(op, op.last_screenshot, area.rect, crop_first=True, color_range=area.color_range)

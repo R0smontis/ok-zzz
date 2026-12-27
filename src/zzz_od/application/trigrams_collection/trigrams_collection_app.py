@@ -33,19 +33,28 @@ class TrigramsCollectionApp(ZApplication):
         )
         self.claim_reward: bool = False  # 是否已获取卦象
 
+    def handle_init(self):
+        super().handle_init()
+        self.claim_reward = False
+        self._signin_ready = False
+        self._signin_interactions = 0
+        self._trigram_progress = self._trigram_swipes = 0
+        self._trigram_confirms = self._trigram_divines = 0
+
     @operation_node(name='传送', is_start_node=True)
     def transport(self) -> OperationRoundResult:
         op = Transport(self.ctx, '澄辉坪', '阿朔', wait_at_last=True)
         return self.round_by_op_result(op.execute())
 
     @node_from(from_name='传送')
-    @operation_node(name='移动交互')
+    @operation_node(name='移动交互', node_max_retry_times=15)
     def move_and_interact(self) -> OperationRoundResult:
         """
         传送之后 往前移动一下 方便交互
         :return:
         """
-        # self.ctx.controller.move_w(press=True, press_time=1, release=True)
+        if getattr(self.ctx.controller, 'background_mode', False):
+            return signin.interact_step(self)
 
         time.sleep(1) # 防止交互无效 issue #2405 #2395 #2328
         self.ctx.controller.interact(press=True, press_time=0.2, release=True)

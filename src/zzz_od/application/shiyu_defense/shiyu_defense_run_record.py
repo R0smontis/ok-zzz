@@ -32,20 +32,6 @@ class ShiyuDefenseRunRecord(AppRunRecord):
 
         self.config: ShiyuDefenseConfig = config
 
-    @property
-    def run_status_under_now(self):
-        """
-        基于当前时间显示的运行状态
-        :return:
-        """
-        next_node_idx = self.next_node_idx()
-        if next_node_idx is None:
-            return AppRunRecord.STATUS_SUCCESS
-        elif self._should_reset_by_dt():
-            return AppRunRecord.STATUS_WAIT
-        else:
-            return self.run_status
-
     def next_node_idx(self) -> Optional[int]:
         """
         当前日期下

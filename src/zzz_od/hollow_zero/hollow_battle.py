@@ -17,6 +17,7 @@ from onedragon.utils.i18_utils import gt
 from onedragon.utils.log_utils import log
 from zzz_od.application.hollow_zero.withered_domain import withered_domain_const
 from zzz_od.application.hollow_zero.withered_domain.withered_domain_run_record import WitheredDomainRunRecord
+from zzz_od.auto_battle.battle_presence import find_boss_health_bar
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.hollow_zero.game_data.hollow_zero_event import HollowZeroSpecialEvent
 from zzz_od.operation.zzz_operation import ZOperation
@@ -55,6 +56,7 @@ class HollowBattle(ZOperation):
         self.last_distance_to_turn: Optional[float] = None  # 上次转向的距离
 
     def handle_init(self):
+        self._pad_result_pending = None
         self.distance_pos: Optional[Rect] = None  # 显示距离的区域
 
     @operation_node(name='加载自动战斗指令', is_start_node=True)
@@ -74,6 +76,10 @@ class HollowBattle(ZOperation):
     @node_from(from_name='等待战斗画面加载')
     @operation_node(name='识别特殊移动')
     def check_special_move(self):
+        if find_boss_health_bar(self.last_screenshot):
+            self.last_distance = self.last_stuck_distance = None
+            self.ctx.auto_battle_context.start_auto_battle()
+            return self.round_success(HollowBattle.STATUS_NO_NEED_SPECIAL_MOVE)
         self.check_distance_to_move(self.last_screenshot)
 
         if self.ctx.auto_battle_context.with_distance_times >= 10:
@@ -95,6 +101,10 @@ class HollowBattle(ZOperation):
     @node_from(from_name='自动战斗', status=STATUS_NEED_SPECIAL_MOVE)
     @operation_node(name='向前移动准备战斗')
     def move_to_battle(self) -> OperationRoundResult:
+        if find_boss_health_bar(self.last_screenshot):
+            self.last_distance = self.last_stuck_distance = None
+            self.ctx.auto_battle_context.start_auto_battle()
+            return self.round_success()
         self.check_distance_to_move(self.last_screenshot)
 
         if self.distance_pos is None:
@@ -121,6 +131,7 @@ class HollowBattle(ZOperation):
             self.last_distance = current_distance
             self.last_stuck_distance = current_distance
 
+            self.move_times += 1
             self._get_rid_of_stuck()
 
             return self.round_wait(wait=0.5)
@@ -136,7 +147,8 @@ class HollowBattle(ZOperation):
             return self.round_wait(wait=0.5)
         else:
             self.last_distance = current_distance
-            press_time = self.ctx.auto_battle_context.last_check_distance / 7.2  # 朱鸢测出来的速度
+            # 每段重新读距离，避免小数点漏识别后一直前进。
+            press_time = min(current_distance / 7.2, 1.5)
             self.ctx.controller.move_w(press=True, press_time=press_time, release=True)
             self.move_times += 1
             self.last_distance_to_turn = None  # 移动完后重新识别
@@ -184,7 +196,8 @@ class HollowBattle(ZOperation):
                 self.ctx.auto_battle_context.stop_auto_battle()
                 return self.round_success(status='普通战斗-完成')
 
-        if self.ctx.auto_battle_context.with_distance_times >= 5:
+        if (self.ctx.auto_battle_context.with_distance_times >= 5
+                and not find_boss_health_bar(self.last_screenshot)):
             self.ctx.auto_battle_context.stop_auto_battle()
             return self.round_success(status=HollowBattle.STATUS_NEED_SPECIAL_MOVE)
 
@@ -200,8 +213,9 @@ class HollowBattle(ZOperation):
     @node_from(from_name='自动战斗', status='零号空洞-结算周期上限')
     @operation_node(name='结算周期上限')
     def period_reward_full(self) -> OperationRoundResult:
-        time.sleep(1)  # 第一次稍等等一段时间 避免按键还不能响应
-        self.run_record.period_reward_complete = True
+        if getattr(self, '_pad_result_pending', None) is None:
+            time.sleep(1)  # 第一次稍等等一段时间 避免按键还不能响应
+            self.run_record.period_reward_complete = True
         if getattr(self.ctx.controller, 'background_mode', False):
             from src.navigation.hollow_events import result_confirm
             return result_confirm(self, self.screenshot())
@@ -254,6 +268,7 @@ class HollowBattle(ZOperation):
 
         return self.round_success(status='普通战斗-完成')
 
+    @node_from(from_name='结算周期上限', status='已关闭战斗结算')
     @node_from(from_name='战斗结果-确定')
     @operation_node(name='更新楼层信息')
     def update_level_info(self) -> OperationRoundResult:

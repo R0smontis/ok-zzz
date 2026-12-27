@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 
 from src.controls.gamepad import press
-from src.navigation.common import in_rect, norm_text
+from src.navigation.common import in_rect, norm_text, ocr_rows
 from zzz_od.application.hollow_zero.lost_void.matrix_screen import (
     AGENT_LIST, direction_to, main_agents, main_labels, read_team_page, right_slot_focused,
 )
@@ -33,9 +33,12 @@ def _name(agent_id):
     return _AGENTS[agent_id].agent_name
 
 
-def _selected(page, focus):
-    # 实际 matrix-agent-focused 的克拉蕾徽标被 OCR 识别成了「主点」。
-    return any(norm_text(row.data) in ('主战', '主点') for row in page.words(focus))
+def _selected(op, page, focus):
+    def has_badge(rows):
+        return any(norm_text(row.data) in ('主战', '主点') and in_rect(row.center, focus)
+                   for row in rows)
+    # 整页缩放会把克拉蕾的小徽标读成“E点”。单独识别已核验的焦点卡。
+    return has_badge(page.words(focus)) or has_badge(ocr_rows(op, op.last_screenshot, focus))
 
 
 def _at_top(page):
@@ -154,7 +157,7 @@ def _verify(op, state, page, roster):
         return _fail(op, state, '主战编队角色或顺序校验失败，停止选人')
     matched = _target_match(op, state['agent']) if page.mode == 'agents' and page.focus else None
     focused = matched is not None and in_rect(matched.center, page.focus)
-    selected = focused and _selected(page, page.focus)
+    selected = focused and _selected(op, page, page.focus)
     if (roster != expected or len(main_labels(page)) != len(expected) or not focused
             or selected == state['clearing']):
         return _wait(op, state, 'verify_waits', '所选角色主战标记或编队顺序未通过核验，停止选人')
@@ -248,7 +251,7 @@ def select_agents(op, target: list[str]):
     direction = direction_to(page.focus, matched.center)
     if direction is not None:
         return _move(op, state, page, direction.replace('dpad_', 'ls_'), 'focus')
-    if _selected(page, page.focus) != state['clearing']:
+    if _selected(op, page, page.focus) != state['clearing']:
         return _wait(op, state, 'label_waits',
                      f'代理人 {_name(state["agent"])} 的当前主战标记与编队不一致，停止选人')
     before = state['roster']

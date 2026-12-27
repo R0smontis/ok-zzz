@@ -277,6 +277,19 @@ def test_selection_checks_only_current_map_and_rejects_keycard_entries(tmp_path)
     assert not catalog.selection_problems(spawn.map_id)
 
 
+def test_rally_only_requires_the_selected_map_to_have_valid_routes(tmp_path):
+    from zzz_od.application.bagel.route.route_model import BagelRouteRef
+    from zzz_od.application.bagel.route.route_store import BagelRouteConfigError
+
+    catalog = BagelRouteStore(None, data_dir=tmp_path).load_catalog()
+    active = next(s for s in catalog.spawns if catalog.active.get(s.spawn_id))
+    other = next(s for s in catalog.spawns if s.map_id != active.map_id)
+    catalog.active[other.spawn_id] = BagelRouteRef('custom', 'missing')
+    assert catalog.validate_run_selection(active.map_id, rally=True) > 0
+    with pytest.raises(BagelRouteConfigError, match='missing'):
+        catalog.validate_run_selection(other.map_id, rally=True)
+
+
 @pytest.mark.parametrize(('kinds', 'message'), [
     ([], '没有点'), (['box'], '首点'), (['beacon', 'keycard_door'], '房卡门'),
     (['beacon', 'extract', 'box'], '撤离点'),

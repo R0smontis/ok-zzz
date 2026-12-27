@@ -306,6 +306,33 @@ def test_fresh_dodge_event_opens_bounded_response(initialized_assistant, event):
     ctx.controller.btn_controller.reset.assert_called_once()
 
 
+def test_yellow_assist_allows_only_normal_followup_after_parry(initialized_assistant, monkeypatch):
+    import time
+    task, _, _, _ = initialized_assistant(DodgeAssistantTriggerTask)
+    assert task._on_dodge_event('闪避识别-黄光', time.time())
+    now = task._counter_only_at + .08
+    assert task._input_until - task._counter_only_at == pytest.approx(.45)
+    monkeypatch.setattr(time, 'monotonic', lambda: now)
+    task._last_frame_seen = now
+    assert task._action_allowed('normal_attack')
+    for action in ('switch_next', 'switch_prev', 'dodge', 'special_attack', 'ultimate'):
+        assert not task._action_allowed(action)
+    task._last_frame_seen = now - 1
+    assert not task._action_allowed('normal_attack')
+    task._suspend_actions()
+    assert not task._counter_only_at
+
+
+@pytest.mark.parametrize('event', ['闪避识别-红光', '闪避识别-声音'])
+def test_dodge_followup_extension_is_not_applied_to_other_events(initialized_assistant, event):
+    import time
+    task, _, _, _ = initialized_assistant(DodgeAssistantTriggerTask)
+    now = time.monotonic()
+    assert task._on_dodge_event(event, time.time())
+    assert task._input_until - now == pytest.approx(.8, abs=.05)
+    assert not task._counter_only_at
+
+
 def test_persistent_flash_is_one_event(initialized_assistant, monkeypatch):
     import time
     task, ctx, _, _ = initialized_assistant(DodgeAssistantTriggerTask)
@@ -666,6 +693,60 @@ def test_dialogue_discards_result_when_input_target_changes(dialogue_task, chang
     task._story.detect.side_effect = detect
     task.run()
     original.click_dialogue_event.assert_not_called()
+
+
+def test_dialogue_only_pad_connects_without_activating_game(dialogue_task, monkeypatch):
+    task, ctx, _, action = dialogue_task
+    monkeypatch.setattr('src.controls.interaction.background_mode_selected', lambda: True)
+    task.config['对话仅用手柄'] = True
+    ctx.init_controller = Mock(side_effect=lambda **_: setattr(ctx.controller, 'background_mode', True))
+    task._story.detect.return_value = action
+    monkeypatch.setattr('src.navigation.dialogue._story_button', lambda *_: 'start')
+    send = Mock(return_value=True)
+    monkeypatch.setattr('src.navigation.dialogue.pad', send)
+    task.run()
+    task.run()
+    ctx.init_controller.assert_called_once_with(activate=False, sync_input=True)
+    assert send.call_count == 2
+    send.assert_called_with(ctx, 'start')
+    ctx.controller.click_dialogue_event.assert_not_called()
+
+
+def test_dialogue_only_pad_waits_for_background_and_throttles_connection_failure(dialogue_task, monkeypatch):
+    task, ctx, _, action = dialogue_task
+    task.config['对话仅用手柄'] = True
+    task._story.detect.return_value = action
+    ctx.init_controller = Mock(side_effect=RuntimeError('虚拟手柄不可用'))
+    monkeypatch.setattr('src.controls.interaction.background_mode_selected', lambda: False)
+    task.run()
+    ctx.init_controller.assert_not_called()
+    assert '后台模式' in task.info['助手状态']
+    monkeypatch.setattr('src.controls.interaction.background_mode_selected', lambda: True)
+    task.run()
+    task.run()
+    ctx.init_controller.assert_called_once_with(activate=False, sync_input=True)
+    assert task.info['助手状态'] == '虚拟手柄不可用'
+    task._story.detect.assert_not_called()
+    ctx.controller.click_dialogue_event.assert_not_called()
+
+
+def test_dialogue_only_pad_cancels_input_when_foreground_mode_selected_mid_ocr(dialogue_task, monkeypatch):
+    task, ctx, _, action = dialogue_task
+    task.config['对话仅用手柄'] = True
+    ctx.controller.background_mode = True
+    selected = [True]
+    monkeypatch.setattr('src.controls.interaction.background_mode_selected', lambda: selected[0])
+
+    def switch_mode(*_, **kwargs):
+        selected[0] = False
+        return action
+
+    task._story.detect.side_effect = switch_mode
+    send = Mock(return_value=True)
+    monkeypatch.setattr('src.tasks.dialogue_task.send_story_action', send)
+    task.run()
+    send.assert_not_called()
+    ctx.controller.click_dialogue_event.assert_not_called()
 
 
 def test_dialogue_uses_mouse_even_with_background_selected_and_no_pad(dialogue_task, monkeypatch):
@@ -1357,25 +1438,94 @@ def test_missing_config_name_falls_back_to_the_task_default(task_factory, monkey
     assert started == ['闪避']
 
 
-def test_battle_demo_task_prepares_controller_and_screen_areas(task_factory, monkeypatch):
-    """单场演示任务不经过应用装配流程，必须自行补齐控制器与识别区域。"""
+def _timed_demo(task_factory, monkeypatch):
     from src.tasks.battle_demo_task import BattleDemoTask
+    from zzz_od.application.battle_assistant import battle_assistant_input_mode as input_mode
+    from zzz_od.auto_battle import battle_presence
+    install_inline_enemy_scan(monkeypatch)
+    monkeypatch.setattr(input_mode, 'apply_battle_assistant_input_mode', Mock(return_value=(True, 'ok')))
+    monkeypatch.setattr(battle_presence, 'detect_battle_presence', Mock(return_value=None))
+    monkeypatch.setattr('src.controls.interaction.background_mode_selected', lambda: True)
     ctx = battle_context()
     controller = ctx.controller
     ctx.controller = None
-    prepared = []
 
-    def init_for_application(activate=True):
-        prepared.append(activate)
+    def prepare(activate=True):
         ctx.controller = controller
 
-    ctx.init_for_application = init_for_application
-    # 演示任务按模板名加载，不带子目录；替身加载器只接受显式 sub_dir。
-    ctx.auto_battle_context.init_auto_op = Mock()
-    monkeypatch.setattr(BaseTask, 'frame', property(lambda self: np.zeros((1080, 1920, 3), np.uint8)))
+    ctx.init_for_application = Mock(side_effect=prepare)
+    frame = np.zeros((32, 32, 3), np.uint8)
+    monkeypatch.setattr(BaseTask, 'frame', property(lambda self: frame))
     task = task_factory(BattleDemoTask, ctx)
+    task.executor.next_frame = Mock(return_value=frame)
+    task.config['最长运行秒数'] = 3
+    task.enable()
+    return task, ctx
+
+
+def test_battle_demo_uses_fresh_frames_and_stops_engine_on_result(task_factory, monkeypatch):
+    task, ctx = _timed_demo(task_factory, monkeypatch)
+    battle = ctx.auto_battle_context
+
+    def detect(*args, **kwargs):
+        assert kwargs['check_battle_end_normal_result'] and kwargs['check_battle_end_hollow_result']
+        assert kwargs['check_battle_end_defense_result']
+        if battle.check_battle_state.call_count == 2:
+            battle.last_check_end_result = '普通战斗-完成'
+            return False
+        return True
+
+    battle.check_battle_state.side_effect = detect
     task.run()
-    assert task._running
-    assert prepared == [False], '演示任务必须先补齐上下文再启动引擎'
-    ctx.auto_battle_context.check_battle_state.assert_called_once()
-    ctx.auto_battle_context.init_auto_op.assert_called_once_with('全配队通用')
+    assert task.info['演示结果'] == '普通战斗-完成'
+    ctx.init_for_application.assert_called_once_with(activate=False)
+    battle.init_auto_op.assert_called_once_with('全配队通用', sub_dir='auto_battle')
+    assert task.executor.next_frame.call_count == battle.check_battle_state.call_count == 2
+    battle.stop_auto_battle.assert_called_once()
+    battle.start_actions.assert_not_called()
+    task.executor.interaction.on_run.assert_not_called()
+    assert not task._engine_started and ctx.controller.battle_input_guard is None
+
+
+def test_battle_demo_reports_direct_trial_result_with_own_launch(task_factory, monkeypatch):
+    from onedragon.base.operation import dry_run
+    task, ctx = _timed_demo(task_factory, monkeypatch)
+    ctx.auto_battle_context.last_check_end_result = '普通战斗-撤退'
+    dry_run.set_stop_before([], owner='BattleDemoTask', launch_id='demo12')
+    try:
+        task.run()
+        assert task.last_debug_result['reason'] == 'FAILED'
+        assert task.last_debug_result['launch_id'] == 'demo12'
+        assert task.last_debug_result['application'] == 'battle_demo'
+        assert dry_run.active_launch_id() is None
+    finally:
+        dry_run.set_stop_before([])
+
+
+def test_battle_demo_capture_loss_and_timeout_restore_guard(task_factory, monkeypatch):
+    task, ctx = _timed_demo(task_factory, monkeypatch)
+    task.config['最长运行秒数'] = .12
+    task.executor.next_frame.side_effect = lambda **_: None
+    task.run()
+    assert task.info['演示结果'] == '已超时'
+    ctx.auto_battle_context.start_actions.assert_not_called()
+    assert not task._engine_started
+
+
+def test_battle_demo_capture_error_after_start_releases_input(task_factory, monkeypatch):
+    task, ctx = _timed_demo(task_factory, monkeypatch)
+    task.executor.next_frame.side_effect = [np.zeros((32, 32, 3), np.uint8), RuntimeError('lost frame')]
+    with pytest.raises(RuntimeError, match='lost frame'):
+        task.run()
+    ctx.auto_battle_context.stop_auto_battle.assert_called_once()
+    assert not task._engine_started
+    assert ctx.controller.battle_input_guard is None
+
+
+@pytest.mark.parametrize('seconds', [0, -1, float('nan'), float('inf'), 'x', False])
+def test_battle_demo_rejects_unbounded_duration(task_factory, monkeypatch, seconds):
+    task, ctx = _timed_demo(task_factory, monkeypatch)
+    task.config['最长运行秒数'] = seconds
+    with pytest.raises(ValueError, match='正数'):
+        task.run()
+    ctx.init_for_application.assert_not_called()

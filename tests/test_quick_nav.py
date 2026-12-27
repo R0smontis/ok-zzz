@@ -161,6 +161,16 @@ def test_return_to_grid_invalidates_previous_confirm_without_selecting_again():
     op.ctx.controller.btn_press.assert_not_called()
 
 
+def test_map_rereads_after_interrupted_quick_nav_without_arming_teleport(monkeypatch):
+    op, screen = fixture('map-counter-region', '澄辉坪', '随便观')
+    monkeypatch.setattr(type(op), 'gamepad_interrupted', True, raising=False)
+    op.ctx.controller.btn_press.return_value = False
+    assert quick_nav(op, screen).result == R.WAIT
+    assert not getattr(op, '_quick_nav_opens', 0)
+    assert not getattr(op, '_quick_nav_confirms', 0)
+    assert pressed(op) == ['xbox_start']
+
+
 def test_map_opens_quick_nav_with_menu_button_and_is_bounded():
     op, screen = fixture('map-counter-region', '澄辉坪', '随便观')
     for _ in range(3):

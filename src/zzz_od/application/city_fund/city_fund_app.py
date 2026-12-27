@@ -15,7 +15,7 @@ from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.back_to_normal_world import BackToNormalWorld
 from zzz_od.operation.goto.goto_menu import GotoMenu
 from onedragon.base.geometry.rectangle import Rect
-from src.navigation.menus import menu_bar_labels, menu_words, main_menu_target, pad_press
+from src.navigation.menus import menu_bar_labels, menu_words, main_menu_target, pad_press, pad_rejected
 from src.navigation.city_fund import is_season_screen, season_screen, selected_fund_tab, claim_all_visible
 
 
@@ -108,7 +108,8 @@ class CityFundApp(ZApplication):
             if current=='成长任务':
                 return self.round_success('已核验成长任务页签')
             if current in ('等级回馈','城募赠礼'):
-                pad_press(self,'rb' if current=='等级回馈' else 'lb')
+                if pad_press(self, 'rb' if current=='等级回馈' else 'lb') is False:
+                    return pad_rejected(self, '切换成长任务')
                 return self.round_retry('手柄切换成长任务，等待实际页签',wait=1)
             return self.round_retry('未核验城募页签，未操作',wait=1)
         result = self.round_by_find_and_click_area(self.last_screenshot, '丽都城募', '开启丽都城募')
@@ -128,7 +129,8 @@ class CityFundApp(ZApplication):
         if getattr(self.ctx.controller,'background_mode',False):
             words=menu_words(self,Rect(500,200,1850,965))
             if '确认' in words and any('获得' in word for word in words):
-                pad_press(self,'a')
+                if pad_press(self, 'a') is False:
+                    return pad_rejected(self, '确认城募任务奖励')
                 return self.round_wait('确认城募任务奖励，等待实际任务页',wait=1)
             if selected_fund_tab(self)!='成长任务':
                 return self.round_retry('未核验成长任务页，未操作',wait=1)
@@ -138,7 +140,9 @@ class CityFundApp(ZApplication):
                 return self.round_retry('未核验全部领取提示，未操作',wait=1)
             if self._pad_task_claims>=3:
                 return self.round_fail('城募任务领取后状态未改变')
-            pad_press(self,'x');self._pad_task_claims+=1
+            if pad_press(self, 'x') is False:
+                return pad_rejected(self, '领取城募任务奖励')
+            self._pad_task_claims += 1
             return self.round_wait('手柄领取城募任务，等待可领取状态消失',wait=1)
         return self.round_by_find_and_click_area(self.last_screenshot, '丽都城募', '任务-全部领取',
                                                  success_wait=1, retry_wait=1)
@@ -151,7 +155,8 @@ class CityFundApp(ZApplication):
             if current=='等级回馈':
                 return self.round_success('已核验等级回馈页签')
             if current in ('成长任务','城募赠礼'):
-                pad_press(self,'lb')
+                if pad_press(self, 'lb') is False:
+                    return pad_rejected(self, '切换等级回馈')
                 return self.round_retry('手柄切换等级回馈，等待实际页签',wait=1)
             return self.round_retry('未核验城募页签，未操作',wait=1)
         return self.round_by_find_and_click_area(self.last_screenshot, '丽都城募', '等级回馈',
@@ -164,7 +169,8 @@ class CityFundApp(ZApplication):
         if getattr(self.ctx.controller,'background_mode',False):
             words=menu_words(self,Rect(500,200,1850,965))
             if '确认' in words and any('获得' in word for word in words):
-                pad_press(self,'a')
+                if pad_press(self, 'a') is False:
+                    return pad_rejected(self, '确认城募等级奖励')
                 return self.round_wait('确认城募等级奖励，等待实际等级页',wait=1)
             if selected_fund_tab(self)!='等级回馈':
                 return self.round_retry('未核验等级回馈页，未操作',wait=1)
@@ -172,7 +178,9 @@ class CityFundApp(ZApplication):
                 return self.round_success('已核验等级回馈页无可领取奖励')
             if self._pad_level_claims>=3:
                 return self.round_fail('城募等级领取后状态未改变')
-            pad_press(self,'x');self._pad_level_claims+=1
+            if pad_press(self, 'x') is False:
+                return pad_rejected(self, '领取城募等级奖励')
+            self._pad_level_claims += 1
             return self.round_wait('手柄领取城募等级奖励，等待实际结果',wait=1)
         # 2.6版本更新，等级回馈领取，已领取过全部领取按钮是会消失的
         for screen_name, area_name in [

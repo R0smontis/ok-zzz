@@ -50,6 +50,7 @@ class XboxButtonController(VirtualGamepadController):
 
         import vgamepad as vg
         self.pad = vg.VX360Gamepad()
+        self._protect_desktop()
         btn = vg.XUSB_BUTTON
 
         # 普通按钮

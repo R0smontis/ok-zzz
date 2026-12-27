@@ -16,6 +16,18 @@ from zzz_od.application.bagel.route.route_walker import BagelRouteWalker
 from zzz_od.application.bagel.vision import timer
 
 
+def test_encounter_logs_both_confirmed_signals_and_delay(encounter, monkeypatch):
+    guard, *_ = encounter
+    info = Mock()
+    monkeypatch.setattr(combat.log, 'info', info)
+    assert not guard.seen('enemy', 1.0)
+    assert not guard.seen('clear', 1.1)
+    info.assert_not_called()
+    assert not guard.seen('chain', 1.25)
+    assert guard.seen('enemy', 1.5)
+    assert info.call_args.args[1:] == ('连携技', '敌人血条', 250)
+
+
 @pytest.fixture
 def encounter(monkeypatch):
     battle = Mock()
@@ -78,6 +90,51 @@ def test_clear_requires_three_seconds_of_fresh_visible_attack_hud(encounter):
     assert op.last_screenshot_time == 8.1
     battle.stop_auto_battle.assert_called()
     battle.start_auto_battle.assert_called_once()
+
+
+def test_obscured_target_needs_a_bordered_arc_near_the_bag():
+    image = np.full((1080, 1920, 3), 170, np.uint8)
+    square = image[420:467, 1756:1803]
+    # 橙色实体图标、中心区域的圆环及黑边不足的圆环均不是背包遮挡。
+    square[combat._LOCK_R2 <= 19**2] = (250, 165, 12)
+    assert not combat._has_obscured_lock(image)
+    square[combat._LOCK_R2 < 12**2] = 25
+    assert not combat._has_obscured_lock(image)
+    square[combat._LOCK_R2 <= 23**2] = 30
+    square[(combat._LOCK_R2 >= 12**2) & (combat._LOCK_R2 <= 19**2)] = (245, 170, 20)
+    square[:29, :23] = 37
+    assert combat._has_obscured_lock(image)
+    image[420:467, 756:803] = square
+    square[:] = 170
+    assert not combat._has_obscured_lock(image)
+
+
+@pytest.mark.parametrize('enemy_returns', [True, False])
+def test_bag_cover_delays_handoff_once_without_using_the_ring_to_attack(encounter, monkeypatch, enemy_returns):
+    guard, battle, _ = encounter
+    lock = Mock(return_value=True)
+    monkeypatch.setattr(combat, '_has_obscured_lock', lock)
+    samples = [(1.1, 'enemy'), (1.3, 'clear'), (3., 'clear'), (4.4, 'clear'), (4.9, 'clear')]
+    if enemy_returns:
+        samples.extend([(5.2, 'enemy'), (5.5, 'clear'), (7., 'clear'), (8.6, 'clear')])
+        lock.side_effect = [True, False]
+    else:
+        samples.extend([(5.35, 'clear'), (6., 'clear')])
+    frames = iter(samples)
+    op = SimpleNamespace(last_screenshot_time=1., bagel_result=lambda: None)
+
+    def screenshot():
+        op.last_screenshot_time, op.last_screenshot = next(frames)
+        if 4.9 <= op.last_screenshot_time <= 5.2:
+            battle.stop_auto_battle.assert_called_once()
+            assert not guard.ctx.controller.battle_action_guard('normal_attack')
+
+    op.screenshot = screenshot
+    assert guard.fight(op, lambda: True) == 'cleared'
+    assert op.last_screenshot_time == samples[-1][0]
+    assert lock.call_count == (2 if enemy_returns else 1)
+    assert battle.start_auto_battle.call_count == (2 if enemy_returns else 1)
+    assert not any(4.4 <= c.args[1] < 5.2 for c in battle.check_battle_state.call_args_list)
 
 
 @pytest.mark.parametrize('gap', [(2.5, None), (2.0, 'clear'), (1.8, 'enemy'), (5.2, 'clear')],
@@ -198,6 +255,49 @@ def test_pause_and_resume_inside_capture_invalidates_the_frame_and_extends_budge
     assert [c.args[1] for c in battle.check_battle_state.call_args_list] == [10.1, 11.0, 212.0, 213.0, 214.5]
 
 
+def test_focus_change_invalidates_in_flight_result_and_rechecks_enemies(encounter):
+    from onedragon.base.controller.pc_button.gamepad_focus import GamepadFocus
+    guard, battle, _ = encounter
+    focus = GamepadFocus(lambda: None)
+    controller = guard.ctx.controller
+    controller.btn_controller = SimpleNamespace(focus_guard=focus)
+    frames = iter([(1.1, 'enemy'), (1.2, 'enemy'), (1.3, 'enemy'), (1.5, 'clear'),
+                   (1.6, 'enemy'), (2., 'clear'), (4., 'clear'), (5., 'clear')])
+    op = SimpleNamespace(last_screenshot_time=1.0)
+
+    def screenshot():
+        op.last_screenshot_time, op.last_screenshot = next(frames)
+
+    def result():
+        if op.last_screenshot_time == 1.2:
+            assert controller.battle_action_guard('normal_attack')
+            # 截图后发生完整的拦截和恢复，本帧与已经排队的动作均过期。
+            focus.interruptions += 1
+            focus._resumed_at = 1.4
+            assert not controller.battle_action_guard('normal_attack')
+
+    op.screenshot = screenshot
+    op.bagel_result = result
+    assert guard.fight(op, lambda: True) == 'cleared'
+    assert [call.args[1] for call in battle.check_battle_state.call_args_list] == [1.1, 1.6, 2., 4.]
+    assert battle.start_auto_battle.call_count == battle.stop_auto_battle.call_count == 2
+    assert controller.battle_action_guard is None
+
+
+def test_blocked_input_still_observes_bagel_settlement(encounter):
+    from onedragon.base.controller.pc_button.gamepad_focus import GamepadFocus
+    guard, battle, _ = encounter
+    focus = GamepadFocus(lambda: None)
+    focus.interrupt()
+    guard.ctx.controller.btn_controller = SimpleNamespace(focus_guard=focus)
+    op = SimpleNamespace(last_screenshot_time=1., last_screenshot='enemy',
+                         bagel_result=Mock(side_effect=[None, 'DEFEAT']))
+    op.screenshot = lambda: setattr(op, 'last_screenshot_time', op.last_screenshot_time + .1)
+    assert guard.fight(op, lambda: True) == 'defeated'
+    battle.start_auto_battle.assert_not_called()
+    battle.check_battle_state.assert_not_called()
+
+
 def test_combat_stop_while_analyzing_does_not_send_input(encounter, monkeypatch):
     guard, battle, state = encounter
     op = SimpleNamespace(last_screenshot_time=1.0, bagel_result=lambda: None)
@@ -282,6 +382,40 @@ def test_result_page_ends_the_fight_with_its_outcome(encounter):
 
         op.screenshot = screenshot
         assert guard.fight(op, lambda: True) == outcome
+
+
+@pytest.mark.parametrize('title, expected', [('VICTORY', 'extracted'), ('DEFEAT', 'defeated')])
+def test_observed_result_wins_over_simultaneous_budget_cutoff(encounter, title, expected):
+    guard, battle, _ = encounter
+    budget = Mock()
+    budget.decision.return_value = 'exit'
+    op = SimpleNamespace(last_screenshot_time=1.0, bagel_result=lambda: title)
+
+    def screenshot():
+        op.last_screenshot_time, op.last_screenshot = 1.2, 'result'
+
+    op.screenshot = screenshot
+    assert guard.fight(op, lambda: True, budget=budget) == expected
+    battle.start_auto_battle.assert_not_called()
+
+
+@pytest.mark.parametrize('stamp', [None, True, float('nan'), float('inf'), -1])
+def test_invalid_capture_timestamp_never_triggers_combat(encounter, stamp, monkeypatch):
+    guard, battle, _ = encounter
+    monkeypatch.setattr(combat.time, 'sleep', lambda _: None)
+    assert not guard.seen('enemy', 1.1)
+    assert not guard.seen('enemy', stamp)
+    assert not guard.seen('enemy', 1.2)
+    frames = iter([(stamp, 'enemy'), (1.2, 'result')])
+    op = SimpleNamespace(last_screenshot_time=1.0)
+    op.bagel_result = lambda: 'VICTORY' if op.last_screenshot == 'result' else None
+
+    def screenshot():
+        op.last_screenshot_time, op.last_screenshot = next(frames)
+
+    op.screenshot = screenshot
+    assert guard.fight(op, lambda: True) == 'extracted'
+    battle.start_auto_battle.assert_not_called()
 
 
 def test_combat_cannot_restart_the_timer_read_grace_period(encounter, monkeypatch):
@@ -575,6 +709,44 @@ def test_combat_config_predicates_and_difficulty_fallback():
     assert config.run_difficulty == '困难'
 
 
+def test_zero_loadout_run_combat_is_opt_in_and_scoped_to_run():
+    from zzz_od.application.bagel.bagel_app import BagelApp
+    app = BagelApp.__new__(BagelApp)
+    config = app.config = BagelConfig(99, 'one_dragon')
+    config.data = {'mode': 'run', 'difficulty': '常规'}
+    assert not app._needs_combat_guard()
+    config.data['run_combat'] = True
+    assert app._route_combat_enabled() and app._needs_combat_guard()
+    assert not config.uses_loadout and app._extraction_budget() is None
+    config.data['mode'] = 'extract'
+    assert not app._route_combat_enabled() and not app._needs_combat_guard()
+    config.data['mode'] = 'record'
+    assert not app._route_combat_enabled()
+    with pytest.raises(ValueError, match='布尔值'):
+        config.run_combat = 'False'
+
+
+def test_zero_carry_extraction_can_fight_without_switching_to_support_loadout():
+    from zzz_od.application.bagel.bagel_app import BagelApp
+    app = BagelApp.__new__(BagelApp)
+    config = app.config = BagelConfig(99, 'one_dragon')
+    config.data = {'mode': 'extract', 'difficulty': '常规', 'map': '城郊幻境'}
+    assert not config.extract_combat and not app._needs_combat_guard()
+    config.extract_combat = True
+    config.validate()
+    assert app._route_combat_enabled() and app._needs_combat_guard()
+    assert config.is_extract and config.uses_loadout and not config.is_combat
+    assert config.loadout_preset == ''
+    for mode in ('run', 'red', 'keycard', 'record', 'rally'):
+        config.data['mode'] = mode
+        assert not app._route_combat_enabled()
+    with pytest.raises(ValueError, match='布尔值'):
+        config.extract_combat = 'False'
+    config.data.update(mode='extract', extract_combat=1)
+    with pytest.raises(ValueError, match='撤离途中遇敌应战'):
+        config.validate()
+
+
 def test_run_and_extract_modes_keep_their_predicates():
     config = BagelConfig(99, 'one_dragon')
     config.data['mode'] = 'run'
@@ -595,6 +767,28 @@ def test_combat_only_allows_support_kit_in_normal_difficulty():
         config.validate()
     # 校验通过的最小配置
     _combat_config().validate()
+
+
+def test_run_combat_ignores_passing_enemies_and_rechecks_a_blocked_box(walker_scene):
+    walker = walker_scene.walker
+    _ready_for_fight(walker_scene)
+    walker.combat_at_container_only = True
+    walker.routes = [BagelRoute('r', '测试', 's', points=[
+        BagelRoutePoint(0, 0, '测试层', BEACON), BagelRoutePoint(10, 0, '测试层', 'box')
+    ])]
+    walker.route_index = walker.cursor = 0
+    walker.press_f_taps = 1
+    assert walker._check_encounter() is None
+    walker._enter_point(0, 1)
+    assert walker._debug_counter == ('路点', 2, 2)
+    assert walker._check_encounter() is None
+    walker.combat.seen.assert_not_called()
+    walker.box_reapproach_count = 1
+    walker.combat.fight.return_value = 'cleared'
+    assert walker._check_encounter().status == '战斗结束，重新定位'
+    assert walker.cursor == 1 and walker._relocating_after_combat
+    assert walker.box_reapproach_count == 0
+    walker.combat.fight.assert_called_once_with(walker, walker._game_in_foreground, budget=None)
 
 
 def test_preset_guard_only_engages_on_final_leg(walker_scene):

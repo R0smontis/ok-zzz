@@ -7,6 +7,21 @@ scenes:
   - triggers: ["闪避识别-黄光"]
     interval: 0.5
     handlers:
+      # 共享的支援模板对青衣、菲欧妮等只设置状态。事件模式直接执行对应防御动作。
+      - states: "[前台-青衣]"
+        operations: &dodge_counter
+          - op_name: "按键-闪避"
+          - op_name: "等待秒数"
+            data: ["0.2"]
+          - op_name: "按键-普通攻击"
+      - states: >-
+          [前台-菲欧妮]
+          | ([前台-仪玄] & [仪玄-术法值]{0, 119} & [仪玄-特殊技可用])
+          | ([前台-普罗米娅] & [普罗米娅-特殊技可用])
+          | ([前台-叶瞬光] & [叶瞬光-明心境]{0,0})
+          | ([前台-佩洛伊斯] & [佩洛伊斯-特殊技可用])
+        operations:
+          - op_name: "按键-特殊攻击"
       - states: ""
         sub_handlers:
         - state_template: "支援攻击模板-特殊情况"  # 特殊情况
@@ -19,10 +34,9 @@ scenes:
   - triggers: ["闪避识别-红光", "闪避识别-声音"]
     interval: 0.5
     handlers:
-      - states: ""
-        sub_handlers:
-          # 一般情况下里面都是直接设置红光闪避状态，不要在里面写闪A动作，因为同一个触发器无法打断本触发器，可能导致闪A中无法闪A
-          - state_template: "闪A模板-全角色"
+      - states: "[闪避识别-红光] | [闪避识别-声音]"
+        # 常驻助手只调度预警事件，不能依赖普通攻击循环消费状态。
+        operations: *dodge_counter
   - triggers: []
     priority: 9
     interval: 0.02

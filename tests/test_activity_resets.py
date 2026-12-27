@@ -65,6 +65,23 @@ def test_hollow_reset_preserves_the_other_period(record_type, flags, period):
         assert getattr(restored, flag) is (period == 'today')
 
 
+@pytest.mark.parametrize('previous', [0, 1, 19])
+def test_hdd_completed_after_refresh_keeps_first_clear_and_respects_limit(previous):
+    config = Obj(daily_plan_times=1)
+    record = LifeOnLineRunRecord(config, 2)
+    record.dt = '20010101'
+    record.update('dt', record.dt)
+    record.daily_run_times = previous
+    record.add_times()
+    record.check_and_update_status()
+    assert record.is_finished_by_times()
+    restored = LifeOnLineRunRecord(config, 2)
+    assert restored.dt == record.get_current_dt()
+    assert restored.daily_run_times == 1
+    restored.add_times()
+    assert LifeOnLineRunRecord(config, 2).daily_run_times == 2
+
+
 def test_daily_records_reset_their_own_counters():
     life = LifeOnLineRunRecord(None, 2)
     life.daily_run_times = 9

@@ -280,7 +280,11 @@ class CommissionAssistantApp(ZApplication):
             self._story.reset()
             return result
 
-        settings = (self.config.story_mode, self.config.dialog_option, self.config.dialog_click_interval)
+        def story_settings():
+            return (self.config.story_mode, self.config.dialog_option, self.config.dialog_click_interval,
+                    getattr(self.config, 'dialog_gamepad_only', False))
+
+        settings = story_settings()
         if settings != self._story_settings:
             self._story.reset()
             self._story_settings = settings
@@ -296,13 +300,12 @@ class CommissionAssistantApp(ZApplication):
         def input_allowed():
             return (controller is self.ctx.controller and self.run_mode == 0
                     and self.ctx.run_context.is_context_running
-                    and settings == (self.config.story_mode, self.config.dialog_option,
-                                     self.config.dialog_click_interval)
+                    and settings == story_settings()
                     and time.time() - self.last_screenshot_time <= .5
                     and execution_input_allowed())
 
         completed = send_story_action(self.ctx, self.last_screenshot, action, expected_hwnd=hwnd,
-                                      input_allowed=input_allowed)
+                                      input_allowed=input_allowed, gamepad_only=settings[3])
         self._story.feedback(action, completed)
         return self.round_wait(action.text if completed else f'等待执行：{action.text}', wait=.1)
 

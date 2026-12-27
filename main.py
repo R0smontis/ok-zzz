@@ -31,6 +31,12 @@ if __name__ == '__main__':
     from src.runtime.performance_policy import configure_native_threads
     configure_native_threads()
     from src.runtime.startup import ensure_output_streams, prepare_runtime_directory, prepare_source_directory
+    if '--live-client' in sys.argv:
+        from src.runtime.startup import prepare_client_directory
+        from src.live.client import run
+        arguments = list(sys.argv[1:])
+        arguments.remove('--live-client')
+        raise SystemExit(run(arguments, default_root=prepare_client_directory()))
     prepare_runtime_directory()
     prepare_source_directory()
     check_output = None
@@ -39,14 +45,15 @@ if __name__ == '__main__':
         if index + 1 < len(sys.argv):
             check_output = sys.argv[index + 1]
     ensure_output_streams(check_output)
-    if '--live-client' in sys.argv:
-        from src.live.client import run
-        arguments = list(sys.argv[1:])
-        arguments.remove('--live-client')
-        raise SystemExit(run(arguments))
-    elif '--check-package' in sys.argv:
-        from src.diagnostics.package_check import run_package_check
-        raise SystemExit(run_package_check())
+    if '--check-package' in sys.argv:
+        try:
+            from src.diagnostics.package_check import run_package_check
+            raise SystemExit(run_package_check())
+        except Exception:
+            # The windowed bootloader would otherwise wait for a dialog dismissal.
+            import traceback
+            traceback.print_exc()
+            raise SystemExit(1)
     else:
         desktop = '--headless' not in sys.argv and '--task' not in sys.argv
         if desktop:

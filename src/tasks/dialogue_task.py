@@ -24,7 +24,7 @@ class AutoDialogueTriggerTask(ZzzBaseTask, TriggerTask):
         self.trigger_interval = 0.1
         self.default_config.update({
             '_enabled': False, '剧情模式': StoryMode.SKIP.value.value, '对话选项': '最后一个',
-            '识别间隔秒': 0.1, '对话点击间隔秒': 0.5,
+            '识别间隔秒': 0.1, '对话点击间隔秒': 0.5, '对话仅用手柄': False,
         })
         self.config_type.update({
             '剧情模式': {'type': 'drop_down', 'options': [mode.value.value for mode in StoryMode]},
@@ -41,6 +41,7 @@ class AutoDialogueTriggerTask(ZzzBaseTask, TriggerTask):
         self._story = None
         self._story_ctx = None
         self._story_settings = None
+        self._pad_retry_at = 0.
 
     def validate_config(self, key, value):
         error = super().validate_config(key, value)
@@ -67,6 +68,7 @@ class AutoDialogueTriggerTask(ZzzBaseTask, TriggerTask):
         self._story = None
         self._story_ctx = None
         self._story_settings = None
+        self._pad_retry_at = 0.
         self.info['助手状态'] = '等待对话'
 
     def enable(self):
@@ -112,7 +114,8 @@ class AutoDialogueTriggerTask(ZzzBaseTask, TriggerTask):
         return self.enabled and not self._combat_blocked() and super().should_trigger()
 
     def _settings(self):
-        return tuple(self.config[key] for key in ('剧情模式', '对话选项', '对话点击间隔秒'))
+        return (self.config['剧情模式'], self.config['对话选项'], self.config['对话点击间隔秒'],
+                self.config.get('对话仅用手柄', False))
 
     def _combat_blocked(self):
         if not any(isinstance(task, AutoCombatTask) and task.combat_active for task in self.get_tasks()):
@@ -139,6 +142,28 @@ class AutoDialogueTriggerTask(ZzzBaseTask, TriggerTask):
             return True
         return False
 
+    def _prepare_gamepad(self, ctx):
+        from src.controls.interaction import background_mode_selected
+        if not background_mode_selected():
+            self.info['助手状态'] = '仅用手柄需要开启后台模式'
+            return False
+        if ctx.controller.background_mode:
+            return True
+        if time.monotonic() < self._pad_retry_at:
+            return False
+        # 常驻助手可能是启动后的第一个任务。窗口初始化只绑定截图，不会建立手柄连接。
+        self._pad_retry_at = time.monotonic() + 3
+        try:
+            ctx.init_controller(activate=False, sync_input=True)
+        except RuntimeError as error:
+            self.info['助手状态'] = str(error)
+            return False
+        if not ctx.controller.background_mode:
+            self.info['助手状态'] = '等待后台手柄'
+            return False
+        self._pad_retry_at = 0.
+        return True
+
     def run(self):
         if not self.enabled or self._combat_blocked():
             return
@@ -163,13 +188,17 @@ class AutoDialogueTriggerTask(ZzzBaseTask, TriggerTask):
             if self._blocked(ctx):
                 story.reset()
                 return
-            controller = ctx.controller
-            hwnd = controller.game_win.get_hwnd()
             generation = self._generation
             settings = self._settings()
             if settings != self._story_settings:
                 story.reset()
                 self._story_settings = settings
+                self._pad_retry_at = 0.
+            if settings[3] and not self._prepare_gamepad(ctx):
+                story.reset()
+                return
+            controller = ctx.controller
+            hwnd = controller.game_win.get_hwnd()
         captured_at = time.monotonic()
         raw_frame = self.frame
         frame = controller.normalize_frame(raw_frame)
@@ -192,6 +221,10 @@ class AutoDialogueTriggerTask(ZzzBaseTask, TriggerTask):
                     or settings != self._settings() or self._blocked(ctx)
                     or not execution_input_allowed()):
                 return False
+            if settings[3]:
+                from src.controls.interaction import background_mode_selected
+                if not background_mode_selected() or not controller.background_mode:
+                    return False
             if time.monotonic() - captured_at > self.MAX_RESULT_AGE:
                 self.info['助手状态'] = '识别结果过期，等待新画面'
                 return False
@@ -205,7 +238,7 @@ class AutoDialogueTriggerTask(ZzzBaseTask, TriggerTask):
                 self.info['助手状态'] = story.status
                 return
             completed = send_story_action(ctx, frame, action, expected_hwnd=hwnd,
-                                          input_allowed=input_allowed)
+                                          input_allowed=input_allowed, gamepad_only=settings[3])
             story.feedback(action, completed)
             if completed:
                 self.info['助手状态'] = action.text

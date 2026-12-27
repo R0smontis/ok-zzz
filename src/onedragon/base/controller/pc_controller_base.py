@@ -185,15 +185,16 @@ class PcControllerBase(ControllerBase):
             self.btn_controller.reset()
         self.btn_controller = self.keyboard_controller
 
-    def btn_tap(self, key: str) -> None:
+    def btn_tap(self, key: str) -> bool | None:
         """按键（tap）。后台模式下先发 WM_ACTIVATE 再确保手柄输入模式。"""
         if not execution_input_allowed():
             return False
         if self.background_mode:
             if not self._send_activate():
                 return False
-            self._ensure_gamepad_mode()
-        self.btn_controller.tap(key)
+            if self._ensure_gamepad_mode() is False:
+                return False
+        return self.btn_controller.tap(key)
 
     def btn_press(self, key: str, press_time: float | None = None) -> bool | None:
         """按住键。后台模式下先发 WM_ACTIVATE 再确保手柄输入模式。"""
@@ -204,15 +205,17 @@ class PcControllerBase(ControllerBase):
                 return self._press_login_button(key, press_time)
             if not self._send_activate():
                 return False
-            self._ensure_gamepad_mode()
-        self.btn_controller.press(key, press_time)
+            if self._ensure_gamepad_mode() is False:
+                return False
+        return self.btn_controller.press(key, press_time)
 
     def _press_login_button(self, key: str, press_time: float) -> bool:
         """登录期间只对最初绑定的有效游戏窗口发送手柄确认。"""
         hwnd = self.window_input.target()
         if not hwnd or hwnd != background_login.get() or not execution_input_allowed():
             return False
-        self.btn_controller.press(key, press_time)
+        if self.btn_controller.press(key, press_time) is False:
+            return False
         self._game_input_mode = 'gamepad'
         return self.window_input.target() == hwnd
 
@@ -328,7 +331,7 @@ class PcControllerBase(ControllerBase):
         """不再假定游戏处于手柄模式：下一次手柄输入前先切换输入设备。"""
         self._game_input_mode = 'unknown'
 
-    def _ensure_gamepad_mode(self) -> None:
+    def _ensure_gamepad_mode(self) -> bool | None:
         """确保游戏处于手柄输入模式。
 
         键鼠模式下游戏收到的第一个手柄按键只用于切换输入设备，按键本身不生效
@@ -337,10 +340,18 @@ class PcControllerBase(ControllerBase):
         """
         if self._game_input_mode == 'gamepad':
             return
+        guard = getattr(self.btn_controller, 'focus_guard', None)
+        epoch = guard.interruptions if guard is not None else None
         up, down = self._get_switch_gamepad_keys()
-        self.btn_controller.press(up, press_time=self.GAMEPAD_SWITCH_NUDGE_SECONDS)
-        self.btn_controller.press(down, press_time=self.GAMEPAD_SWITCH_NUDGE_SECONDS)
+        if self.btn_controller.press(up, press_time=self.GAMEPAD_SWITCH_NUDGE_SECONDS) is False:
+            return False
+        if guard is not None and guard.interruptions != epoch:
+            return False
+        if self.btn_controller.press(down, press_time=self.GAMEPAD_SWITCH_NUDGE_SECONDS) is False:
+            return False
         time.sleep(self.GAMEPAD_SWITCH_SETTLE_SECONDS)
+        if guard is not None and guard.interruptions != epoch:
+            return False
         self._game_input_mode = 'gamepad'
 
     def _get_switch_gamepad_keys(self) -> tuple[str, str]:
@@ -442,14 +453,13 @@ class PcControllerBase(ControllerBase):
 
         if not self._send_activate():
             return False
-        self._ensure_gamepad_mode()
+        if self._ensure_gamepad_mode() is False:
+            return False
 
         try:
             if len(raw_keys) == 1:
-                self.btn_controller.tap(raw_keys[0])
-            else:
-                self.btn_controller.tap_combo(raw_keys)
-            return True
+                return self.btn_controller.tap(raw_keys[0]) is not False
+            return self.btn_controller.tap_combo(raw_keys) is not False
         except KeyError:
             log.error(f'后台模式: 动作 {gamepad_key} 包含未注册手柄键 {raw_keys}', exc_info=True)
             return False

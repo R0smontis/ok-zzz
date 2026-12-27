@@ -132,3 +132,27 @@ class ShiyuDefenseConfig(ApplicationConfig):
     @critical_max_node_idx.setter
     def critical_max_node_idx(self, value: int) -> None:
         self.update('critical_max_node_idx', value)
+
+    @property
+    def critical_team_1(self) -> int:
+        return self.get('critical_team_1', 1)
+
+    @critical_team_1.setter
+    def critical_team_1(self, value: int) -> None:
+        self.update('critical_team_1', value)
+
+    @property
+    def critical_team_2(self) -> int:
+        return self.get('critical_team_2', 2)
+
+    @critical_team_2.setter
+    def critical_team_2(self, value: int) -> None:
+        self.update('critical_team_2', value)
+
+    @property
+    def critical_team_3(self) -> int:
+        return self.get('critical_team_3', 3)
+
+    @critical_team_3.setter
+    def critical_team_3(self, value: int) -> None:
+        self.update('critical_team_3', value)

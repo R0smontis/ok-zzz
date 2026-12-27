@@ -7,6 +7,7 @@ from urllib.request import Request
 from urllib.error import HTTPError
 
 import pytest
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication
 
 from src.live.service import LiveDebugService, LiveError
@@ -139,6 +140,27 @@ def test_release_cancels_running_and_queued_inputs(live):
     assert len(game.inputs) == 1 and not service.owned
     assert not service.job(first['id'])['result']['delivered']
     assert service.job(second['id'])['state'] == 'cancelled'
+
+
+def test_one_shot_release_preserves_read_only_requests_and_cancels_queued_input(live):
+    service, client, game = live
+    frame = service.status()['frame']
+    queued = []
+    action = dict(op='action_once', action='move_w', duration=.01, hwnd=101, frame_id=frame['id'])
+
+    def during_input(command, cancel):
+        queued.append(service.submit(dict(op='analyze', frame_id=frame['id'])))
+        queued.append(service.submit(action))
+        return True
+
+    game.input = Mock(side_effect=during_input)
+    assert client.command(action)['result']['delivered']
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and service.job(queued[1]['id'])['state'] == 'queued':
+        time.sleep(.01)
+    assert service.job(queued[0]['id'])['state'] == 'done'
+    assert service.job(queued[1]['id'])['state'] == 'cancelled'
+    assert game.input.call_count == 1 and not service.owned
 
 
 def test_read_only_analysis_and_event_ring(live):
@@ -391,8 +413,9 @@ def test_live_panel_preserves_monitor_start_error(tmp_path, monkeypatch):
         assert panel.start_button.isEnabled()
         assert not panel.stop_button.isEnabled()
     finally:
+        # These tests drive Qt without exec(). Dispose only the panel we own.
         panel.deleteLater()
-        qt.processEvents()
+        qt.sendPostedEvents(panel, QEvent.DeferredDelete)
 
 
 def test_readonly_battle_context_stops_without_controller():
@@ -467,7 +490,7 @@ def test_live_panel_controls_without_game(tmp_path, monkeypatch):
         service.stop()
         panel.timer.stop()
         panel.deleteLater()
-        qt.processEvents()
+        qt.sendPostedEvents(panel, QEvent.DeferredDelete)
 
 
 def test_hidden_preview_resumes_latest_frame_without_stopping_monitor(live):
@@ -507,7 +530,7 @@ def test_hidden_preview_resumes_latest_frame_without_stopping_monitor(live):
     finally:
         panel.close()
         panel.deleteLater()
-        qt.processEvents()
+        qt.sendPostedEvents(panel, QEvent.DeferredDelete)
 
 
 def test_publish_resizes_without_blocking_events(live, monkeypatch):
@@ -547,7 +570,8 @@ def test_publish_strided_bgra_frame_matches_contiguous_resize(tmp_path):
     assert np.array_equal(service.frame()['image'], expected)
 
 
-def test_dry_run_stops_before_named_node_without_running_it():
+@pytest.mark.parametrize('stop, expected', [('入口', []), ('拆解确认', ['入口'])])
+def test_dry_run_stops_before_named_node_without_running_it(stop, expected):
     from types import SimpleNamespace
     from onedragon.base.operation import dry_run
     from onedragon.base.operation.operation import Operation
@@ -572,18 +596,62 @@ def test_dry_run_stops_before_named_node_without_running_it():
                                   stop_running=stopped, event_bus=Mock())
     ctx = SimpleNamespace(run_context=run_context, unlisten_all_event=Mock(), controller=None,
                           is_game_window_ready=True)
-    op = Probe(ctx, op_name='演练')
+    op = Probe(ctx, op_name='演练', need_check_game_win=False)
     op.screenshot = lambda: None
-    dry_run.set_stop_before(['拆解确认'])
+    dry_run.set_stop_before([stop])
     try:
         result = op.execute()
     finally:
         hits = dry_run.hits()
         dry_run.set_stop_before(())
-    assert ran == ['入口']
-    assert not result.success and '拆解确认' in result.status
+    assert ran == expected
+    assert not result.success and stop in result.status
     stopped.assert_called_once()
-    assert hits == [{'operation': '演练', 'node': '拆解确认'}]
+    assert hits == [{'operation': '演练', 'node': stop}]
+
+
+def test_action_breakpoint_records_before_notifying_stop():
+    from types import SimpleNamespace
+    from onedragon.base.operation import dry_run
+    seen = []
+    run = SimpleNamespace(stop_running=lambda: seen.extend(dry_run.hits()))
+    op = SimpleNamespace(op_name='制造', ctx=SimpleNamespace(run_context=run))
+    dry_run.set_stop_before(['随便观-开始制造'])
+    try:
+        assert not dry_run.checkpoint(op, '随便观-派遣')
+        assert dry_run.checkpoint(op, '随便观-开始制造')
+        assert seen == [{'operation': '制造', 'node': '随便观-开始制造'}]
+        dry_run.end_run()
+        assert not dry_run.checkpoint(op, '随便观-开始制造')
+        assert dry_run.hits() == seen
+    finally:
+        dry_run.set_stop_before(())
+
+
+def test_failed_start_does_not_leave_breakpoint(tmp_path):
+    from onedragon.base.operation import dry_run
+    game = SubstituteGame()
+    game.task = Mock(side_effect=ValueError('不存在的任务'))
+    service = LiveDebugService(game, tmp_path)
+    with pytest.raises(ValueError, match='不存在的任务'):
+        service._execute(dict(op='task_start', task='App_X', stop_before=['出战']), 0)
+    assert not dry_run.stop_before()
+
+
+def test_busy_task_preserves_existing_breakpoint(tmp_path):
+    from onedragon.base.operation import dry_run
+    game = SubstituteGame()
+    game.snapshot = lambda: {'current_task': 'App_X'}
+    game.task = Mock()
+    service = LiveDebugService(game, tmp_path)
+    dry_run.set_stop_before(['出战'])
+    try:
+        with pytest.raises(LiveError, match='已有任务'):
+            service._execute(dict(op='task_start', task='App_Y'), 0)
+        game.task.assert_not_called()
+        assert dry_run.stop_before() == {'出战'}
+    finally:
+        dry_run.set_stop_before(())
 
 
 def test_dry_run_gate_does_not_leak_into_next_normal_run():
@@ -647,6 +715,14 @@ def test_single_application_id_is_only_accepted_on_task_start(tmp_path):
                             service.generation) == {'task': 'OneDragonDailyTask', 'action': 'start', 'app': 'scratch_card'}
 
 
+def test_diagonal_gamepad_command_preserves_key_order():
+    from src.live.runtime import GameRuntime
+    from src.live.service import pad_combo, supported_action
+    assert supported_action(GameRuntime, 'pad_ls_up+ls_right')
+    assert pad_combo('pad_ls_up+ls_right', GameRuntime.PAD_BUTTONS) == ['ls_up', 'ls_right']
+    assert not supported_action(GameRuntime, 'pad_ls_up+unknown')
+
+
 class _FakeLeasePad:
     pad = object()
     combo_press_time = .05
@@ -705,12 +781,91 @@ def test_gamepad_lease_restores_the_account_controller_mode():
     assert controller.gamepad_action_keys is None
 
 
+@pytest.mark.parametrize('busy', ['run', 'active', 'queue', 'battle', 'assistant'])
+def test_idle_only_pad_rejects_a_busy_game_without_disabling_anything(monkeypatch, busy):
+    from src.live import runtime as mod
+    from src.controls import window_input
+    from onedragon.base.controller.input_guard import debug_control_owned
+    runtime, context, controller = _lease_runtime()
+    context.run_context = SimpleNamespace(is_context_stop=busy != 'run', stop_running=Mock())
+    context._auto_battle_context = SimpleNamespace(auto_op=SimpleNamespace(is_running=busy == 'battle'))
+    runtime.app.context = context
+    runtime.service = SimpleNamespace(stop_event=threading.Event())
+    runtime.target = lambda: {'hwnd': 101}
+    runtime.gui = SimpleNamespace(call=lambda fn: fn())
+    task = Mock(enabled=busy in ('queue', 'assistant'), recording_controls=False)
+    exe = Mock(current_task=task if busy == 'active' else None)
+    exe.get_all_tasks.return_value = [task]
+    monkeypatch.setattr(mod, 'og', SimpleNamespace(executor=exe))
+    monkeypatch.setattr(window_input, 'input_blocked_by_elevation', lambda hwnd: False)
+    with pytest.raises(LiveError, match='空闲'):
+        runtime.acquire('gamepad', idle_only=True)
+    assert controller.xbox_controller is None and not debug_control_owned.is_set()
+    task.disable.assert_not_called()
+    exe.pause.assert_not_called()
+    context.run_context.stop_running.assert_not_called()
+
+
 def test_release_keeps_a_controller_the_task_already_switched():
     runtime, context, controller = _lease_runtime()
     runtime._acquire_gamepad(context)
     controller.btn_controller = controller.keyboard  # 任务自行切回前台模式
     runtime.release()
     assert controller.action_keys == {'dodge': 'xbox_b'}  # 不覆盖任务当前的模式
+
+
+@pytest.mark.parametrize('action,expected', [
+    ('confirm', ['ds4_cross']), ('menu', ['ds4_options']), ('turn_up', ['ds4_rs_up']),
+    ('map', ['ds4_touchpad']), ('pad_back', ['ds4_share']),
+    ('compendium', ['ds4_l2', 'ds4_cross']), ('pad_ls_up+ls_right', ['ds4_ls_up', 'ds4_ls_right']),
+    ('pad_lb+x', ['ds4_l1', 'ds4_square']), ('move_w', ['ds4_ls_up']),
+])
+def test_debug_reuses_configured_ds4_and_maps_every_button(monkeypatch, action, expected):
+    from src.controls import window_input
+    from onedragon.base.controller.pc_game_window import PcGameWindow
+    runtime, context, controller = _lease_runtime()
+    runtime.target = lambda: dict(hwnd=101, geometry=(0, 0, 1920, 1080))
+    runtime._stop_automation = lambda: context
+    runtime.gui = SimpleNamespace(call=lambda call: call())
+    runtime.app.sync_game_hotkeys = Mock()
+    pad = controller.ds4_controller = Mock(combo_press_time=.001, focus_guard=None)
+    context.game_config = SimpleNamespace(
+        background_gamepad_type='ds4', get_action_keys=Mock(return_value={'move_w': 'ds4_ls_up'}),
+        get_gamepad_action_keys=Mock(return_value={
+            'minimap': ['ds4_touchpad'], 'map': ['ds4_dpad_right'],
+            'menu': ['ds4_options'], 'compendium': ['ds4_l2', 'ds4_cross']}))
+    monkeypatch.setattr(window_input, 'input_blocked_by_elevation', lambda hwnd: False)
+    monkeypatch.setattr(window_input, 'WindowMessageInput', Mock())
+    monkeypatch.setattr(PcGameWindow, 'init_win', lambda self: None)
+    result = runtime.acquire('gamepad')
+    try:
+        assert runtime.pad is pad and controller.xbox_controller is None
+        assert result['gamepad_type'] == 'ds4'
+        context.game_config.get_action_keys.assert_called_once_with('ds4')
+        context.game_config.get_gamepad_action_keys.assert_called_once_with('ds4')
+        assert runtime.input(dict(op='action', action=action, duration=.001), threading.Event())
+        assert [c.args[0] for c in pad.press.call_args_list] == expected
+        assert [c.args[0] for c in pad.release.call_args_list] == expected[::-1]
+    finally:
+        runtime.release()
+    assert controller.btn_controller is controller.keyboard
+    pad.reset.assert_called_once_with()
+
+
+def test_first_ds4_lease_restores_the_original_controller():
+    runtime, context, controller = _lease_runtime()
+    context.game_config = SimpleNamespace(background_gamepad_type='ds4')
+    controller.ds4_controller = None
+
+    def enable_ds4():
+        controller.btn_controller = controller.ds4_controller = _FakeLeasePad()
+        controller.action_keys = {'dodge': 'ds4_circle'}
+
+    controller.enable_ds4 = enable_ds4
+    pad = runtime._acquire_gamepad(context)
+    assert pad is controller.ds4_controller and controller.xbox_controller is None
+    runtime.release()
+    assert controller.btn_controller is controller.keyboard and controller.action_keys == {'dodge': 'shift'}
 
 
 @pytest.fixture
@@ -736,7 +891,7 @@ def opt_in_panel(tmp_path, monkeypatch):
     yield build, starts, tmp_path/'debug/live'
     for panel in panels:
         panel.deleteLater()
-    qt.processEvents()
+        qt.sendPostedEvents(panel, QEvent.DeferredDelete)
 
 
 def test_live_debug_is_off_until_requested(opt_in_panel):
@@ -831,6 +986,7 @@ def test_client_enable_reports_and_cleans_up_when_no_app_answers(tmp_path):
 
 def test_save_frame_keeps_the_status_frame_when_capture_advances(tmp_path, monkeypatch):
     client = LiveClient.__new__(LiveClient)
+    client.session = tmp_path/'session.json'
     frames = {42: b'frame-42', 43: b'frame-43'}
     current_id = 42
 
@@ -860,6 +1016,7 @@ def test_save_frame_keeps_the_status_frame_when_capture_advances(tmp_path, monke
 ])
 def test_save_frame_does_not_write_output_without_a_matching_frame(tmp_path, frame, error):
     client = LiveClient.__new__(LiveClient)
+    client.session = tmp_path/'session.json'
     client.request = Mock(side_effect=[{'frame': frame}, (b'other-frame', {'X-Frame-Id': '43'})])
     destination = tmp_path/'frame.png'
 
@@ -934,6 +1091,39 @@ def test_live_preview_rejects_frozen_capture_and_stops_inputs(monkeypatch):
     assert recovered[0] is current[0]
     assert recorder.call_count == 2
     assert preview.observe.call_count == 2
+
+
+@pytest.mark.parametrize('when,action,expected_count', [
+    ('before', 'move_w', 0), ('report', 'move_w', 1),
+    ('hold', 'move_w', 1), ('second', 'pad_ls_up+ls_right', 1)])
+def test_interrupted_gamepad_input_distinguishes_partial_hold_from_refusal(when, action, expected_count):
+    from src.live.runtime import GameRuntime
+    runtime = GameRuntime(SimpleNamespace(), None)
+    runtime.window_input = Mock()
+    runtime.control_target = dict(hwnd=101)
+    runtime.control_target_valid = Mock(return_value=True)
+    runtime.keys = {'move_w': 'xbox_ls_up'}
+    guard = SimpleNamespace(interruptions=0)
+    pad = runtime.pad = Mock(focus_guard=guard, pressed_reports=0)
+    cancel = threading.Event()
+
+    def press(key):
+        if when == 'report':
+            pad.pressed_reports += 1
+            return False
+        if when == 'hold':
+            guard.interruptions += 1
+        return when != 'before' and key != 'xbox_ls_right'
+
+    pad.press.side_effect = press
+    result = runtime.input(dict(op='action', action=action, duration=.1), cancel)
+    assert not result and pad.release.call_count == expected_count
+    if expected_count:
+        assert result.pressed_count == expected_count
+        assert result.requested_count == (2 if when == 'second' else 1)
+        pad.release.assert_called_once_with('xbox_ls_up')
+    else:
+        assert result is False
 
 
 def test_analyze_uses_the_frames_source_size_for_hud_alignment(ctx, monkeypatch):

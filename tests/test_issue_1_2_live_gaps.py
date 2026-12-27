@@ -6,8 +6,10 @@ needs the title.
 #2 录像店营业 filled 「未核验宣传员选择页」 while the business page showed 经营状况/无人咨询 and
 video tabs but the bottom-right button read only numbers.
 """
+from pathlib import Path
 from types import SimpleNamespace
 
+import cv2
 import pytest
 
 from onedragon.base.geometry.rectangle import Rect
@@ -21,8 +23,9 @@ def _op(rows):
     presses, drags = [], []
 
     def get_rows(image=None, rect=None, **kwargs):
-        return [SimpleNamespace(data=text) for text in rows
-                if rect is None or rect is not None]
+        return [SimpleNamespace(data=text) if isinstance(text, str) else text for text in rows
+                if rect is None or isinstance(text, str) or (
+                    rect.x1 <= text.center.x < rect.x2 and rect.y1 <= text.center.y < rect.y2)]
 
     app = SimpleNamespace(
         claim_reward=False, last_screenshot=None,
@@ -61,6 +64,17 @@ def test_trigrams_swipe_is_bounded_and_uses_the_real_gesture(monkeypatch):
     assert op.drags[0]['start'].x == 1820 and op.drags[0]['end'].y == 980
 
 
+def _trigrams_result(page, rows):
+    path = Path(__file__).parent / 'fixtures/signin' / f'trigram-{page}.jpg'
+    screen = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
+    labels = {
+        'reward': [('获得', 960, 421), ('12888', 960, 595), ('丁尼', 962, 625), ('确认', 976, 727)],
+        'fortune': [('解卦', 804, 964), ('确认', 1144, 964), ('分享', 1849, 959)],
+    }
+    rows[:] = [SimpleNamespace(data=t, center=Rect(x, y, x, y).center) for t, x, y in labels[page]]
+    return screen
+
+
 def test_trigrams_first_reward_waits_through_progress_and_both_confirmations(monkeypatch):
     rows = ['卦象集录', '占卜']
     op = _op(rows)
@@ -72,9 +86,9 @@ def test_trigrams_first_reward_waits_through_progress_and_both_confirmations(mon
     assert op.presses == ['a'] and not op.drags and not op.claim_reward
     rows[:] = []
     assert signin.trigrams_step(op, None).result == R.RETRY
-    for words in (['获得', '60', '菲林', '确认'], ['解卦', '确认', '分享']):
-        rows[:] = words
-        assert signin.trigrams_step(op, None).result == R.WAIT
+    for page in ('reward', 'fortune'):
+        screen = _trigrams_result(page, rows)
+        assert signin.trigrams_step(op, screen).result == R.WAIT
     rows[:] = ['卦象集录', '占卜']
     assert signin.trigrams_step(op, None).result == R.SUCCESS
     assert op.presses == ['a', 'a', 'a']
@@ -89,14 +103,40 @@ def test_trigrams_stalled_gamepad_progress_does_not_claim_reward():
 
 
 def test_trigrams_confirm_finishes_without_a_second_press(monkeypatch):
-    monkeypatch.setattr(signin, 'pad', lambda *a, **kw: None)
-    rows = ['确认', '卦象集录']
+    rows = []
     op = _op(rows)
-    assert signin.trigrams_step(op, None).status == '手柄确认卦象结果'
+    monkeypatch.setattr(signin, 'pad', lambda ctx, button: op.presses.append(button))
+    screen = _trigrams_result('fortune', rows)
+    assert signin.trigrams_step(op, screen).status == '手柄确认卦象结果'
     rows.clear()
     rows.append('卦象集录')
-    op.claim_reward = True
-    assert signin.trigrams_step(op, None).result == R.SUCCESS
+    assert op.claim_reward and signin.trigrams_step(op, None).result == R.SUCCESS
+    assert op.presses == ['a']
+
+
+@pytest.mark.parametrize('page,change', [
+    ('reward', 'other'), ('reward', 'focus'), ('reward', 'ambiguous'), ('fortune', 'button'),
+    ('fortune', 'no_share'), ('fortune', 'off_center'), ('fortune', 'ambiguous'),
+])
+def test_trigrams_unverified_confirmation_keeps_hands_off(monkeypatch, page, change):
+    rows = []
+    op = _op(rows)
+    monkeypatch.setattr(signin, 'pad', lambda ctx, button: op.presses.append(button))
+    screen = _trigrams_result(page, rows)
+    if change == 'other':
+        rows[0].data = '卦象集录'
+    elif change == 'focus':
+        screen[680:770, 750:1180] = 0
+    elif change == 'ambiguous':
+        rows.append(SimpleNamespace(data='确认', center=Rect(830, 731, 830, 731).center))
+    elif change == 'button':
+        screen[930:990, 990:1040] = 0
+    elif change == 'off_center':
+        rows[1].center = Rect(1840, 964, 1840, 964).center
+    else:
+        rows.pop()
+    assert signin.trigrams_step(op, screen).result == R.RETRY
+    assert not op.claim_reward and not op.presses
 
 
 @pytest.fixture

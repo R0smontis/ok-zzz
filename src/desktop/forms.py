@@ -45,6 +45,8 @@ def fields(owner, values):
                     choices=[{'value': x, 'label': str(labels.get(x) or LABELS.get(x, x))}
                              for x in options if isinstance(x, (str, int, float))],
                     conditions=[dict(value=x, keys=keys) for x, keys in (schema.get('sub_configs') or {}).items()])
+        if type(default) is int:
+            item.update({k: schema[k] for k in ('min', 'max') if type(schema.get(k)) is int})
         if item['type'] == 'bagel_clean_steps':
             from zzz_od.application.bagel.defs import CLEAN_TYPES, CLEAN_QUALITIES
             item.update(types=CLEAN_TYPES, qualities=CLEAN_QUALITIES)

@@ -8,6 +8,31 @@ from unittest.mock import Mock
 import pytest
 
 
+@pytest.mark.parametrize('failure', [False, True])
+def test_package_check_exits_with_log_instead_of_error_dialog(tmp_path, monkeypatch, failure):
+    import runpy
+    from src.runtime import performance_policy, startup
+
+    log = tmp_path / 'check.log'
+    check = Mock(return_value=0, side_effect=RuntimeError('self-check failed') if failure else None)
+    monkeypatch.setitem(sys.modules, 'src.diagnostics.package_check', SimpleNamespace(run_package_check=check))
+    monkeypatch.setattr(performance_policy, 'configure_native_threads', lambda: None)
+    monkeypatch.setattr(startup, 'prepare_runtime_directory', lambda: None)
+    monkeypatch.setattr(startup, 'prepare_source_directory', lambda: None)
+    monkeypatch.setattr(sys, 'argv', ['main.py', '--check-package', '--check-package-output', str(log)])
+    monkeypatch.setattr(sys, 'stdout', None)
+    monkeypatch.setattr(sys, 'stderr', None)
+    try:
+        with pytest.raises(SystemExit) as result:
+            runpy.run_path(str(Path(__file__).resolve().parents[1] / 'main.py'), run_name='__main__')
+    finally:
+        if sys.stderr is not None:
+            sys.stderr.close()
+    check.assert_called_once_with()
+    assert result.value.code == int(failure)
+    assert ('RuntimeError: self-check failed' in log.read_text(encoding='utf-8')) == failure
+
+
 
 def test_installed_runtime_preserves_settings_and_refreshes_assets(tmp_path, monkeypatch):
     from src.runtime.startup import prepare_runtime_directory

@@ -9,9 +9,10 @@ import pytest
 
 from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.operation_round_result import OperationRoundResultEnum as R
-from src.navigation.hdd import hdd_state, enter_hdd, choose_chapter
+from src.navigation.hdd import hdd_state, enter_hdd, choose_chapter, fairy_notice_step
 from src.navigation.life_on_line import Cleanup, barrel_x, objective
 from zzz_od.application.life_on_line.life_on_line_app import LifeOnLineApp
+from zzz_od.operation.back_to_normal_world import BackToNormalWorld
 from zzz_od.operation.hdd.enter_hdd_mission import EnterHddMission
 from test_lost_void_background_menus import operation
 
@@ -34,6 +35,17 @@ def test_unverified_battle_does_not_move_or_interact(text):
     assert not op.ctx.controller.mock_calls
 
 
+def test_cleanup_shows_only_the_current_verified_count_during_interruption():
+    op = battle_op('您已清理32/80个侵蚀物资')
+    op.ctx.controller.dodge.return_value = False
+    cleanup = Cleanup()
+    cleanup.step(op, op.last_screenshot)
+    assert op._debug_counter == ('物资', 32, 80)
+    op.ctx.ocr_service.get_ocr_result_list.return_value = []
+    cleanup.step(op, op.last_screenshot)
+    assert op._debug_counter is None
+
+
 def test_cleanup_stalled_battle_requests_pause_and_does_not_count():
     op = battle_op('您已清理58/80个侵蚀物资')
     cleanup = Cleanup()
@@ -48,6 +60,63 @@ def test_cleanup_releases_movement_even_if_attack_fails():
     with pytest.raises(RuntimeError):
         Cleanup().step(op, op.last_screenshot)
     op.ctx.controller.move_w.assert_called_with(release=True)
+
+
+@pytest.mark.parametrize('action', ['move_w', 'dodge', 'normal_attack'])
+def test_interrupted_cleanup_discards_the_rest_of_the_combo(action):
+    op = battle_op('您已清理10/80个侵蚀物资')
+    ctl = op.ctx.controller
+    getattr(ctl, action).return_value = False
+    cleanup = Cleanup()
+    cleanup.step(op, op.last_screenshot)
+    if action == 'move_w':
+        ctl.dodge.assert_not_called()
+    else:
+        ctl.move_w.assert_called_with(release=True)
+    assert cleanup.steps == int(action == 'normal_attack')
+    assert ctl.normal_attack.call_count == int(action == 'normal_attack')
+
+
+def test_interrupted_pause_and_scan_do_not_report_success():
+    op = battle_op('您已清理32/80个侵蚀物资')
+    ctl = op.ctx.controller
+    ctl.btn_press.return_value = False
+    cleanup = Cleanup()
+    cleanup.best, cleanup.stalled = 32, 4
+    assert cleanup.step(op, op.last_screenshot).result == R.RETRY
+    assert cleanup.scans == 0 and cleanup.stalled == 4
+    cleanup.steps = 80
+    assert cleanup.step(op, op.last_screenshot).result == R.RETRY
+    ctl.btn_press.return_value = True
+    assert cleanup.step(op, op.last_screenshot).is_fail
+    ctl.dodge.assert_not_called()
+
+
+def test_interrupted_approach_does_not_claim_forward_motion_or_an_obstacle():
+    op = battle_op('您已清理80/80个侵蚀物资', '17.6m')
+    op.ctx.controller.move_w.return_value = False
+    cleanup = Cleanup()
+    for _ in range(2):
+        assert cleanup.step(op, op.last_screenshot).result == R.RETRY
+    assert cleanup.last_distance is None and cleanup.blocked == 0
+    op.ctx.controller.normal_attack.assert_not_called()
+
+
+def test_interrupted_move_only_resets_retry_when_the_next_frame_is_closer():
+    op = battle_op('您已清理80/80个侵蚀物资', '36.6m')
+    ctl = op.ctx.controller
+    ctl.move_w.return_value = False
+    cleanup = Cleanup()
+    for distance, expected in [('36.6', R.RETRY), ('25.1', R.WAIT), ('25.1', R.RETRY),
+                               ('25.0', R.RETRY), ('27.0', R.RETRY), ('25.1', R.RETRY),
+                               ('13.6', R.WAIT), ('7.0', R.WAIT)]:
+        op.ctx.ocr_service.get_ocr_result_list.return_value[1].data = distance + 'm'
+        assert cleanup.step(op, op.last_screenshot).result == expected
+        assert cleanup.last_distance is None and cleanup.blocked == 0
+    ctl.normal_attack.assert_not_called()
+    ctl.move_w.return_value = True
+    assert cleanup.step(op, op.last_screenshot).result == R.WAIT
+    assert cleanup.last_distance == 7.0 and cleanup.interrupted_distance is None
 
 
 def test_cleanup_continues_after_fifty_steps_when_progressing_and_reverses_if_stuck():
@@ -193,6 +262,92 @@ def test_dialogs_are_not_mistaken_for_hdd_or_pressed(name):
     op.ctx.controller.btn_press.assert_not_called()
 
 
+def test_fairy_return_only_advances_once_per_distinct_page():
+    op = fixture('chapter-dialog', BackToNormalWorld)
+    assert op._back_by_gamepad().result == R.RETRY
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=.12)
+    op.ctx.ocr_service.get_ocr_result_list.return_value[0].data += '错字'
+    assert op._back_by_gamepad().result == R.RETRY
+    assert op.ctx.controller.btn_press.call_count == 1
+    new_page = fixture('chapter-dialog-second', BackToNormalWorld)
+    op.last_screenshot = new_page.last_screenshot
+    op.ctx.ocr_service = new_page.ctx.ocr_service
+    assert op._back_by_gamepad().result == R.RETRY
+    assert op.ctx.controller.btn_press.call_count == 2
+    for _ in range(4):
+        assert op._back_by_gamepad().result == R.RETRY
+    assert op._back_by_gamepad().is_fail
+    assert op.ctx.controller.btn_press.call_count == 2
+
+
+@pytest.mark.parametrize('change', ['choice', 'no_a', 'other_text', 'no_text', 'no_story', 'limit'])
+def test_fairy_return_requires_unambiguous_continue(change):
+    op = fixture('chapter-dialog', BackToNormalWorld)
+    rows = op.ctx.ocr_service.get_ocr_result_list.return_value
+    if change == 'choice':
+        op.last_screenshot[550:585, 1190:1490] = 230
+    elif change == 'no_a':
+        op.last_screenshot[945:1030, 1570:1655] = 0
+    elif change == 'other_text':
+        rows.append(SimpleNamespace(data='接受', center=SimpleNamespace(x=1420, y=710)))
+    elif change == 'no_text':
+        rows.clear()
+    elif change == 'no_story':
+        op.last_screenshot[105:810] = 0
+    else:
+        op._hdd_notice_count = 6
+    result = fairy_notice_step(op, op.last_screenshot)
+    if change == 'no_story':
+        assert result is None
+    elif change == 'limit':
+        assert result.is_fail
+    else:
+        assert result.result == R.RETRY
+    op.ctx.controller.btn_press.assert_not_called()
+
+
+def test_fairy_return_blocked_press_does_not_consume_page():
+    op = fixture('chapter-dialog', BackToNormalWorld)
+    op.ctx.controller.btn_press.side_effect = [False, True]
+    assert op._back_by_gamepad().result == R.RETRY
+    assert getattr(op, '_hdd_notice_count', 0) == 0
+    assert op._back_by_gamepad().result == R.RETRY
+    assert op._hdd_notice_count == 1
+    op.handle_init()
+    assert op._hdd_notice_count == 0 and op._hdd_notice_glyphs is None
+
+
+@pytest.mark.parametrize('name,finished,expected', [
+    ('chapter-hub', True, LifeOnLineApp.STATUS_TIMES_FINISHED),
+    ('deployment', True, LifeOnLineApp.STATUS_TIMES_FINISHED),
+    ('chapter-hub', False, LifeOnLineApp.STATUS_HDD_READY),
+    ('chapter-dropdown-fourth', False, LifeOnLineApp.STATUS_HDD_READY),
+    ('chapter-dialog', True, LifeOnLineApp.STATUS_TIMES_FINISHED),
+    ('trial-mode-notice', False, LifeOnLineApp.STATUS_CONTINUE),
+    ('mission-list', False, LifeOnLineApp.STATUS_CONTINUE),
+    ('deployment', False, LifeOnLineApp.STATUS_CONTINUE),
+])
+def test_daily_limit_precedes_travel_and_only_chapter_pages_resume(name, finished, expected):
+    op = fixture(name, LifeOnLineApp)
+    op.run_record = SimpleNamespace(is_finished_by_times=Mock(return_value=finished))
+    result = op.check_daily_limit()
+    assert result.is_success and result.status == expected
+    if finished:
+        op.ctx.ocr_service.get_ocr_result_list.assert_not_called()
+    assert not op.ctx.controller.mock_calls
+
+
+def test_hdd_notice_with_story_on_the_left_returns_to_verified_hub():
+    op = fixture('chapter-dialog', LifeOnLineApp)
+    op.run_record = SimpleNamespace(is_finished_by_times=lambda: False)
+    op.last_screenshot[105:830] = op.last_screenshot[105:830, ::-1].copy()
+    assert op.check_daily_limit().result == R.RETRY
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=.12)
+    hub = fixture('hdd-hub-2i', LifeOnLineApp)
+    op.last_screenshot, op.ctx.ocr_service = hub.last_screenshot, hub.ctx.ocr_service
+    assert op.check_daily_limit().status == LifeOnLineApp.STATUS_HDD_READY
+
+
 def test_interact_already_in_hdd_generates_no_more_a_presses():
     for name in ('chapter-hub', 'mission-list', 'deployment'):
         op = fixture(name, LifeOnLineApp)
@@ -298,10 +453,51 @@ def test_mission_list_selection_moves_to_the_named_row():
 def test_next_is_the_menu_button_until_deployment_shows():
     from src.navigation.hdd import press_next
     op = fixture('hdd-3-combat-list')
+    op.mission_name = '恶战开拓新道路'
     assert press_next(op, op.last_screenshot).result == R.WAIT
     op.ctx.controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
     op = fixture('deployment')
     assert press_next(op, op.last_screenshot).is_success
+
+
+@pytest.mark.parametrize('name', ['', '恶战开拓', '恶战开拓新道路Ⅰ', '作战实力演技派'])
+def test_next_rejects_partial_or_changed_mission_selection(name):
+    op = fixture('hdd-3-combat-list')
+    op.mission_name = name
+    assert op.click_next().result == R.RETRY
+    op.ctx.controller.btn_press.assert_not_called()
+
+
+@pytest.mark.parametrize('screen,method,counter', [
+    ('chapter-hub', 'choose_chapter', '_hdd_chapter_opens'),
+    ('chapter-dropdown-fourth', 'choose_chapter', '_hdd_chapter_moves'),
+    ('chapter-dropdown-interlude', 'choose_chapter', '_hdd_chapter_confirms'),
+    ('mission-list', 'choose_chapter', '_hdd_backs'),
+    ('hdd-3-left2', 'choose_mission_type', '_hdd_type_moves'),
+    ('hdd-3-left3', 'choose_mission_type', '_hdd_type_opens'),
+    ('hdd-3-combat-list', 'choose_mission', '_hdd_list_moves'),
+    ('hdd-3-combat-list', 'click_next', '_hdd_next_presses'),
+])
+def test_hdd_rejected_input_does_not_consume_the_menu_limit(screen, method, counter):
+    op = fixture(screen)
+    op.mission_type = '战斗委托'
+    op.mission_name = '作战实力演技派' if method == 'choose_mission' else '恶战开拓新道路'
+    op.ctx.controller.btn_press.side_effect = [False, True]
+    assert getattr(op, method)().result == R.RETRY
+    assert not getattr(op, counter, 0) and not getattr(op, '_hdd_chapter_rounds', 0)
+    assert getattr(op, method)().result == R.WAIT
+    assert getattr(op, counter) == 1
+
+
+def test_hdd_interaction_and_settlement_count_delivered_inputs_only():
+    op = fixture('chapter-dialog', LifeOnLineApp)
+    op.check_and_update_current_screen = Mock(return_value='大世界-普通')
+    op.ctx.controller.interact.return_value = False
+    assert op.interact().result == R.RETRY and not getattr(op, '_hdd_interact_requests', 0)
+    op = battle_op('MISSION COMPLETE', '完成')
+    op.ctx.controller.btn_press.return_value = False
+    op._finish_presses = 0
+    assert op.click_finished().result == R.RETRY and op._finish_presses == 0
 
 
 def test_life_on_line_cyan_selection_and_split_ocr():

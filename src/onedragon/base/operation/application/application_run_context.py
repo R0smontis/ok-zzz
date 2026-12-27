@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Callable, TypeVar
@@ -108,7 +109,11 @@ class ApplicationRunContext:
         self.current_application: Application | None = None
 
         self.last_run_result: ApplicationRunResult | None = None
+        self.debug_launch_id: str | None = None
         self.last_application_result = None
+        self.last_failure_screen_time = 0.
+        self.started_at: float | None = None
+        self.finished_at: float | None = None
         # ok-zzz: 运行中的界面任务订阅进度（当前应用、节点状态），None 时不推送。
         self.progress_listener: Callable[[str, str], None] | None = None
         self.daily_app_ids: tuple[str, ...] | None = None
@@ -235,6 +240,11 @@ class ApplicationRunContext:
         if controller is not None and hasattr(controller, 'init_before_context_run'):
             controller.init_before_context_run()
         self._run_state = ApplicationRunStateEnum.RUNNING
+        from onedragon.base.operation import dry_run
+        self.debug_launch_id = dry_run.active_launch_id()
+        self.started_at = time.time()
+        self.finished_at = None
+        self.last_failure_screen_time = 0.
         self._progress_values.clear()
         self.event_bus.dispatch_event(ApplicationRunContextStateEventEnum.START.value)
         return True
@@ -263,6 +273,7 @@ class ApplicationRunContext:
             group_id=self.current_group_id,
         )
         self._run_state = ApplicationRunStateEnum.STOPPED
+        self.finished_at = time.time()
         self.last_run_result = result
         self.event_bus.dispatch_event(ApplicationRunContextStateEventEnum.STOP.value)
         return result
@@ -280,8 +291,6 @@ class ApplicationRunContext:
 
         app = self.get_application(app_id, instance_idx, group_id)
         if not self.start_running():
-            from onedragon.base.operation import dry_run
-            dry_run.end_run()
             return ApplicationRunResult(RunFinishReason.NOT_STARTED,
                                         app_id, instance_idx, group_id)
 
@@ -297,7 +306,10 @@ class ApplicationRunContext:
             if not self.is_context_stop:
                 self._finish_running(
                     RunFinishReason.COMPLETED if success else RunFinishReason.FAILED)
-            log.info(f'应用运行结束 {app.op_name} 成功={success}')
+            if self.last_run_result and self.last_run_result.finish_reason == RunFinishReason.STOPPED:
+                log.info('应用已停止 %s', app.op_name)
+            else:
+                log.info(f'应用运行结束 {app.op_name} 成功={success}')
         except Exception as e:
             log.error(f'应用运行异常 {app.op_name}', exc_info=e)
             self.last_application_result = None
@@ -306,6 +318,6 @@ class ApplicationRunContext:
         finally:
             self.current_application = None
             from onedragon.base.operation import dry_run
-            dry_run.end_run()
+            dry_run.end_run(unowned_only=True)
 
         return self.last_run_result

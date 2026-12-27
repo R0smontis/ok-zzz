@@ -1,7 +1,27 @@
-"""Keep the overlay's ctypes signatures private to its own DLL objects."""
+"""Win32 compatibility for the game window and overlay."""
 import ctypes
 import importlib
 import sys
+
+
+def prepare_window_search():
+    """On a desktop with no windows, pywin32 can report a prior call's last error."""
+    from functools import wraps
+
+    import win32api
+    from ok.device.capture_methods import hwnd_window
+
+    find = hwnd_window.find_hwnd
+    if getattr(find, '_zzz_clear_last_error', False):
+        return
+
+    @wraps(find)
+    def find_hwnd(*args, **kwargs):
+        win32api.SetLastError(0)
+        return find(*args, **kwargs)
+
+    find_hwnd._zzz_clear_last_error = True
+    hwnd_window.find_hwnd = find_hwnd
 
 
 def install_win32_compat():

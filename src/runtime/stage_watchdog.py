@@ -10,6 +10,8 @@ import traceback
 
 from ok import ConfigOption
 
+from src.live.route_progress import navigation_sample
+
 log = logging.getLogger(__name__)
 def validate_setting(key, value):
     if key == '阶段超时秒数' and (type(value) is not int or not 30 <= value <= 7200):
@@ -41,6 +43,78 @@ class StageWatchdog:
             if self.stack:
                 self.stack[-1]['since'] = self.clock()
 
+    @staticmethod
+    def _stage(entry, now):
+        op = entry['operation']
+        node = getattr(op, '_current_node', None)
+        start = getattr(op, '_current_node_start_time', None)
+        # 运行时将节点计时起点向后平移以扣除手柄等待，进入节点的时刻保持不变。
+        key = (id(node), getattr(op, '_current_node_entered_at', start))
+        if entry['node'] != key:
+            entry.update(node=key, since=now, reported=False, countdown=None, instruction=None)
+        elif start is not None and entry.get('start') is not None and start > entry['start']:
+            entry['since'] = min(now, entry['since'] + (start - entry['start']))
+        entry['start'] = start
+        if getattr(node, 'cn', None) == '运行指令':
+            counter = getattr(op, '_debug_counter', None)
+            if isinstance(counter, tuple) and len(counter) == 3:
+                unit, current, total = counter
+                if (unit == '指令' and type(current) is int and type(total) is int
+                        and 1 <= current <= total <= 100000
+                        and navigation_sample(getattr(op, '_debug_navigation', None)) is not None):
+                    previous = entry['instruction']
+                    if previous is None:
+                        entry['instruction'] = (current, total)
+                    elif total == previous[1] and current > previous[0]:
+                        # 坐标抖动、回溯、同一指令内的反复转向都不算到达新路点。
+                        entry.update(instruction=(current, total), since=now, reported=False)
+        return node, start
+
+    def countdown(self, operation, seconds):
+        """只接受当前指令的倒计时下降，重放同帧和倒计时回跳不延后报警。"""
+        with self.lock:
+            if not self.stack or self.stack[-1]['operation'] is not operation:
+                return
+            entry = self.stack[-1]
+            now = self.clock()
+            self._stage(entry, now)
+            previous = entry['countdown']
+            if previous is None:
+                entry['countdown'] = seconds
+            elif seconds < previous:
+                entry.update(since=now, reported=False, countdown=seconds)
+
+    def current_step(self, run):
+        """读取最内层指令，包含尚在等第一帧、还没有返回状态的节点。"""
+        with self.lock:
+            if not self.stack:
+                return None
+            entry = self.stack[-1]
+            op = entry['operation']
+            if op.ctx.run_context is not run:
+                return None
+            now = self.clock()
+            node, start = self._stage(entry, now)
+            if node is None:
+                return None
+            result = {'operation': op.op_name, 'node': node.cn,
+                      'seconds': round(max(time.time() - start, 0), 2) if start else 0,
+                      'stalled_seconds': round(max(now - entry['since'], 0), 2)}
+            if entry['countdown'] is not None:
+                result['countdown_seconds'] = entry['countdown']
+            # 只读当前指令一次写入的计数，不访问导航对象。
+            counter = getattr(op, '_debug_counter', None)
+            if isinstance(counter, tuple) and len(counter) == 3:
+                unit, current, total = counter
+                if (unit in ('路点', '指令', '队伍', '物资') and type(current) is int and type(total) is int
+                        and 0 <= current <= total <= 100000 and total):
+                    result['counter'] = {'unit': unit, 'current': current, 'total': total}
+                    if unit == '指令' and node.cn == '运行指令':
+                        sample = navigation_sample(getattr(op, '_debug_navigation', None))
+                        if sample is not None:
+                            result['navigation'] = sample
+            return result
+
     def tick(self):
         config = self.settings()
         with self.lock:
@@ -50,13 +124,12 @@ class StageWatchdog:
             op = entry['operation']
             run = op.ctx.run_context
             now = self.clock()
-            node = getattr(op, '_current_node', None)
-            key = id(node)
-            if (not config.get('启用', True) or run.is_context_stop or run.is_context_pause):
+            node, _ = self._stage(entry, now)
+            if not config.get('启用', True) or run.is_context_stop or run.is_context_pause:
                 entry['since'] = now
                 return
-            if entry['node'] != key:
-                entry.update(node=key, since=now, reported=False)
+            if getattr(op, '_gamepad_waiting', False) is True:
+                return
             elapsed = now - entry['since']
             if entry['reported'] or elapsed < config.get('阶段超时秒数', 300):
                 return

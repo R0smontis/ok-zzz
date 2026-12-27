@@ -80,54 +80,67 @@ class Cleanup:
         self.stalled = 0
         self.scans = 0
         self.last_distance = None
+        self.interrupted_distance = None
         self.blocked = 0
         self.turns = 0
 
     def step(self, op, screen):
         count = cleared_count(op, screen)
+        op._debug_counter = ('物资', count, 80) if count is not None else None
         if count is None:
             return op.round_retry('等待侵蚀物资清理进度', wait=.4)
         if count == 80:
             return self.approach(op, screen)
+        if op.gamepad_interrupted:
+            return op.round_retry('清理操作受阻，重新核验进度', wait=.25)
         if count > self.best:
             self.stalled = self.scans = 0
-        elif not self.scans:
-            self.stalled += 1
+        stalled = self.stalled + int(count <= self.best and not self.scans)
         self.best = max(count, self.best)
-        if self.steps >= 80 or self.stalled >= 3 + len(self.escape):
+        if self.steps >= 80 or stalled >= 3 + len(self.escape):
             # 此时刚核实仍在战场，停下后角色也会持续受击。
-            pad(op.ctx, 'start')
+            if pad(op.ctx, 'start') is False:
+                return op.round_retry(f'暂停按键受阻，重新核验清理进度 {count}/80', wait=.25)
             return op.round_fail(f'清理进度停在 {count}/80，已请求暂停，请接管')
         controller = op.ctx.controller
         direction = self.directions[self.steps % len(self.directions)]
-        if self.stalled >= 3:
-            direction = self.escape[self.stalled - 3]
+        if stalled >= 3:
+            direction = self.escape[stalled - 3]
             target = barrel_x(screen)
-            if self.stalled in (6, 12):
+            if stalled in (6, 12):
                 # 视野里的桶可能在塔架另一侧。先只移动，不用攻击打断绕行。
-                sidestep = controller.move_s if self.stalled == 6 else controller.move_d
-                sidestep(press=True, press_time=1.2)
+                sidestep = controller.move_s if stalled == 6 else controller.move_d
+                if sidestep(press=True, press_time=1.2) is False:
+                    return op.round_retry('绕行受阻，重新定位清理目标', wait=.25)
+                self.stalled = stalled
                 self.steps += 1
                 return op.round_wait('绕开清理路线障碍', wait=.2)
             if target is not None:
                 if abs(target - 960) > 170:
-                    pad(op.ctx, 'rs_right' if target > 960 else 'rs_left',
-                        min(.3, abs(target - 960) / 3100))
+                    if pad(op.ctx, 'rs_right' if target > 960 else 'rs_left',
+                           min(.3, abs(target - 960) / 3100)) is False:
+                        return op.round_retry('转向受阻，重新定位清理目标', wait=.25)
                 # 受击会改变镜头，对准后直接冲向桶堆。
                 direction = 'w'
-            elif self.stalled >= 4 and self.scans < 4:
+            elif stalled >= 4 and self.scans < 4:
                 # 贴墙时前冲会一直打空。分段转动镜头，每次看清前方后再移动。
-                pad(op.ctx, 'rs_right', .48)
+                if pad(op.ctx, 'rs_right', .48) is False:
+                    return op.round_retry('寻找物资受阻，重新核验画面', wait=.25)
+                self.stalled = stalled
                 self.scans += 1
                 return op.round_wait('寻找侵蚀物资', wait=.25)
-        self.scans = 0
-        self.steps += 1
         move = getattr(controller, 'move_' + direction)
-        move(press=True)
+        if op.gamepad_interrupted or move(press=True) is False:
+            return op.round_retry('清理移动受阻，重新核验进度', wait=.25)
         try:
-            controller.dodge(press=True, press_time=.65 if self.stalled >= 3 else .2)
+            if op.gamepad_interrupted or controller.dodge(
+                    press=True, press_time=.65 if stalled >= 3 else .2) is False:
+                return op.round_retry('闪避受阻，重新核验清理位置', wait=.25)
+            self.stalled, self.scans = stalled, 0
+            self.steps += 1
             for _ in range(4):
-                controller.normal_attack(press=True, press_time=.24)
+                if op.gamepad_interrupted or controller.normal_attack(press=True, press_time=.24) is False:
+                    return op.round_wait('攻击中断，重新核验清理进度', wait=.25)
         finally:
             move(release=True)
         return op.round_wait(f'清理侵蚀物资 {count}/80', wait=.2)
@@ -138,23 +151,37 @@ class Cleanup:
             return op.round_success('已到达高坂')
         if target is None:
             return op.round_retry('等待复命路标', wait=.4)
+        if op.gamepad_interrupted:
+            return op.round_retry('复命操作受阻，重新核验路标', wait=.25)
         x, distance = target
         if abs(x - 960) > 95:
-            self.turns += 1
-            if self.turns > 22:
+            if self.turns >= 22:
                 return op.round_fail('无法对准复命路标，请接管')
-            pad(op.ctx, 'rs_right' if x > 960 else 'rs_left', min(.32, abs(x - 960) / 2500))
+            if pad(op.ctx, 'rs_right' if x > 960 else 'rs_left', min(.32, abs(x - 960) / 2500)) is False:
+                return op.round_retry('复命转向受阻，重新核验路标', wait=.25)
+            self.turns += 1
             return op.round_wait(f'对准复命路标 {distance}m', wait=.35)
         if self.last_distance is not None and distance >= self.last_distance - .3:
-            self.blocked += 1
-            if self.blocked > 5:
+            if self.blocked >= 5:
                 return op.round_fail('复命路线受阻，请接管')
-            op.ctx.controller.normal_attack(press=True, press_time=.35)
+            if op.ctx.controller.normal_attack(press=True, press_time=.35) is False:
+                return op.round_retry('复命攻击受阻，重新核验路标', wait=.25)
             # 高坂前方有塔架。横移后距离可能增大，重新对准并前进后再判断受阻。
             sidestep = op.ctx.controller.move_a if x < 960 else op.ctx.controller.move_d
-            sidestep(press=True, press_time=.85)
+            if op.gamepad_interrupted or sidestep(press=True, press_time=.85) is False:
+                return op.round_retry('复命绕行受阻，重新核验路标', wait=.25)
+            self.blocked += 1
             self.last_distance = None
             return op.round_wait('绕开复命路线障碍', wait=.3)
-        op.ctx.controller.move_w(press=True, press_time=min(1.8, max(.2, (distance - 1) / 6)))
+        if op.ctx.controller.move_w(press=True, press_time=min(1.8, max(.2, (distance - 1) / 6))) is False:
+            # 长按中途被系统打断仍可能已走出几米。只有下一帧确认更近才清除重试，
+            # 相同或来回抖动的读数继续受节点重试上限约束。
+            if self.interrupted_distance is None:
+                self.interrupted_distance = distance
+            elif distance < self.interrupted_distance - .3:
+                self.interrupted_distance = distance
+                return op.round_wait(f'已接近高坂 {distance}m，重新核验路标', wait=.25)
+            return op.round_retry(f'前进受阻，重新核验复命距离 {distance}m', wait=.25)
+        self.interrupted_distance = None
         self.last_distance = distance
         return op.round_wait(f'前往高坂 {distance}m', wait=.3)

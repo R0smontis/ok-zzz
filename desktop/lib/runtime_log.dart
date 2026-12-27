@@ -11,6 +11,10 @@ class _LiveStatusBar extends StatelessWidget {
     if (!docked && live.isEmpty) return const SizedBox.shrink();
     final en = _english(context);
     final record = live['recording'] as Data?;
+    final guard = live['gamepad'] as Data?;
+    final waitLabel = guard == null
+        ? ''
+        : '${_msg(context, '手柄已暂停')} · ${_msg(context, guard['reason'])}';
     final details = <String>[];
     var elapsedLabel = '';
     var countEnd = 0;
@@ -91,6 +95,7 @@ class _LiveStatusBar extends StatelessWidget {
             ),
           );
       final rows = <Widget>[
+        if (guard != null) pair(waitLabel, '${guard['seconds']} s'),
         pair(
           [method, resolution].where((v) => v.isNotEmpty).join('  ·  '),
           idle == null ? '$fps FPS' : '${en ? 'Preview' : '预览'}  $fps FPS',
@@ -133,7 +138,9 @@ class _LiveStatusBar extends StatelessWidget {
           key: const ValueKey('preview-metrics'),
           padding: const EdgeInsets.only(top: 7, left: 2, right: 2),
           child: Column(
-            key: details.isEmpty ? null : const ValueKey('live-status'),
+            key: details.isEmpty && guard == null
+                ? null
+                : const ValueKey('live-status'),
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: rows
                 .take(((box.maxHeight - 7) / 22).floor().clamp(0, rows.length))
@@ -142,6 +149,7 @@ class _LiveStatusBar extends StatelessWidget {
         ),
       );
     }
+    if (guard != null) details.insert(0, '$waitLabel  ${guard['seconds']} s');
     if (details.isEmpty) return const SizedBox.shrink();
     final text = details.join('   ·   ');
     final theme = FluentTheme.of(context);

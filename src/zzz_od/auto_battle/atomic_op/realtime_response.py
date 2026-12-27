@@ -23,6 +23,8 @@ class AtomicRealtimeResponse(AtomicOp):
             and 0 <= time.time()-recorder.last_record_time <= age) else None
 
     def _assist_block_reason(self):
+        if self.ctx.reserves_defeated:
+            return '后场角色均已阵亡'
         if len(self.ctx.agent_context.team_info.agent_list) < 2:
             return '没有可切换队友'
         for state, reason in (('切人-冷却', '切人冷却'), ('格挡-破碎', '支援不可用')):

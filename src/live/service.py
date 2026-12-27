@@ -20,10 +20,13 @@ import traceback
 import time
 from urllib.parse import urlsplit, parse_qs
 import uuid
+from typing import NamedTuple
 
 import cv2
 
 from onedragon.base.operation import dry_run
+from src.live import guards
+from src.live.route_progress import patrol_catalog, valid_patrol_near, valid_route_id
 from src.runtime.frame_geometry import bgra_view
 from src.diagnostics.incident import sensitive_capture
 from src.diagnostics.error_report import sanitize_config
@@ -41,14 +44,33 @@ def supported_action(adapter, action):
     return action in adapter.actions or pad_combo(action, getattr(adapter, 'PAD_BUTTONS', ())) is not None
 
 
+class InterruptedAction(NamedTuple):
+    """至少一份按下报告已提交，动作在完成前中断。"""
+    pressed_count: int
+    requested_count: int
+
+    def __bool__(self):
+        return False
+
+
 class LiveError(ValueError):
     pass
+
+
+class _FrameRejected(LiveError):
+    """输入尚未发送，画面或控制目标核验失败。"""
+
+
+class _AnalysisExpired(LiveError):
+    """只读分析的目标帧在任务执行前已过期。"""
 
 
 LEASE_SECONDS = 60
 FRAME_INTERVAL = .1  # Debug stream only; recognition runs on its own clock.
 COMMANDS = ('acquire', 'release', 'heartbeat', 'analyze', 'click', 'drag', 'scroll',
-            'key', 'action', 'task_start', 'task_pause', 'task_resume', 'task_stop')
+            'key', 'action', 'action_once', 'task_start', 'task_run', 'task_pause', 'task_resume', 'task_stop',
+            'task_resume_anchor', 'task_resume_squad', 'task_patrol_route')
+_TRIALS = ('task_run', 'task_resume_anchor', 'task_resume_squad', 'task_patrol_route')
 
 
 def number(value, minimum, maximum, label):
@@ -92,6 +114,7 @@ class LiveDebugService:
         self.server = None
         self.token = secrets.token_urlsafe(32)
         self.session_id = uuid.uuid4().hex
+        self.launch_id = None
         self.log_handler = LiveLog(self)
         self.threads = []
 
@@ -244,7 +267,8 @@ class LiveDebugService:
                 'capture_error': self.capture_error, 'runtime': self.runtime,
                 'frame': self.frame_metadata(self.frames[-1]) if self.frames else None,
                 'latest_event_seq': self.sequence, 'pending_commands': self.commands.qsize(),
-                'dry_run': {'stop_before': sorted(dry_run.stop_before()), 'hits': dry_run.hits()},
+                'launch_id': self.launch_id,
+                'dry_run': dry_run.snapshot(),
                 'commands': list(COMMANDS)}
 
     def thread_stacks(self):
@@ -293,9 +317,10 @@ class LiveDebugService:
                 # Refresh target changes immediately; ordinary frames need no task introspection.
                 identity = (target.get('hwnd'), target.get('geometry'))
                 if identity != previous_target or time.monotonic() >= next_snapshot:
+                    observed_at = time.time()
                     snapshot = self.adapter.snapshot()
                     with self.lock:
-                        self.runtime = {**snapshot, 'observed_at': time.time()}
+                        self.runtime = {**snapshot, 'observed_at': observed_at}
                     previous_target = identity
                     next_snapshot = time.monotonic() + .25
                 if not target.get('hwnd'):
@@ -401,7 +426,7 @@ class LiveDebugService:
         op = c['op']
         if op not in COMMANDS:
             raise LiveError('不支持的指令')
-        if op in ('click', 'drag', 'scroll', 'key', 'action'):
+        if op in ('click', 'drag', 'scroll', 'key', 'action', 'action_once'):
             number(c.get('hwnd'), 1, 2**64, 'hwnd')
             number(c.get('frame_id'), 1, 2**53, 'frame_id')
         if op in ('click', 'drag', 'scroll'):
@@ -410,7 +435,7 @@ class LiveDebugService:
         if op == 'drag':
             number(c.get('end_x'), 0, 1919, 'end_x')
             number(c.get('end_y'), 0, 1079, 'end_y')
-        if op in ('click', 'drag', 'key', 'action'):
+        if op in ('click', 'drag', 'key', 'action', 'action_once'):
             number(c.get('duration', .08), .01, 2, 'duration')
         if op == 'click' and c.get('button', 'left') not in ('left', 'right', 'middle'):
             raise LiveError('不支持的鼠标按钮')
@@ -420,20 +445,45 @@ class LiveDebugService:
             from src.controls.hotkey_settings import validate_hotkey
             if not validate_hotkey('key', c.get('key'))[0]:
                 raise LiveError('按键无效')
-        if op == 'action' and not supported_action(self.adapter, c.get('action')):
+        if op in ('action', 'action_once') and not supported_action(self.adapter, c.get('action')):
             raise LiveError('不支持的游戏动作')
         if op == 'acquire' and c.get('mode', 'gamepad') not in ('messages', 'gamepad'):
             raise LiveError('操作方式必须是messages或gamepad')
         if op.startswith('task_') and not isinstance(c.get('task'), str):
             raise LiveError('请指定任务class')
-        if 'app' in c and (op != 'task_start' or not isinstance(c['app'], str)
+        if op == 'task_resume_anchor' and (c['task'] != 'App_Bagel' or 'app' in c):
+            raise LiveError('锚点接手仅支持 App_Bagel')
+        if op == 'task_patrol_route' or 'route' in c:
+            if (op != 'task_patrol_route' or c['task'] != 'App_WorldPatrol'
+                    or 'app' in c or c.get('guard') or not valid_route_id(c.get('route'))):
+                raise LiveError('单条路线需指定 App_WorldPatrol 和完整的巡逻路线 ID')
+            if sum(item['id'] == c['route'] for item in patrol_catalog()) != 1:
+                raise LiveError('巡逻路线不存在或编号重复')
+        if op == 'task_resume_squad':
+            if c['task'] not in ('App_WitheredDomain', 'App_LostVoid', 'App_ShiyuDefense') or 'app' in c:
+                raise LiveError('编队接手仅支持 App_WitheredDomain、App_LostVoid 和 App_ShiyuDefense')
+            if not isinstance(c.get('squad_from'), str) or not c['squad_from']:
+                raise LiveError('请先运行同一任务并在出战前中止')
+        start = op == 'task_start' or op in _TRIALS
+        if 'app' in c and (not start or not isinstance(c['app'], str)
                            or not re.fullmatch(r'[a-z][a-z0-9_]{1,40}', c['app'])):
             raise LiveError('app应为task_start的应用ID')
         if 'stop_before' in c:
             nodes = c['stop_before']
-            if (op != 'task_start' or not isinstance(nodes, list) or len(nodes) > 20
-                    or not all(isinstance(n, str) and 0 < len(n) <= 40 for n in nodes)):
+            if (not start or not isinstance(nodes, list) or len(nodes) > 20
+                    or not all(isinstance(n, str) and 0 < len(n) <= 40 and n == n.strip() for n in nodes)):
                 raise LiveError('stop_before应为task_start的节点名称列表')
+        if 'guard' in c and (op not in _TRIALS or type(c['guard']) is not bool):
+            raise LiveError('guard 仅供 task_run 使用，值为布尔类型')
+        if c.get('guard'):
+            try:
+                guards.profile(c['task'], c.get('app'))
+            except ValueError as exc:
+                raise LiveError(str(exc)) from exc
+        if 'patrol_near' in c and (op != 'analyze' or 'bagel_map' in c or not valid_patrol_near(c['patrol_near'])):
+            raise LiveError('patrol_near 仅用于巡逻定位，需要路线编号、横坐标、纵坐标和正整数半径')
+        if 'bagel_map' in c and (op != 'analyze' or c['bagel_map'] not in ('雅努斯幻境', '城郊幻境', '黑水基地')):
+            raise LiveError('bagel_map 仅支持分析已知贝果地图')
         if op == 'analyze' and 'roi' in c:
             if not isinstance(c['roi'], list) or len(c['roi']) != 4:
                 raise LiveError('roi应为[x,y,width,height]')
@@ -441,15 +491,19 @@ class LiveDebugService:
             number(x, 0, 1919, 'roi.x'); number(y, 0, 1079, 'roi.y')
             number(w, 1, 1920-x, 'roi.width'); number(h, 1, 1080-y, 'roi.height')
 
-    def _fresh_frame(self, c):
-        if not self.owned:
-            raise LiveError('请先接管控制')
-        item = self.frame(c['frame_id'])
+    def _fresh_frame(self, c, *, require_control=True):
+        if require_control and not self.owned:
+            raise _FrameRejected('请先接管控制')
+        try:
+            item = self.frame(c['frame_id'])
+        except LiveError as exc:
+            raise _FrameRejected(str(exc)) from exc
         target = self.adapter.target()
-        if (time.time()-item['captured_at'] > 3 or item['hwnd'] != c['hwnd']
-                or item['hwnd'] != target['hwnd'] or not self.adapter.control_target_valid()
-                or item['geometry'] != target.get('geometry')):
-            raise LiveError('画面过期、窗口或分辨率已改变，请重新截图')
+        if (item['hwnd'] != c['hwnd'] or item['hwnd'] != target['hwnd']
+                or item['geometry'] != target.get('geometry')
+                or require_control and not self.adapter.control_target_valid()
+                or time.time()-item['captured_at'] > 3):
+            raise _FrameRejected('画面过期、窗口或分辨率已改变，请重新截图')
         return item
 
     def _execute(self, c, generation):
@@ -457,17 +511,31 @@ class LiveDebugService:
         if op == 'release':
             self.release()
             return {'released': True}
-        if op == 'acquire':
+        if op in ('acquire', 'action_once'):
             if self.owned:
                 raise LiveError('已经接管，请先释放后再切换方式')
+            single = op == 'action_once'
+            if single:
+                self._fresh_frame(c, require_control=False)
             self.command_cancel.clear()
-            result = self.adapter.acquire(c.get('mode', 'gamepad'))
+            result = (self.adapter.acquire('gamepad', idle_only=True) if single
+                      else self.adapter.acquire(c.get('mode', 'gamepad')))
             with self.lock:
                 if self.generation != generation or self.stop_event.is_set():
                     self.adapter.release()
                     raise LiveError('接管已取消')
                 self.owned = True
                 self.lease_until = time.monotonic()+LEASE_SECONDS
+            if single:
+                # 一个串行作业内复查原帧、操作和释放。调用端中途断开也会释放。
+                try:
+                    response = self._execute({**c, 'op': 'action'}, generation)
+                    response['gamepad_type'] = result['gamepad_type']
+                    if 'gamepad_fallback' in result:
+                        response['gamepad_fallback'] = result['gamepad_fallback']
+                    return response
+                finally:
+                    self.release('单步结束')
             logging.getLogger('ok').info('实时调试接管控制，已停止自动任务；方式：%s', c.get('mode', 'gamepad'))
             return result
         if op == 'heartbeat':
@@ -479,23 +547,71 @@ class LiveDebugService:
         if op == 'analyze':
             item = self.frame(c.get('frame_id'))
             target = self.adapter.target()
-            if (time.time()-item['captured_at'] > 3 or item['hwnd'] != target.get('hwnd')
-                    or item['geometry'] != target.get('geometry')):
+            if item['hwnd'] != target.get('hwnd') or item['geometry'] != target.get('geometry'):
                 raise LiveError('画面过期，请等待新截图')
+            if time.time()-item['captured_at'] > 3:
+                raise _AnalysisExpired('画面过期，请等待新截图')
             result = self.adapter.analyze(item['image'], c, item['source_size'])
             return {'frame': self.frame_metadata(item), **result}
         if op.startswith('task_'):
+            demo = (c['task'] == 'BattleDemoTask' and op == 'task_run'
+                    and not any(c.get(k) for k in ('app', 'stop_before', 'guard')))
+            if ((op in _TRIALS or c.get('stop_before'))
+                    and not (demo or c['task'].startswith('App_') or c['task'] == 'OneDragonDailyTask')):
+                raise LiveError('单次运行支持应用、一条龙或单场战斗演示，演示不支持断点')
             if self.owned:
                 self.release('操作自动任务')
-            if op == 'task_start':
-                dry_run.set_stop_before(c.get('stop_before') or ())
-            if c.get('app'):
-                return self.adapter.task(c['task'], op[5:], app=c['app'])
-            return self.adapter.task(c['task'], op[5:])
-        self._fresh_frame(c)
+            kwargs = {'app': c['app']} if c.get('app') else {}
+            if op != 'task_start' and op not in _TRIALS:
+                result = self.adapter.task(c['task'], op[5:], **kwargs)
+                if op == 'task_stop':
+                    dry_run.end_run(owner=c['task'], pending_only=True)
+                return result
+            snapshot = self.adapter.snapshot()
+            if snapshot.get('current_task') or snapshot.get('pending_tasks'):
+                raise LiveError('已有任务运行或等待启动')
+            nodes = set(c.get('stop_before') or ())
+            resume_anchor = op == 'task_resume_anchor'
+            if resume_anchor:
+                nodes.add('零携带入场')
+            if c.get('guard') or resume_anchor:
+                nodes.update(guards.profile(c['task'], c.get('app')))
+            launch_id = uuid.uuid4().hex
+            owner = c['task'] if nodes or op in _TRIALS else None
+            squad_from = None
+            if op == 'task_resume_squad':
+                squad_from = c['squad_from']
+                if not squad_from or squad_from != self.launch_id:
+                    raise LiveError('出战断点已过期')
+                if c['task'] == 'App_WitheredDomain':
+                    nodes.update(('购买', '鸣徽催化', '下一步'))
+                elif c['task'] == 'App_ShiyuDefense':
+                    nodes.update(('选择配队', '多间-出战', '多间-选择房间'))
+                else:
+                    nodes.update(('矩阵行动-开始挑战', '下一步', '选择预备编队', '恢复电量',
+                                  '选择调查战略', '前往零号空洞-入口'))
+            dry_run.set_stop_before(nodes, owner=owner, launch_id=launch_id, resume_anchor=resume_anchor,
+                                    squad_from=squad_from, route=c.get('route'))
+            try:
+                result = self.adapter.task(c['task'], 'start', **kwargs)
+            except Exception:
+                dry_run.end_run(owner=c['task'], pending_only=True)
+                raise
+            with self.lock:
+                self.launch_id = launch_id
+                if op in _TRIALS:
+                    return {**result, 'launch_id': self.launch_id, 'stop_before': sorted(nodes)}
+            return result
+        frame = self._fresh_frame(c)
         with self.lock:
             self.lease_until = time.monotonic()+LEASE_SECONDS
+        if op == 'action':
+            c = {**c, 'captured_at': frame['captured_at']}
         result = self.adapter.input(c, self.command_cancel)
+        if isinstance(result, InterruptedAction):
+            return dict(delivered=False, partial=True, pressed_count=result.pressed_count,
+                        requested_count=result.requested_count, game_accepted='动作中途结束，请核对新画面',
+                        coordinate_size=[1920, 1080])
         return {'delivered': result is not False, 'game_accepted': '需查看后续画面确认',
                 'coordinate_size': [1920, 1080]}
 
@@ -509,7 +625,9 @@ class LiveDebugService:
                 job = self.jobs[key]
                 if job['state'] == 'cancelled':
                     continue
-                if time.time()-job['submitted_at'] > 5 or job['generation'] != self.generation:
+                # 释放手柄时取消原租约中排队的操作。只读分析独立核验截图的新鲜度和目标。
+                if time.time()-job['submitted_at'] > 5 or (
+                        job['generation'] != self.generation and job['command']['op'] != 'analyze'):
                     job.update(state='cancelled', error='指令已过期或控制状态已改变')
                     continue
                 job['state'] = 'running'
@@ -520,13 +638,17 @@ class LiveDebugService:
             except Exception as error:
                 with self.lock:
                     job.update(state='error', error=str(error), finished_at=time.time())
+                    if isinstance(error, _FrameRejected):
+                        job['input_sent'] = False
+                    if isinstance(error, _AnalysisExpired):
+                        job['frame_expired'] = True
             self.event('command_result', job=self.job(key), op=job['command']['op'])
             op = job['command']['op']
             logger = logging.getLogger('ok')
             if job['state'] == 'error':
                 from src.diagnostics.error_report import sanitize_text
                 logger.warning('实时调试指令失败：%s，%s', op, sanitize_text(job['error']))
-            elif op in ('action', 'acquire', 'release', 'heartbeat'):
+            elif op in ('action', 'action_once', 'acquire', 'release', 'heartbeat'):
                 logger.debug('实时调试指令完成：%s', op)
             else:
                 logger.info('实时调试指令完成：%s', op)
@@ -572,6 +694,10 @@ class LiveDebugService:
                     query = parse_qs(url.query)
                     if url.path == '/status':
                         self.reply(200, service.status())
+                    elif url.path == '/guards':
+                        self.reply(200, guards.profiles())
+                    elif url.path == '/patrol-routes':
+                        self.reply(200, {'routes': patrol_catalog()})
                     elif url.path == '/threads':
                         self.reply(200, service.thread_stacks())
                     elif url.path == '/events':

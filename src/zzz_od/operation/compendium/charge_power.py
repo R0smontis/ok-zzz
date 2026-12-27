@@ -14,10 +14,14 @@ def read_battle_charge(operation, screen_name, remaining_area, required_area=Non
         cost_rect = loader.get_area(screen_name, required_area).rect
         # The footer centres the whole ratio; its two numbers move with digit count.
         rect = Rect(rect.x1 - 30, rect.y1, cost_rect.x2 + 75, cost_rect.y2)
+    return read_charge_pair(operation, rect)
+
+
+def read_charge_pair(operation, rect):
     rows = operation.ctx.ocr_service.get_ocr_result_list(
         image=operation.last_screenshot, rect=rect)
     pairs = set()
-    for row in rows:
+    for row in rows or ():
         match = _CHARGE_PAIR.fullmatch(row.data.strip())
         if match is not None:
             remaining, required = map(int, match.groups())

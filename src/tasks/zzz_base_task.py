@@ -104,6 +104,8 @@ class ZzzBaseTask(BaseTask):
         self._sync_application_state()
 
     def disable(self):
+        from onedragon.base.operation import dry_run
+        dry_run.end_run(owner=type(self).__name__, pending_only=True)
         try:
             self._sync_application_state(stopped=True)
         finally:

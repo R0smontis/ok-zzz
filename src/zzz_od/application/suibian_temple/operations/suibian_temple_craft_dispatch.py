@@ -8,6 +8,7 @@ import re
 from onedragon.base.geometry.point import Point
 from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.matcher.ocr.ocr_match_result import OcrMatchResult
+from onedragon.base.operation import dry_run
 from onedragon.base.operation.application import application_const
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
@@ -15,7 +16,9 @@ from onedragon.base.operation.operation_round_result import OperationRoundResult
 from onedragon.utils import str_utils, cal_utils
 from onedragon.utils.i18_utils import gt
 from onedragon.utils.log_utils import log
-from zzz_od.application.suibian_temple.suibian_temple_config import SuibianTempleConfig
+from src.navigation.common import bump, in_rect, norm_text, ocr_rows
+from src.navigation.suibian_craft import craft_start_button, read_craft_order
+from zzz_od.application.suibian_temple.suibian_temple_config import CraftBudget, SuibianTempleConfig
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.zzz_operation import ZOperation
 
@@ -27,6 +30,7 @@ class SuibianTempleCraftDispatch(ZOperation):
         ctx: ZContext,
         from_craft: bool,
         chosen_item_list: list[str],
+        craft_budget: CraftBudget | None = None,
     ):
         """
         随便观 - 制造 - 派驻
@@ -49,6 +53,7 @@ class SuibianTempleCraftDispatch(ZOperation):
         )
 
         self.from_craft: bool = from_craft  # 是否来源制造坊，不是的话就是饮茶仙来的
+        self.craft_budget = craft_budget or CraftBudget(self.config.craft_quantity_limit)
 
         self.current_bangboo_idx: int = 1  # 当前选择的邦布下标
         self.bangboo_dispatch_clicked: bool = False  # 是否已经点击了邦布派驻
@@ -240,15 +245,50 @@ class SuibianTempleCraftDispatch(ZOperation):
             return self.round_wait(status='滑动找未选择过的商品', wait=1)
 
     @node_from(from_name='选择商品', status='材料充足')
-    @operation_node(name='点击开始制造')
+    @operation_node(name='点击开始制造', node_max_retry_times=3, timeout_seconds=30)
     def click_start_crafting(self) -> OperationRoundResult:
-        target_cn_list: list[str] = [
-            '开始制造',
-            '调整计划',
-        ]
-        result = self.round_by_ocr_and_click_by_priority(target_cn_list, success_wait=1, retry_wait=1)
-        self.done_craft = result.is_success
-        return result
+        if self.craft_budget.remaining <= 0 or self.done_craft:
+            return self.round_success(status='已达制造上限')
+        rows = ocr_rows(self, self.last_screenshot)
+        order = read_craft_order(rows, self, self.last_screenshot)
+        button = craft_start_button(rows)
+        previous = self.__dict__.pop('_craft_quote', None)
+        target = getattr(self, '_craft_target', None)
+        if not order or (order.quantity and not button) or (not order.quantity and not target):
+            return self.round_retry(status='未核验制造货品、数量或消耗', wait=.5)
+        if target and order.name != target[0]:
+            return self.round_success(status='调节数量时货品改变，跳过制造')
+        if previous != order:
+            self._craft_quote = order
+            return self.round_wait(status=order.preview(), wait=.5)
+
+        wanted = target[1] if target else min(order.quantity, self.craft_budget.remaining)
+        if order.quantity != wanted:
+            # 先核对滑杆左右端点，再点到目标附近。每次调节后重新读数。
+            maximum = [norm_text(r.data) for r in rows if in_rect(r.center, Rect(1620, 700, 1710, 755))]
+            minimum = [norm_text(r.data) for r in rows if in_rect(r.center, Rect(1300, 700, 1360, 755))]
+            if (minimum != ['0'] or len(maximum) != 1 or not maximum[0].isdecimal()
+                    or int(maximum[0]) < max(wanted, order.quantity)
+                    or bump(self, '_craft_adjustments', 8)):
+                return self.round_success(status='未能调到指定份数，跳过制造')
+            self._craft_target = order.name, wanted
+            if self._craft_adjustments == 1:
+                x = round(1395 + 210 * wanted / int(maximum[0]))
+            else:
+                x = 1740 if order.quantity < wanted else 1258
+            if self.ctx.controller.click(Point(x, 725)) is False:
+                return self.round_fail(status='制造数量调节未送达')
+            return self.round_wait(status=f'调节{order.name}制造数量至{wanted}', wait=.5)
+
+        if not 0 < order.quantity <= self.craft_budget.remaining:
+            return self.round_success(status='已达制造上限')
+        if dry_run.checkpoint(self, '随便观-开始制造'):
+            return self.round_fail('调试演练停止')
+        self.craft_budget.remaining -= order.quantity
+        if self.ctx.controller.click(button.center) is False:
+            return self.round_fail(status='制造确认未送达')
+        self.done_craft = True
+        return self.round_success(status=f'开始制造 {order.name} × {order.quantity}', wait=1)
 
     @node_from(from_name='选择商品', success=False)
     @node_from(from_name='选择商品', status='未发现新商品')
@@ -258,7 +298,7 @@ class SuibianTempleCraftDispatch(ZOperation):
     @node_from(from_name='选择商品', status='未选择邦布')
     @node_from(from_name='点击开始制造')
     @node_from(from_name='点击开始制造', success=False)
-    @operation_node(name='完成后返回')
+    @operation_node(name='完成后返回', timeout_seconds=20)
     def back_at_last(self) -> OperationRoundResult:
         if self.from_craft:
             current_screen_name = self.check_and_update_current_screen(self.last_screenshot, screen_name_list=['随便观-制造坊'])
@@ -269,14 +309,8 @@ class SuibianTempleCraftDispatch(ZOperation):
             if result.is_success:
                 return self.round_success(status=result.status, data=self.done_craft)
 
-        # 点击开始制造后 可能需要确认 (调整计划、返回材料)
-        target_cn_list: list[str] = [
-            '确认',
-        ]
-        result = self.round_by_ocr_and_click_by_priority(target_cn_list)
-        if result.is_success:
-            return self.round_wait(status=result.status, wait=1)
-
+        # 自动开工仅限空闲台，遇到调整现有计划或返还材料的弹窗须原路退出。
+        self.done_craft = False
         result = self.round_by_find_and_click_area(self.last_screenshot, '菜单', '返回')
         if result.is_success:
             return self.round_wait(status=result.status, wait=1)

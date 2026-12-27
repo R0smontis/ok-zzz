@@ -88,8 +88,12 @@ def test_investment_replay_reads_title_and_clicks_only_the_verified_control(real
     assert op.investment_confirmed
 
 
-def test_investment_tutorial_advances_one_page_per_fresh_frame(investment, monkeypatch):
+@pytest.mark.parametrize('device,confirm,start', [
+    ('xbox', 'xbox_a', 'xbox_start'), ('ds4', 'ds4_cross', 'ds4_options'),
+])
+def test_investment_tutorial_advances_one_page_per_fresh_frame(investment, monkeypatch, device, confirm, start):
     op = investment
+    op.ctx.game_config.background_gamepad_type = device
     op.ctx.controller.background_mode = True
     op._entry_use_pad = True
     tutorial = [True]
@@ -98,7 +102,7 @@ def test_investment_tutorial_advances_one_page_per_fresh_frame(investment, monke
     monkeypatch.setattr(enter, 'read_coin_value', lambda *_: '0')
 
     assert op.confirm_entry().status == '推进高危投资引导'
-    assert op.ctx.controller.btn_press.call_args_list == [call('xbox_a', press_time=.12)]
+    assert op.ctx.controller.btn_press.call_args_list == [call(confirm, press_time=.12)]
     assert op.confirm_entry().result == R.WAIT
     op.ctx.controller.btn_press.assert_called_once()
 
@@ -109,7 +113,7 @@ def test_investment_tutorial_advances_one_page_per_fresh_frame(investment, monke
     op.ctx.controller.click.assert_not_called()
     op.last_screenshot_time += 1
     assert op.confirm_entry().status == '等待零投资入场'
-    op.ctx.controller.btn_press.assert_called_with('xbox_start', press_time=.12)
+    op.ctx.controller.btn_press.assert_called_with(start, press_time=.12)
     op.ctx.controller.click.assert_not_called()
 
 
@@ -245,6 +249,19 @@ def test_investment_rejects_modal_even_with_readable_controls(investment, monkey
     op.ctx.controller.btn_press.assert_not_called()
 
 
+def test_zero_investment_checkpoint_precedes_both_inputs(investment, monkeypatch):
+    op = investment
+    monkeypatch.setattr(enter, 'read_coin_value', lambda *_: '0')
+    gate = Mock(return_value=True)
+    monkeypatch.setattr(enter.dry_run, 'checkpoint', gate)
+    assert op.confirm_entry().status == '等待复核零投资'
+    op.last_screenshot_time += 1
+    assert op.confirm_entry().status == '调试演练停止'
+    gate.assert_called_once_with(op, '贝果-零投资入场')
+    op.ctx.controller.click.assert_not_called()
+    op.ctx.controller.btn_press.assert_not_called()
+
+
 @pytest.mark.parametrize('method', ['in_run_hud', 'is_bagel_result'])
 def test_hazard_requires_verified_entry_before_hud_or_result(investment, monkeypatch, method):
     op = investment
@@ -314,14 +331,18 @@ def test_preset_warning_after_controller_change_never_switches_to_mouse():
     op.round_by_find_and_click_area.assert_not_called()
 
 
-def test_gameplay_guide_turns_pages_then_closes(monkeypatch):
+@pytest.mark.parametrize('device,right,back', [
+    ('xbox', 'xbox_dpad_right', 'xbox_b'), ('ds4', 'ds4_dpad_right', 'ds4_circle'),
+])
+def test_gameplay_guide_turns_pages_then_closes(monkeypatch, device, right, back):
     op = _dialog('高危')
+    op.ctx.game_config.background_gamepad_type = device
     op.ctx.controller.background_mode = True
     state = [(1, 3)]
     monkeypatch.setattr(op, '_gameplay_guide_state', lambda: state[0])
 
     assert op.confirm_entry().status == '翻页玩法引导'
-    assert op.ctx.controller.btn_press.call_args_list == [call('xbox_dpad_right', press_time=.12)]
+    assert op.ctx.controller.btn_press.call_args_list == [call(right, press_time=.12)]
     assert op.confirm_entry().result == R.WAIT
     op.ctx.controller.btn_press.assert_called_once()
 
@@ -332,8 +353,7 @@ def test_gameplay_guide_turns_pages_then_closes(monkeypatch):
     state[0] = (3, 3)
     assert op.confirm_entry().status == '关闭玩法引导'
     assert op.ctx.controller.btn_press.call_args_list == [
-        call('xbox_dpad_right', press_time=.12), call('xbox_dpad_right', press_time=.12),
-        call('xbox_b', press_time=.12),
+        call(right, press_time=.12), call(right, press_time=.12), call(back, press_time=.12),
     ]
     op.ctx.controller.click.assert_not_called()
 
@@ -537,6 +557,38 @@ def test_entry_warning_after_pause_or_stale_frame_cannot_confirm(monkeypatch, pa
     op.round_by_find_and_click_area.assert_not_called()
 
 
+def test_switching_deploy_warning_waits_for_new_complete_frame(monkeypatch):
+    op = _dialog('常规')
+    _show(op, 'p9-entry-after-weapon')
+    op._pending_warning = '未装备武备'
+    op._warning_started_at = op.operation_usage_time - .23
+    op._entry_frame_time = op.last_screenshot_time - 1
+    question = '未穿戴队伍装备（异体刃、抗蚀器），是否直接出战？'
+    monkeypatch.setattr(enter, 'read_entry_warning_text', lambda *_: question[:-5])
+    assert op.confirm_entry().status == '等待出战提示切换完成'
+    monkeypatch.setattr(enter, 'read_entry_warning_text', lambda *_: question)
+    assert op.confirm_entry().status == '等待入场提示新画面'
+    op.ctx.controller.btn_press.assert_not_called()
+    op.last_screenshot_time += .25
+    assert op.confirm_entry().status == '未穿戴队伍装备'
+    op.ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=.12)
+
+
+@pytest.mark.parametrize('elapsed, text', [
+    (1.1, '未穿戴队伍装备'),
+    (.15, '未穿戴队伍装备，是否直接出战，需消耗200'),
+])
+def test_switching_deploy_warning_preserves_timeout_and_cost_checks(monkeypatch, elapsed, text):
+    op = _dialog('常规')
+    _show(op, 'p9-entry-after-weapon')
+    op._pending_warning = '未装备武备'
+    op._warning_started_at = op.operation_usage_time - elapsed
+    monkeypatch.setattr(enter, 'read_entry_warning_text', lambda *_: text)
+    assert op.confirm_entry().is_fail
+    op.ctx.controller.btn_press.assert_not_called()
+    op.round_by_find_and_click_area.assert_not_called()
+
+
 @pytest.mark.parametrize('name', ['p9-entry-after-weapon', 'p20-entry-zero-carry-dialog'])
 def test_plain_equipment_warning_replay_requires_complete_question(real_ocr, name):
     op = _dialog('常规')
@@ -550,6 +602,10 @@ def test_plain_equipment_warning_replay_requires_complete_question(real_ocr, nam
 
 @pytest.mark.parametrize('text,allowed', [
     ('存在未装备武备的代理人，是否直接出战？', True),
+    ('存在未裝备武备的代理人，是否直接出战？', True),
+    ('存在未裝備武備的代理人，是否直接出战？', True),
+    ('存在未裝备武备的代理人，是否直接出战？需消耗200', False),
+    ('存在未裝备武备的代理人', False),
     ('当前代理人队伍未满编，是否直接出战？', True),
     ('未穿戴队伍装备（昇体刀、抗蚀器），是否直接出战？', True),
     ('未装备[抗蚀器】（抗蚀器可以提高代理人的生存能力），是否直接出战？', True),

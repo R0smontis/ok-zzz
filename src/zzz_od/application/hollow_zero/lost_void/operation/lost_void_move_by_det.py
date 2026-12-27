@@ -32,6 +32,7 @@ from zzz_od.operation.zzz_operation import ZOperation
 class LostVoidStuckState:
     stuck_times: int = 0
     prefer_left_escape: bool = True
+    talk_left_first: bool = False
 
 
 class MoveTargetWrapper:
@@ -157,11 +158,13 @@ class LostVoidMoveByDet(ZOperation):
 
         # 需要按方向选的时候 按最大x值选
         # 入口时 从右往左选可以上楼梯
-        self.choose_by_max_x: bool = self.current_region in [
-            LostVoidRegionType.ENTRY,
-        ]
+        # 挚交会谈开局沿桌子右侧绕行，先跟随右侧感叹号，避免横穿桌子。
+        self.choose_by_max_x = (current_region == LostVoidRegionType.ENTRY or
+                                current_region == LostVoidRegionType.FRIENDLY_TALK
+                                and target_type == LostVoidDetector.CLASS_INTERACT)
 
         self.last_target_result: MoveTargetWrapper | None = None  # 最后一次识别到的目标
+        self._entry_missing_since: float | None = None
         self.last_visible_target_list: list[MoveTargetWrapper] = []  # 上一次识别到的全部可见目标
         self.last_target_name: str | None = None  # 最后识别到的交互目标名称
         self.same_target_times: float = 0  # 识别到相同目标的次数
@@ -202,6 +205,7 @@ class LostVoidMoveByDet(ZOperation):
         self.last_visible_target_list = []
         self._movement_anchor = None
         self._movement_anchor_time = 0
+        self._interact_approach = None
 
     def _get_detected_class_names(self, frame_result: DetectFrameResult) -> list[str]:
         return [result.detect_class.class_name for result in frame_result.results]
@@ -261,6 +265,14 @@ class LostVoidMoveByDet(ZOperation):
                              '移动前转向', self.target_type, LostVoidDetector.CLASS_DISTANCE)
                     return self.round_success(LostVoidMoveByDet.STATUS_NEED_DETECT)
 
+            if (self.target_type == LostVoidDetector.CLASS_ENTRY
+                    and getattr(self.ctx.controller, 'background_mode', False)):
+                # 角色跑到画面中央会短暂遮住门标。先在原方向复核，仍能及时响应战斗和交互。
+                now = time.monotonic()
+                if self._entry_missing_since is None:
+                    self._entry_missing_since = now
+                if now - self._entry_missing_since < .6:
+                    return self.round_wait('复核入口标记', wait_round_time=.12)
             log.info('寻路节点[%s] 当前目标=%s 未识别到可追踪目标，检测结果=%s',
                      '移动前转向', self.target_type, self._get_detected_class_summary(frame_result))
             if self.last_target_result is not None:
@@ -274,6 +286,7 @@ class LostVoidMoveByDet(ZOperation):
                     self.get_out_of_stuck()
             self.last_target_result = None
             return self.round_success(LostVoidMoveByDet.STATUS_NO_FOUND)
+        self._entry_missing_since = None
         self.no_target_handle_times = 0
         self.last_target_result = target_result
         pos = target_result.entire_rect.center
@@ -300,7 +313,9 @@ class LostVoidMoveByDet(ZOperation):
 
         if self.check_interact_stop(self.last_screenshot, frame_result):
             self.ctx.controller.stop_moving_forward()
-            return self.round_success(data=self.last_target_name, wait=0.5)
+            # 跑动惯性可能在半秒内越过门口的交互范围。
+            fast_entry = self.target_type == LostVoidDetector.CLASS_ENTRY and getattr(self.ctx.controller, 'background_mode', False)
+            return self.round_success(data=self.last_target_name, wait=0 if fast_entry else 0.5)
 
         target_result = self.get_move_target(frame_result)
 
@@ -465,6 +480,12 @@ class LostVoidMoveByDet(ZOperation):
         if self.target_type != LostVoidDetector.CLASS_ENTRY:
             detect_result = self.ctx.lost_void.detector.get_result_by_x(frame_result, self.target_type,
                                                                         by_max_x=self.choose_by_max_x)
+            if (detect_result is None and self.target_type == LostVoidDetector.CLASS_INTERACT
+                    and self.current_region == LostVoidRegionType.BANGBOO_STORE
+                    and getattr(self.ctx.controller, 'background_mode', False)):
+                detect_result = LostVoidDetector.shop_dialog_marker(self.last_screenshot)
+                if detect_result is not None:
+                    log.debug('通过对白遮挡的感叹号定位商店柜台 %s', detect_result.center)
             if detect_result is not None:
                 return MoveTargetWrapper(detect_result)
             else:
@@ -585,6 +606,24 @@ class LostVoidMoveByDet(ZOperation):
         else:
             return True, '全部可见目标位移都在阈值内'
 
+    def _interact_oscillating(self, rect: Rect, now: float) -> bool:
+        """多个感叹号交替漏检会让镜头来回转动，目标的高度和大小仍基本不变。"""
+        if getattr(self, 'target_type', None) != LostVoidDetector.CLASS_INTERACT:
+            return False
+        state = getattr(self, '_interact_approach', None)
+        if (state is None or abs(rect.center.y - state[0].center.y) > 16
+                or abs(rect.height - state[0].height) > 7 or abs(rect.width - state[0].width) > 7):
+            state = (rect, now, 0, 0)
+        anchor, started, previous_side, crossings = state
+        offset = rect.center.x - self.ctx.controller.standard_width / 2
+        if abs(offset) >= 100:
+            side = 1 if offset > 0 else -1
+            if previous_side and previous_side != side:
+                crossings += 1
+            previous_side = side
+        self._interact_approach = (anchor, started, previous_side, crossings)
+        return now - started >= 6 and crossings >= 2
+
     def check_stuck(self, frame_result: DetectFrameResult, new_target: MoveTargetWrapper) -> OperationRoundResult | None:
         """
         判断是否被困
@@ -611,6 +650,7 @@ class LostVoidMoveByDet(ZOperation):
             self._movement_anchor = rect
             self._movement_anchor_time = now
         stalled_target = now-getattr(self, '_movement_anchor_time', now) >= 6
+        oscillating = self._interact_oscillating(rect, now)
 
         if all_visible_targets_static:
             increase_count = 0.2 if len(visible_target_list) == 1 else 1
@@ -621,11 +661,21 @@ class LostVoidMoveByDet(ZOperation):
         self.last_visible_target_list = visible_target_list
         stuck_threshold = 5 if len(visible_target_list) == 1 else 20
 
-        if self.same_target_times >= stuck_threshold or stalled_target:
-            log.info('寻路脱困：目标=%s，目标持续无位移=%s，可见目标数=%d',
-                     new_target.leftest_target_name, stalled_target, len(visible_target_list))
+        if self.same_target_times >= stuck_threshold or stalled_target or oscillating:
+            log.info('寻路脱困：目标=%s，目标持续无位移=%s，反复转向=%s，可见目标数=%d',
+                     new_target.leftest_target_name, stalled_target, oscillating, len(visible_target_list))
             self.ctx.controller.stop_moving_forward()
             self.stuck_state.stuck_times += 1
+            if (getattr(self, 'current_region', None) == LostVoidRegionType.FRIENDLY_TALK
+                    and self.target_type == LostVoidDetector.CLASS_INTERACT
+                    and self.stuck_state.stuck_times == 1):
+                # 两个同高的会谈标志分列道路两侧，先绕向另一人，避开道路外侧的立柱和墙。
+                peers = [t.entire_rect.center for t in visible_target_list
+                         if t.leftest_target_name == new_target.leftest_target_name
+                         and abs(t.entire_rect.center.y - rect.center.y) < rect.height
+                         and abs(t.entire_rect.center.x - rect.center.x) > 2 * rect.width]
+                if len(peers) == 1:
+                    self.stuck_state.talk_left_first = peers[0].x < rect.center.x
             self._reset_stuck_status()
             if self.stuck_state.stuck_times > 12:
                 return self.round_fail('无法脱困')
@@ -642,14 +692,30 @@ class LostVoidMoveByDet(ZOperation):
         脱困
         @return:
         """
-        # 在大世界 先切换到移动最优角色
+        if (self.current_region == LostVoidRegionType.ENTRY
+                and self.target_type == LostVoidDetector.CLASS_ENTRY
+                and getattr(getattr(self.ctx, 'lost_void', None), 'task_force_opening', False) is True
+                and self.stuck_state.stuck_times <= 2):
+            # 右侧传送门前有矮护栏。普攻会转向身后的训练假人，先侧移绕过护栏再寻门。
+            side = self.ctx.controller.move_d if self.stuck_state.stuck_times == 1 else self.ctx.controller.move_a
+            self.ctx.controller.move_s(press=True, press_time=.2, release=True)
+            side(press=True, press_time=.55, release=True)
+            return self.round_success(LostVoidMoveByDet.STATUS_NEED_DETECT, wait=.15)
+        escape_phase = (self.stuck_state.stuck_times - 1) % 8
+        if (self.current_region == LostVoidRegionType.FRIENDLY_TALK
+                and self.target_type == LostVoidDetector.CLASS_INTERACT and escape_phase < 2):
+            # 先离开桌沿，横向绕开后重新检测。直接前进会再次撞到同一张桌子。
+            self.ctx.controller.move_s(press=True, press_time=.4, release=True)
+            left = self.stuck_state.talk_left_first == (escape_phase == 0)
+            side = self.ctx.controller.move_a if left else self.ctx.controller.move_d
+            side(press=True, press_time=1.1, release=True)
+            return self.round_success(LostVoidMoveByDet.STATUS_NEED_DETECT, wait=.15)
+        # 普通障碍物可以破坏。会谈区绕路时保持当前朝向。
         auto_battle_utils.switch_to_best_agent_for_moving(self.ctx)
-        # 部分障碍物可以破坏，仅在识别到普攻按钮时尝试攻击
         if self.ctx.auto_battle_context.is_normal_attack_btn_available(self.last_screenshot):
             self.ctx.controller.normal_attack(press=True, press_time=0.2, release=True)
             time.sleep(1)
 
-        escape_phase = (self.stuck_state.stuck_times - 1) % 8
         backward_press_time = min(escape_phase * 0.5, 2)
         side_press_time = min((escape_phase + 1) * 0.2, 2)
         forward_press_time = min(escape_phase * 0.2, 2)
@@ -729,6 +795,8 @@ class LostVoidMoveByDet(ZOperation):
                 min_width = 50  # 普通入口的图标
 
             if result.width > min_width and result.height > min_width:
+                if self.target_type == LostVoidDetector.CLASS_ENTRY:
+                    self.last_target_name = target.leftest_target_name
                 return True
 
         return False
@@ -753,6 +821,10 @@ class LostVoidMoveByDet(ZOperation):
         if self.stop_when_disappear:
             return self.round_success(LostVoidMoveByDet.STATUS_ARRIVAL, data=self.last_target_name)
 
+        check_entry = (self.target_type == LostVoidDetector.CLASS_ENTRY
+                       and getattr(self.ctx.controller, 'background_mode', False))
+        if check_entry and self.stop_when_interact:
+            self.screenshot()  # 前面的战斗复核持续一秒，旧图可能仍被遮挡。
         frame_result: DetectFrameResult = self.ctx.lost_void.detect_to_go(
             self.last_screenshot, screenshot_time=self.last_screenshot_time,
             ignore_list=self.ignore_entry_list)
@@ -760,6 +832,9 @@ class LostVoidMoveByDet(ZOperation):
             result = self.round_by_find_area(self.last_screenshot, '战斗画面', '按键-交互')
             if result.is_success:
                 return self.round_success(LostVoidMoveByDet.STATUS_ARRIVAL, data=self.last_target_name)
+
+        if check_entry and self.get_move_target(frame_result) is not None:
+            return self.round_success(LostVoidMoveByDet.STATUS_CONTINUE)
 
         if self.no_target_handle_times >= 7:
             self.no_target_handle_times = 0

@@ -30,6 +30,7 @@ from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING
 
 import numpy as np
+from onedragon.base.controller.pc_button.gamepad_focus import GamepadFocus
 from onedragon.base.geometry.point import Point
 from onedragon.utils import cal_utils
 from onedragon.utils.log_utils import log
@@ -277,10 +278,10 @@ class _InstantChannel:
 
 
 class _TurnWorker:
-    """转向独立线程：主线只给目标方向，这里自己采样、自己判稳、自己转、自己校准。
+    """转向独立线程：读取导航新帧或独立截图中的朝向，判稳后转向并校准。
 
-    主线只提交目标角，不提交朝向；这里按固定间隔自己截小地图读朝向，
-    不等主线循环。连续 3 帧朝向差都在 1 度内才算稳，稳了且与目标差
+    手柄导航优先复用主线已识别的朝向，避免和主线竞争截图锁。
+    连续 3 帧朝向差都在 1 度内才算稳，稳了且与目标差
     超过 5 度才转一次。转完清空历史，等新的 3 帧稳了再算校准样本，
     样本干净了才更新比例。被敌人打转方向时画面一直不稳，这里就一直
     不动手，等稳了再一次性转回去。
@@ -312,6 +313,9 @@ class _TurnWorker:
         self._target_cruise_only: bool = False
         """主线近距离只做边走边转时为 True，单次转向 amplitude 受 CRUISE_TURN_CAP 限制。"""
         self._target_deadband: float = TURN_DEADBAND
+        self._observation: tuple[float, float] | None = None
+        self._last_frame_at: float = 0.0
+        self._epoch: int = 0
         """本次目标用的对准死区；快速移动时主线会传 2 度，默认 5 度。"""
         self._history: deque[float] = deque(maxlen=TURN_STABLE_FRAMES)
         """最近几帧的当前朝向，读不到时清空。"""
@@ -352,11 +356,12 @@ class _TurnWorker:
         )
         self._thread.start()
 
-    def submit(self, target: float | None, cruise_only: bool = False, deadband: float = TURN_DEADBAND) -> None:
+    def submit(self, target: float | None, cruise_only: bool = False, deadband: float = TURN_DEADBAND,
+               observation: tuple[float, float] | None = None) -> None:
         """提交最新目标方向；只存不定夺，转不转由线程自己采样再看。
 
         只写内存，不记输入、不碰截图，调完立刻返回，不会限速主循环。
-        朝向由线程自己按固定间隔采样；暂停期间清空历史，恢复后重新攒够稳定帧。
+        observation 是导航帧的采集时间和镜头朝向。暂停期间清空历史，恢复后重新攒够稳定帧。
 
         Args:
             target: 目标方向（度），None 表示暂停转向。
@@ -367,26 +372,28 @@ class _TurnWorker:
             if self._stopping:
                 return
             if target is None:
-                self._target = None
-                self._history.clear()
-                self._still_since = None
+                self._cancel_locked()
             else:
+                self._observation = observation
                 self._target = target % 360
                 self._target_at = time.monotonic()
                 self._target_cruise_only = cruise_only
                 self._target_deadband = deadband
         self._wake.set()
 
+    def _cancel_locked(self) -> None:
+        """暂停、目标过期后丢弃在途转向，避免恢复时沿用旧帧或续发剩余分段。"""
+        self._epoch += 1
+        self._target = self._observation = self._pending = self._anchor = None
+        self._pending_chunks = 1
+        self._history.clear()
+        self._still_since = None
+
     def stop(self) -> None:
         """停止线程。"""
         with self._lock:
             self._stopping = True
-            self._pending = None
-            self._pending_chunks = 1
-            self._anchor = None
-            self._history.clear()
-            self._target = None
-            self._still_since = None
+            self._cancel_locked()
             self._peak_bins.clear()
             self._peak_key = None
             self._peak_count = 0
@@ -417,7 +424,8 @@ class _TurnWorker:
                     self._target is not None
                     and time.monotonic() - self._target_at > TURN_TARGET_FRESH_SECONDS
                 ):
-                    self._target = None
+                    self._cancel_locked()
+                epoch = self._epoch
                 if self._target is None and self._pending is None:
                     idle = True
                     in_quiet = False
@@ -434,6 +442,19 @@ class _TurnWorker:
                         self._pending is not None
                         and time.monotonic() - self._pending_at < quiet
                     )
+                sample = self._observation
+                if sample is not None:
+                    frame_at, heading = sample
+                    if frame_at - self._last_frame_at > TURN_TARGET_FRESH_SECONDS:
+                        self._history.clear()
+                    # 重复帧不能累计，转动期间收到的帧不能留到静默期后使用。
+                    age = time.time() - frame_at
+                    if frame_at <= self._last_frame_at or not 0 <= age <= TURN_TARGET_FRESH_SECONDS:
+                        in_quiet = True
+                    else:
+                        self._last_frame_at = frame_at
+                        if self._pending is not None and time.monotonic() - self._pending_at - age < quiet:
+                            in_quiet = True
             if idle:
                 self._wake.wait()
                 continue
@@ -442,14 +463,16 @@ class _TurnWorker:
                 self._wake.wait(TURN_SAMPLE_INTERVAL)
                 continue
             try:
-                current = self._sampler()
+                current = self._sampler() if sample is None else heading
             except Exception:
                 log.error('贝果转向采样朝向失败', exc_info=True)
                 current = None
             with self._lock:
                 if self._stopping:
                     return
-                if current is None or (self._target is None and self._pending is None):
+                if epoch != self._epoch:
+                    continue
+                if current is None or not math.isfinite(current) or (self._target is None and self._pending is None):
                     self._history.clear()
                     # 读不到时不计时：重现后重新计时，避免缺数据也算静止。
                     self._still_since = None
@@ -477,10 +500,10 @@ class _TurnWorker:
             with self._lock:
                 if self._stopping:
                     return
-                if self._pending is None and self._target is not None:
+                if epoch == self._epoch and self._pending is None and self._target is not None:
                     if time.monotonic() - self._target_at > TURN_TARGET_FRESH_SECONDS:
                         # 采样过程中也可能过期；下一轮按暂停处理，清空历史后进入空闲。
-                        self._target = None
+                        self._cancel_locked()
                     else:
                         deviation = cal_utils.angle_delta(stable_angle, self._target)
                         deadband = self._target_deadband
@@ -509,9 +532,9 @@ class _TurnWorker:
             if dispatch is None:
                 self._wake.wait(TURN_SAMPLE_INTERVAL)
                 continue
-            self._dispatch_turn(dispatch[0], dispatch[1])
+            self._dispatch_turn(dispatch[0], dispatch[1], epoch)
 
-    def _dispatch_turn(self, actual: float, chunks: int) -> None:
+    def _dispatch_turn(self, actual: float, chunks: int, epoch: int) -> None:
         """执行单笔转向；大角度按 ``chunks`` 均分连发，避开推断的单次鼠标移动约 120 度截断。
 
         段间检查停止与目标取消，末段发完后刷新 ``_pending_at``，保证静默期从最后一段算起。
@@ -526,12 +549,12 @@ class _TurnWorker:
         for idx in range(chunks):
             if idx > 0:
                 time.sleep(TURN_CHUNK_INTERVAL)
-                with self._lock:
-                    if self._stopping or self._target is None:
-                        self._pending = sent if sent else None
-                        self._pending_chunks = sent_chunks if sent else 1
-                        self._pending_at = time.monotonic()
-                        return
+            with self._lock:
+                if self._stopping or self._target is None or epoch != self._epoch:
+                    return
+                if time.monotonic() - self._target_at > TURN_TARGET_FRESH_SECONDS:
+                    self._cancel_locked()
+                    return
             try:
                 self._handler(part)
                 sent += part
@@ -540,6 +563,8 @@ class _TurnWorker:
                 log.error('贝果转向执行失败', exc_info=True)
                 break
         with self._lock:
+            if epoch != self._epoch:
+                return
             self._pending = sent if sent else None
             self._pending_chunks = sent_chunks if sent else 1
             self._pending_at = time.monotonic()
@@ -725,6 +750,9 @@ class BagelInputWorker:
             trust_initial_ratio: 起步校准值是否来自跨局有效记忆；为 True 时开局放开 45 度限幅。
         """
         self.ctx: ZContext = ctx
+        guard = getattr(getattr(ctx.controller, 'btn_controller', None), 'focus_guard', None)
+        self._guard = guard if isinstance(guard, GamepadFocus) else None
+        self._pad_interruptions = self._guard.interruptions if self._guard is not None else 0
         self._forward_want: bool = False
         """主线意图：是否该一直按住前进。"""
         self._forward_down: bool = False
@@ -856,7 +884,8 @@ class BagelInputWorker:
             self._backward_want = False
         self._backward_wake.set()
 
-    def submit_turn(self, target: float | None, cruise_only: bool = False, deadband: float = TURN_DEADBAND) -> None:
+    def submit_turn(self, target: float | None, cruise_only: bool = False, deadband: float = TURN_DEADBAND,
+                    observation: tuple[float, float] | None = None) -> None:
         """提交最新目标方向；只存不定夺，朝向由转向线程自己采样。
 
         只写内存，不记输入，调完立刻返回，不会限速主循环。
@@ -870,7 +899,7 @@ class BagelInputWorker:
         if enabled != self._turn_enabled:
             with self._mouse_lock:
                 self._turn_enabled = enabled
-        self._turn_worker.submit(target, cruise_only=cruise_only, deadband=deadband)
+        self._turn_worker.submit(target, cruise_only=cruise_only, deadband=deadband, observation=observation)
 
     @property
     def turn_ratio(self) -> float:
@@ -943,12 +972,33 @@ class BagelInputWorker:
     def scroll_prompt(self, down: bool) -> None:
         """把提示选中行移一格（前台滚轮，后台十字键）。返回时可开始等待输入后的新截图。"""
         with self._mouse_lock, self._pad_lock:
-            select_prompt_row(self.ctx, down)
+            if self._pad_ready():
+                select_prompt_row(self.ctx, down)
+
+    @property
+    def input_interrupted(self) -> bool:
+        return self._guard is not None and self._guard.interruptions != self._pad_interruptions
+
+    def _pad_ready(self) -> bool:
+        return self._guard is None or not (self.input_interrupted or self._guard.blocked or self._guard.closed)
+
+    def forget_held_inputs(self) -> None:
+        """守护已归零，主线程清除旧路线指令后再接受新一帧的决策。"""
+        if self._guard is None:
+            return
+        with self._forward_lock:
+            self._forward_want = self._forward_down = False
+            self._forward_pressed_at = self._forward_step_until = self._forward_step_duration = None
+            self._forward_released_at = time.time()
+        with self._backward_lock:
+            self._backward_want = self._backward_down = False
+        self._pad_interruptions = self._guard.interruptions
 
     def release_all(self) -> None:
         """暂停时调用：作废排队中的即时动作，并立刻松开全部按键。"""
         self._action_epoch += 1
         self._instant_channel.clear()
+        self.submit_turn(None)
         self.stop_forward()
         self.stop_backward()
         self._release_all_keys()
@@ -968,7 +1018,7 @@ class BagelInputWorker:
 
     def _action_valid(self, epoch: int) -> bool:
         """这条即时动作是否仍有效：停止后全部无效，暂停过的旧版本号无效。"""
-        return not self._stopping and epoch == self._action_epoch
+        return not self._stopping and epoch == self._action_epoch and self._pad_ready()
 
     def shutdown(self) -> None:
         """停止全部通道并松开全部按键；退出路径必须调用，重复调用时直接返回。"""
@@ -1022,8 +1072,9 @@ class BagelInputWorker:
                     if want != self._forward_down:
                         if want:
                             with self._pad_lock:
-                                self.ctx.controller.move_w(press=True)
-                            self._forward_pressed_at = time.monotonic()
+                                if not self._pad_ready() or self.ctx.controller.move_w(press=True) is False:
+                                    want = self._forward_want = False
+                            self._forward_pressed_at = time.monotonic() if want else None
                         else:
                             with self._pad_lock:
                                 self.ctx.controller.move_w(release=True)
@@ -1076,7 +1127,8 @@ class BagelInputWorker:
                     try:
                         with self._pad_lock:
                             if want:
-                                self.ctx.controller.move_s(press=True)
+                                if not self._pad_ready() or self.ctx.controller.move_s(press=True) is False:
+                                    want = self._backward_want = False
                             else:
                                 self.ctx.controller.move_s(release=True)
                         self._backward_down = want
@@ -1133,7 +1185,8 @@ class BagelInputWorker:
         with self._mouse_lock:
             if self._turn_enabled:
                 with self._pad_lock:
-                    self.ctx.controller.turn_by_angle_diff(angle)
+                    if self._pad_ready():
+                        self.ctx.controller.turn_by_angle_diff(angle)
 
     # ---------- 即时通道 ----------
 
@@ -1153,7 +1206,9 @@ class BagelInputWorker:
                 return
             try:
                 with self._pad_lock:
-                    self.ctx.controller.move_w(press=True)
+                    if not self._pad_ready() or self.ctx.controller.move_w(press=True) is False:
+                        self._forward_want = False
+                        return
                 self._forward_down = True
                 self._forward_pressed_at = time.monotonic()
                 if self._forward_step_duration is not None:
@@ -1174,6 +1229,8 @@ class BagelInputWorker:
         controller = self.ctx.controller
         if command.kind == TAP_INTERACT:
             with self._pad_lock:
+                if not self._action_valid(command.epoch):
+                    return
                 controller.interact(press=True)
             time.sleep(command.duration or 0.0)
             with self._pad_lock:
@@ -1184,12 +1241,16 @@ class BagelInputWorker:
             if pad_driven(self.ctx):
                 # 后台没有可点的光标位置；手柄的确认键推进对话。
                 with self._pad_lock:
+                    if not self._action_valid(command.epoch):
+                        return
                     controller.interact(press=True, press_time=command.duration or 0.08, release=True)
             else:
                 controller.click(SCREEN_CENTER, press_time=command.duration or 0.08)
             return
         if command.kind == HOLD_INTERACT:
             with self._pad_lock:
+                if not self._action_valid(command.epoch):
+                    return
                 controller.interact(press=True)
             return
         if command.kind == RELEASE_INTERACT:
@@ -1200,13 +1261,16 @@ class BagelInputWorker:
             # 冲刺是「按住前进再连点闪避」，顺序反了会变成静止闪避。
             self._ensure_forward_down()
             with self._pad_lock:
-                controller.dodge()
+                if self._action_valid(command.epoch):
+                    controller.dodge()
             return
         if command.kind == SIDE_STEP:
             # 侧移方向由 angle 给出：-1 向左（A），1 向右（D）。
             # 前进键保持按住，侧移变成斜向，能顺着墙滑出卡位。
             key = controller.move_a if command.angle < 0 else controller.move_d
             with self._pad_lock:
+                if not self._action_valid(command.epoch):
+                    return
                 key(press=True)
             time.sleep(command.duration or 0.0)
             with self._pad_lock:

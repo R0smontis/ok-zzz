@@ -33,84 +33,77 @@ class NotifyApp(ZApplication):
         发送通知
         :return:
         """
-        self.exist_failure = False
-
+        if not self.ctx.notify_config.enable_notify:
+            return self.round_success('通知已关闭')
         message = self.format_message()
-
-        self.ctx.push_service.push(
-            title=self.ctx.notify_config.title,
-            content=message,
-            image=self.last_screenshot
-        )
-
+        if not message:
+            return self.round_success('近三小时没有已结束的日常任务')
+        service = self.ctx.push_service
+        if service is None:
+            return self.round_fail('通知服务未启动')
+        try:
+            sent, error = service.push(
+                title=self.ctx.notify_config.title,
+                content=message,
+                image=self.last_screenshot,
+            )
+        except Exception as exc:
+            # 渠道可能已接收消息。返回终态，避免操作框架自动重发或泄露请求地址。
+            return self.round_fail(f'通知渠道异常（{type(exc).__name__}）')
+        if not sent:
+            return self.round_fail('通知发送失败，请检查推送渠道')
         if self.exist_failure:
-            return self.round_fail(wait=5)
-        else:
-            return self.round_success(wait=5)
+            return self.round_fail('通知已发送，部分日常任务失败')
+        return self.round_success('部分渠道发送成功' if error else '通知已发送')
 
-    # 消息格式化
     def format_message(self) -> str:
+        """只汇总当前账号启用的日常任务，跳过未开始、运行中和过期记录。"""
         success = []
         failure = []
         charge_power_text = None
-
-        group_config = self.ctx.app_group_manager.get_one_dragon_group_config(instance_idx=self.ctx.current_instance_idx)
-        for app_config in group_config.app_list:
-            run_record: AppRunRecord = self.ctx.run_context.get_run_record(
-                app_id=app_config.app_id,
-                instance_idx=self.ctx.current_instance_idx
-            )
-            if run_record is None:
+        self.exist_failure = False
+        run = self.ctx.run_context
+        instance = self.ctx.current_instance_idx
+        names = run.get_application_name_map()
+        for app_id, enabled in run.get_group_app_ids(instance_idx=instance):
+            if not enabled or app_id == notify_const.APP_ID or app_id not in names:
                 continue
-            if not self.is_within_time(run_record.run_time):
+            record = run.get_run_record(app_id=app_id, instance_idx=instance)
+            if record is None or not self.is_within_time(record.run_time):
                 continue
-            if isinstance(run_record, ChargePlanRunRecord):
-                charge_power = run_record.get_estimated_charge_power()
-                if charge_power >= 0:
-                    charge_power_text = (
-                        f'当前体力：{charge_power}/{ChargePlanRunRecord.MAX_CHARGE_POWER}'
-                    )
-            if run_record.run_status_under_now == AppRunRecord.STATUS_SUCCESS:
-                success.append(app_config.app_name)
-            if run_record.run_status_under_now == AppRunRecord.STATUS_FAIL:
-                failure.append(app_config.app_name)
-                self.exist_failure = True
+            status = record.run_status_under_now
+            if status == AppRunRecord.STATUS_SUCCESS:
+                success.append(names[app_id])
+            elif status == AppRunRecord.STATUS_FAIL:
+                failure.append(names[app_id])
+            else:
+                continue
+            if isinstance(record, ChargePlanRunRecord):
+                power = record.get_estimated_charge_power()
+                if power >= 0:
+                    charge_power_text = f'预计体力 {power}/{ChargePlanRunRecord.MAX_CHARGE_POWER}'
 
-        parts = ["一条龙运行完成："]
+        if not success and not failure:
+            return ''
+        self.exist_failure = bool(failure)
+        parts = ['一条龙运行完成']
+        if failure:
+            parts.append('失败任务  ' + '、'.join(failure))
+        if success:
+            parts.append('成功任务  ' + '、'.join(success))
         if charge_power_text is not None:
             parts.append(charge_power_text)
-        has_failure = bool(failure)
-        has_success = bool(success)
+        return '\n'.join(parts)
 
-        if has_failure:
-            parts.append(f"❌ 失败指令：{', '.join(failure)}")
-        elif has_success:
-            parts.append("全部成功✅")
-
-        if has_success:
-            parts.append(f"✅ 成功指令：{', '.join(success)}")
-        elif not has_failure:
-            parts.append("全部失败❌")
-
-        return "\n".join(parts)
-
-    def is_within_time(self, time_str: str) -> bool:
+    @staticmethod
+    def is_within_time(time_str: str) -> bool:
         end_time = datetime.now()
-        try:
-            # 解析输入的时间字符串，格式为月-日 时:分
-            parsed_time = datetime.strptime(time_str, "%m-%d %H:%M")
-        except ValueError:
-            # 时间格式不正确
-            return False
-
         candidates = []
-        # 生成当前年份和前一年的候选时间
-        for year in [end_time.year, end_time.year - 1]:
+        for year in (end_time.year, end_time.year - 1):
             try:
-                candidate = parsed_time.replace(year=year)
-                candidates.append(candidate)
+                # 直接使用候选年份解析，避免默认年份 1900 无法解析 2 月 29 日。
+                candidates.append(datetime.strptime(f'{year}-{time_str}', '%Y-%m-%d %H:%M'))
             except ValueError:
-                # 处理无效日期（如闰年的2月29日）
                 continue
 
         start_time = end_time - timedelta(hours=3)

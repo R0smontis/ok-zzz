@@ -46,25 +46,29 @@ def decode(value):
     return cv2.imdecode(np.frombuffer(base64.b64decode(value), np.uint8), cv2.IMREAD_COLOR)
 
 
-def test_active_preview_is_passive_masks_uid_and_obeys_box_toggle(engine):
+def test_active_preview_is_passive_masks_uid_and_obeys_box_toggle(engine, monkeypatch):
+    # 直接覆盖 800 ms 有效期的两侧，避免把编码或进程调度耗时计入识别框年龄。
+    now = [100.]
+    monkeypatch.setattr(preview, 'time', SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0]))
     capture = engine.next_frame
     assert preview.thumbnail(engine, False) is None
     capture.assert_not_called()
     source = engine.next_frame()
     box = SimpleNamespace(x=80, y=110, width=150, height=170)
     entries = preview.og.ok.screenshot.ui_dict
-    entries['hit'] = [[box], time.time(), (255, 32, 32, 255)]
+    entries['hit'] = [[box], now[0], (255, 32, 32, 255)]
     plain = decode(preview.thumbnail(engine, False))
     assert plain.shape == (270, 480, 3)
     assert plain[-3:, -18:].max() < 15
     assert plain[55, 75].min() > 175
     preview.snapshot_matches.assert_not_called()
     preview.enable_matches.assert_called_with(0)
+    now[0] += .79
     marked = decode(preview.thumbnail(engine, True))
     preview.enable_matches.assert_called_with(17)
     preview.snapshot_matches.assert_called_once_with(17)
     assert marked[55, 75, 2] > marked[55, 75, 1]
-    entries['hit'][1] -= 2
+    now[0] += .02
     assert np.array_equal(decode(preview.thumbnail(engine, True)), plain)
     assert np.all(source == 180)
     engine.method.get_frame.assert_not_called()

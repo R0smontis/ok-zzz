@@ -146,10 +146,13 @@ class BagelSafeLedger:
         same_stack = (
             tracked and previous is not None and previous[:2] == item
             and action != ACTION_SWAP
+            and (not chosen_name or not self.slot_names.get(slot) or chosen_name == self.slot_names[slot])
         )
         # 同一格已有同种物品时（显式叠放或手柄自动选到已有格）累加本次装入价值；
         # 换入不同物品则视为原价值已离开安全箱，只保留本次装入价值。
-        if same_stack and previous is not None and previous[:2] == item:
+        if type(value) is not int or value <= 0:
+            value = None
+        if same_stack:
             old_value = self.slot_values.get(slot)
             if old_value is None or value is None:
                 self.slot_values[slot] = None
@@ -194,6 +197,9 @@ class BagelSafeLedger:
                 self.slot_values.pop(slot, None)
             elif previous.get(slot) is None or previous[slot][:2] != self.slot_items[slot][:2]:
                 self.slot_values[slot] = None
+            elif (previous[slot][2] is not None and self.slot_items[slot][2] is not None
+                  and previous[slot][2] != self.slot_items[slot][2]):
+                self.slot_values[slot] = None
 
     def slot_value(self, slot: int, item_type: str, quality: str) -> int | None:
         """读取指定安全箱格的已核实价值；格内物品不匹配或未核实时返回 None。"""
@@ -204,7 +210,7 @@ class BagelSafeLedger:
 
     def remember_slot_value(self, slot: int, value: int | None, *, name: str | None = None) -> None:
         """记录退出前扫描到的安全箱格已核实价值；不改变占用与类型信息。"""
-        if value is None or value <= 0:
+        if type(value) is not int or value <= 0:
             return
         self.slot_values[slot] = value
         if name:
@@ -216,12 +222,15 @@ class BagelSafeLedger:
     ) -> None:
         """记录界面扫描到的安全箱格：核对类型/品质后保存已读出的价值或未知标记。"""
         previous = self.slot_items.get(slot)
-        if previous is None or previous[:2] != (item_type, quality):
+        changed = (previous is None or previous[:2] != (item_type, quality)
+                   or (name and self.slot_names.get(slot) and self.slot_names[slot] != name))
+        if changed:
             self.slot_items[slot] = (item_type, quality, None)
             self.slot_names[slot] = name
+            self.slot_values[slot] = None
         elif name:
             self.slot_names[slot] = name
-        if value is not None and value > 0:
+        if type(value) is int and value > 0:
             self.slot_values[slot] = value
         elif slot not in self.slot_values:
             self.slot_values[slot] = None

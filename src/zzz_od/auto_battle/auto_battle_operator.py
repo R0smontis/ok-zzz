@@ -16,6 +16,7 @@ from onedragon.base.conditional_operation.loader import ConditionalOperatorLoade
 from onedragon.base.conditional_operation.operation_def import OperationDef
 from onedragon.base.conditional_operation.scene import Scene
 from onedragon.base.conditional_operation.operator import ConditionalOperator
+from onedragon.base.controller.pc_button.gamepad_focus import current_focus
 from onedragon.base.controller.input_guard import execution_input_guard
 from onedragon.utils import thread_utils
 from onedragon.utils.log_utils import log
@@ -177,13 +178,27 @@ class AutoBattleOperator(ConditionalOperator):
         """
         ConditionalOperator.dispose(self)
 
+    def _make_input_guard(self, *, periodic=False):
+        allowed = super()._make_input_guard()
+        context = getattr(self.ctx, 'ctx', None)
+        focus = current_focus(context)
+        if focus is None:
+            return allowed
+        # 连招一经打断即作废。周期线程贯穿整场，允许它在读到恢复后的新帧时重新判断。
+        count = None if periodic else focus.interruptions
+        if not periodic and not focus.accepts_frame(self.ctx.last_battle_frame_time, count):
+            return lambda: False
+        return lambda: (allowed() and current_focus(context) is focus
+                        and focus.accepts_frame(self.ctx.last_battle_frame_time, count))
+
     def start_running_async(self) -> bool:
         success = ConditionalOperator.start_running_async(self)
         if success and not self.event_only:
             self._periodic_generation += 1
             self._stop_event.clear()
             gen = self._periodic_generation
-            lock_f = _auto_battle_operator_executor.submit(self._guarded_periodic, gen, self._make_input_guard())
+            lock_f = _auto_battle_operator_executor.submit(
+                self._guarded_periodic, gen, self._make_input_guard(periodic=True))
             lock_f.add_done_callback(thread_utils.handle_future_result)
 
         return success

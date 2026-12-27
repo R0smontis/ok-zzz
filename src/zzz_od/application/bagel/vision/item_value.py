@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 from onedragon.utils.log_utils import log
 
 if TYPE_CHECKING:
@@ -116,6 +118,37 @@ def read_item_name(ctx: ZContext, screen: MatLike) -> str | None:
     return cleaned
 
 
+def _single_unit_header(ctx, screen, text, quantity):
+    """只在详情行实见 1/1、格内也是 1 件时，拆开 OCR 连读的单价和件数。"""
+    if quantity != 1 or screen is None or screen.shape != (1080, 1920, 3):
+        return None
+    combined = re.fullmatch(r'([1-9][0-9]{1,7})11', _compact(text))
+    if not combined:
+        return None
+    # 4K 手柄实帧的单价、灰色叠放图标、1/1 之间各有 10 像素以上间隔。
+    mask = screen[190:214, 840:1030].min(axis=2) > 202
+    xs = np.flatnonzero(mask.any(axis=0))
+    if not xs.size:
+        return None
+    groups = np.split(xs, np.flatnonzero(np.diff(xs) > 9) + 1)
+    if len(groups) != 3:
+        return None
+    price, icon, count = groups
+    if not (8 <= price[0] <= 14 and 10 <= icon.size <= 18 and 23 <= count[-1]-count[0] <= 27):
+        return None
+    glyph = mask[:, count[0]:count[-1]+1]
+    if min(glyph[:, :7].sum(0).max(), glyph[:, -7:].sum(0).max()) < 10:
+        return None
+    top = np.nonzero(glyph[5:12, 8:-8])[1]
+    bottom = np.nonzero(glyph[12:20, 8:-8])[1]
+    if min(top.size, bottom.size) < 5 or top.mean() - bottom.mean() < 1:
+        return None
+    unit = _ocr_line(ctx, screen, (838, 185, 840 + int(price[-1]) + 12, 218))
+    if unit is None or _compact(unit) != combined[1]:
+        return None
+    return ItemWorth(int(combined[1]), 1, int(combined[1]))
+
+
 def read_item_worth(ctx: ZContext, screen: MatLike, center: Point) -> ItemWorth | None:
     """读取当前聚焦格子物品的单价与总价值。
 
@@ -130,9 +163,21 @@ def read_item_worth(ctx: ZContext, screen: MatLike, center: Point) -> ItemWorth 
     # 详情栏同时显示单价和件数。斜杠漏读时，31500 和 1/1 会被拼成 3150011。
     # 只接受带件数分隔符的读数，避免在换出之前就把候选高估百倍。
     if '/' not in text:
-        text = _ocr_line(ctx, screen, (805, 180, 1080, 224))
-        if not text or '/' not in text:
-            return None
+        narrow = _ocr_line(ctx, screen, (805, 180, 1080, 224))
+        if not narrow or '/' not in narrow:
+            if screen is None:
+                return None
+            quantity = read_quantity(ctx, screen, center)
+            if quantity is None and re.fullmatch(r'[1-9][0-9]{1,7}11', _compact(text)):
+                # 手柄选中的背包格会放大，底部件数向下偏移。始终保留整格宽度。
+                from onedragon.base.geometry.point import Point
+
+                shifted = {read_quantity(ctx, screen, Point(center.x, center.y + dy))
+                           for dy in (2, 4)}
+                if shifted - {None} == {1}:
+                    quantity = 1
+            return _single_unit_header(ctx, screen, text, quantity)
+        text = narrow
     quantity = read_quantity(ctx, screen, center)
     parsed = parse_item_header(text, quantity)
     if parsed is None:

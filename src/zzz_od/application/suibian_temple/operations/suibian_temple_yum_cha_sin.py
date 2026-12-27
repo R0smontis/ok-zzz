@@ -3,26 +3,22 @@
 # 来源: https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon
 # 路径: zzz_od/application/suibian_temple/operations/suibian_temple_yum_cha_sin.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
-import time
-
-import cv2
-import numpy as np
 from cv2.typing import MatLike
 
 from onedragon.base.geometry.point import Point
 from onedragon.base.geometry.rectangle import Rect
+from onedragon.base.operation import dry_run
 from onedragon.base.operation.application import application_const
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_round_result import OperationRoundResult
-from onedragon.utils import cv2_utils, str_utils
+from onedragon.utils import str_utils
 from onedragon.utils.i18_utils import gt
-from zzz_od.application.suibian_temple.operations.suibian_temple_adventure_dispatch import (
-    SuibianTempleAdventureDispatch,
-    SuibianTempleAdventureDispatchDuration,
-)
+from src.navigation.common import bump, ocr_rows
+from src.navigation.suibian_orders import (free_refresh_button, period_progress, period_submit_button,
+                                          read_period_order)
 from zzz_od.application.suibian_temple.operations.suibian_temple_craft_dispatch import SuibianTempleCraftDispatch
-from zzz_od.application.suibian_temple.suibian_temple_config import SuibianTempleConfig
+from zzz_od.application.suibian_temple.suibian_temple_config import CraftBudget, SuibianTempleConfig
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.zzz_operation import ZOperation
 
@@ -36,7 +32,7 @@ class RegularProcurementPos:
 
 class SuibianTempleYumChaSin(ZOperation):
 
-    def __init__(self, ctx: ZContext, submit_only: bool = False):
+    def __init__(self, ctx: ZContext, submit_only: bool = False, craft_budget: CraftBudget | None = None):
         """
         随便观 - 饮茶仙
 
@@ -45,12 +41,10 @@ class SuibianTempleYumChaSin(ZOperation):
         操作步骤
         0. 进入饮茶仙画面
         1. 切换到 定期采买
-        2. 不断点击 提交、刷新
+        2. 核对订单材料后提交，仅使用免费刷新
         3. 遍历采办清单 点红色(缺少)材料
         4. 尝试制造
-        5. 不可制造则尝试游历
-        6. 不可游历则退出
-        7. 遍历采办清单结束后退出
+        5. 结束采办后，交由游历节点按配置派遣
 
         Args:
             ctx: 上下文
@@ -63,21 +57,19 @@ class SuibianTempleYumChaSin(ZOperation):
             instance_idx=self.ctx.current_instance_idx,
             group_id=application_const.DEFAULT_GROUP_ID,
         )
+        self.craft_budget = craft_budget or CraftBudget(self.config.craft_quantity_limit)
         self.submit_only: bool = submit_only  # 只进行提交 不进行材料缺失的判断
-
-        self.last_yum_cha_opt: str = ''  # 上一次饮茶仙的选项
-        self.last_yum_cha_period: bool = False  # 饮茶仙是否点击过定期采购了
 
         self.done_procurement_list: list[str] = []  # 已经点击过的定期采办列表
         self.done_material_pos_list: set[Rect] = set()  # 已经点击过的材料位置 每次打开一个委托时候重置
         self.done_material_list: list[str] = []  # 已经点击过的材料名称
-        self.done_craft: bool = False  #  是否进行了制造
-        self.skip_adventure: bool = False  # 已经无法再派遣了 后续跳过
 
     def execute(self):
         if getattr(self.ctx.controller, 'background_mode', False):
             from src.navigation.suibian import SuibianPadFlow, yum_cha_step
-            return SuibianPadFlow(self.ctx, self.op_name, yum_cha_step).execute()
+            return SuibianPadFlow(self.ctx, self.op_name, yum_cha_step, config=self.config).execute()
+        if not self.config.yum_cha_submit_enabled:
+            return self.op_success(status='未开启定期采办提交')
         return ZOperation.execute(self)
 
     @operation_node(name='前往饮茶仙', is_start_node=True)
@@ -108,63 +100,58 @@ class SuibianTempleYumChaSin(ZOperation):
                                                  success_wait=1, retry_wait=1)
 
     @node_from(from_name='前往定期采办')
-    @operation_node(name='定期采办提交', node_max_retry_times=2)
+    @node_from(from_name='检查定期采办委托', status='已选择委托')
+    @operation_node(name='定期采办提交', node_max_retry_times=2, timeout_seconds=35)
     def regular_procurement_submit(self) -> OperationRoundResult:
-        """
-        3. 不断点击 提交、刷新
-        """
-        target_cn_list: list[str] = [
-            '确认',
-            '已达上限',
-        ]
-        result = self.round_by_ocr_and_click_by_priority(target_cn_list)
-        if result.is_success:
-            if result.status == '已达上限':
-                return self.round_success(status=result.status)
-            return self.round_wait(status=result.status, wait=1)
+        rows = ocr_rows(self, self.last_screenshot)
+        progress = period_progress(rows)
+        pending = getattr(self, '_yum_pending', None)
+        if pending:
+            before, total = pending.progress
+            if progress == (min(before + pending.reward, total), total):
+                self._yum_pending = None
+                self._yum_checks = 0
+            elif bump(self, '_yum_checks', 4):
+                return self.round_success(status='提交结果未核验')
+            else:
+                return self.round_wait(status='核对定期采办进度', wait=.6)
+        previous = self.__dict__.pop('_yum_quote', None)
+        if self.config.yum_cha_submit_enabled is not True or not progress:
+            return self.round_retry(status='定期采办入口未核验', wait=.5)
+        if progress[0] == progress[1]:
+            return self.round_success(status='已达上限')
+        order = read_period_order(rows, self.last_screenshot, gamepad=False)
+        if not order:
+            return self.round_retry(status='订单或材料未核验', wait=.5)
+        button = period_submit_button(rows, self.last_screenshot, gamepad=False)
+        if previous != (order, button is not None):
+            self._yum_quote = order, button is not None
+            return self.round_wait(status=f'核对定期采办 {order.name}', wait=.5)
+        if order.name not in self.done_procurement_list:
+            self.done_procurement_list.append(order.name)
+        if not order.sufficient:
+            if self.submit_only or self.craft_budget.remaining <= 0:
+                return self.round_success(status='检查下一单')
+            return self.round_success(status='检查缺少的素材')
+        if button is None:
+            return self.round_success(status='检查下一单')
+        if dry_run.checkpoint(self, '随便观-提交采办'):
+            return self.round_fail('调试演练停止')
+        self._yum_pending = order
+        if self.ctx.controller.click(button) is False:
+            return self.round_fail(status='定期采办提交未送达')
+        return self.round_wait(status=f'提交定期采办 {order.name}', wait=1)
 
-        submit_area = self.ctx.screen_loader.get_area('随便观-饮茶仙', '按钮-定期采办-提交')
-        submit_part = cv2_utils.crop_image_only(self.last_screenshot, submit_area.rect)
-        if self.is_btn_available(submit_part):
-            result = self.round_by_find_and_click_area(self.last_screenshot, '随便观-饮茶仙', '按钮-定期采办-提交')
-            if result.is_success:
-                return self.round_wait(status=result.status, wait=1)
-
-        if self.config.yum_cha_sin_period_refresh:
-            refresh_area = self.ctx.screen_loader.get_area('随便观-饮茶仙', '按钮-定期采办-刷新')
-            refresh_part = cv2_utils.crop_image_only(self.last_screenshot, refresh_area.rect)
-            if self.is_btn_available(refresh_part):
-                result = self.round_by_find_and_click_area(self.last_screenshot, '随便观-饮茶仙', '按钮-定期采办-刷新')
-                if result.is_success:
-                    return self.round_wait(status=result.status, wait=1)
-
-        return self.round_retry(status='未发现可提交委托', wait=0.3)
-
-    def is_btn_available(self, btn_part: MatLike) -> bool:
-        """
-        判断按钮是否可用
-        Args:
-            btn_part: 按钮图片
-
-        Returns:
-            bool: 是否可用
-        """
-        h, s, v = cv2.split(cv2.cvtColor(btn_part, cv2.COLOR_RGB2HSV))
-        threshold = int(255 * 0.9)
-        high_brightness_pixels = np.sum(v > threshold)
-        total_pixels = v.size
-        ratio = high_brightness_pixels / total_pixels if total_pixels > 0 else 0
-        return ratio > 0.8
-
-    @node_from(from_name='定期采办提交', success=False)
+    @node_from(from_name='定期采办提交', status='检查下一单')
     @node_from(from_name='返回定期采办')
     @operation_node(name='检查定期采办委托', node_max_retry_times=2)
     def check_regular_procurement(self) -> OperationRoundResult:
         """
         4. 遍历采办清单 选择其中一个
         """
-        if self.submit_only:
-            return self.round_success(status='跳过缺失材料判断')
+        rows = ocr_rows(self, self.last_screenshot)
+        if not period_progress(rows) or bump(self, '_yum_order_checks', 20):
+            return self.round_fail(status='定期采办列表已检查')
 
         current_list = self.get_regular_procurement_pos(self.last_screenshot)
         for current_item in current_list:
@@ -177,7 +164,17 @@ class SuibianTempleYumChaSin(ZOperation):
             self.ctx.controller.click(current_item.pos.center)
 
             self.done_material_pos_list = set()
-            return self.round_success(status=current_item.name, wait=1)
+            return self.round_success(status='已选择委托', wait=1)
+
+        free = free_refresh_button(rows)
+        if (self.config.yum_cha_sin_period_refresh is True and free
+                and not getattr(self, '_yum_refreshed', False)):
+            if dry_run.checkpoint(self, '随便观-刷新采办'):
+                return self.round_fail('调试演练停止')
+            self._yum_refreshed = True
+            if self.ctx.controller.click(free) is False:
+                return self.round_fail(status='免费刷新未送达')
+            return self.round_wait(status='免费刷新定期采办', wait=1)
 
         area = self.ctx.screen_loader.get_area('随便观-饮茶仙', '区域-任务列表')
         start = area.center
@@ -216,7 +213,7 @@ class SuibianTempleYumChaSin(ZOperation):
 
         return task_list
 
-    @node_from(from_name='检查定期采办委托')
+    @node_from(from_name='定期采办提交', status='检查缺少的素材')
     @operation_node(name='检查缺少的素材', node_max_retry_times=2)
     def check_lack_of_material(self) -> OperationRoundResult:
         """
@@ -259,7 +256,8 @@ class SuibianTempleYumChaSin(ZOperation):
     @node_from(from_name='检查缺少的素材')
     @operation_node(name='前往制作')
     def goto_craft(self) -> OperationRoundResult:
-        self.done_craft = False
+        if self.craft_budget.remaining <= 0:
+            return self.round_success(status='材料已处理过')
         name_area = self.ctx.screen_loader.get_area('随便观-饮茶仙', '区域-材料名称')
         ocr_result_list = self.ctx.ocr_service.get_ocr_result_list(
             self.last_screenshot,
@@ -283,59 +281,13 @@ class SuibianTempleYumChaSin(ZOperation):
             self.ctx,
             from_craft=False,
             chosen_item_list=[],
+            craft_budget=self.craft_budget,
         )
-        op_result = op.execute()
-        if op_result.success and op_result.data == True:
-            self.done_craft = True
-        else:
-            self.done_craft = False
-        return self.round_success(status=op_result.status)
-
-    @node_from(from_name='制造派驻')
-    @operation_node(name='前往游历')
-    def goto_adventure(self) -> OperationRoundResult:
-        if self.done_craft:
-            return self.round_success(status='无需前往游历')
-
-        if self.skip_adventure:
-            return self.round_success(status='无需前往游历')
-
-        return self.round_by_find_and_click_area(screen_name='随便观-饮茶仙', area_name='按钮-游历',
-                                                 success_wait=1, retry_wait=1)
-
-    @node_from(from_name="前往游历")
-    @operation_node(name='派遣游历小队')
-    def do_adventure(self) -> OperationRoundResult:
-        op = SuibianTempleAdventureDispatch(
-            self.ctx,
-            SuibianTempleAdventureDispatchDuration[self.config.adventure_duration],  # type: ignore
-        )
-        op_result = op.execute()
-        if op_result.status == SuibianTempleAdventureDispatch.STATUS_CANT_DISPATCH:
-            self.skip_adventure = True
-
-        return self.round_by_op_result(op_result)
-
-    @node_from(from_name='派遣游历小队')
-    @operation_node(name='从游历返回材料菜单')
-    def back_to_material_menu_2(self) -> OperationRoundResult:
-        result = self.round_by_find_and_click_area(screen_name='随便观-饮茶仙', area_name='按钮-返回')
-        if result.is_success:
-            time.sleep(0.5)  # 移开鼠标 防止挡住了返回按钮
-            area = self.ctx.screen_loader.get_area('随便观-饮茶仙', '按钮-返回')
-            self.ctx.controller.mouse_move(area.right_bottom + Point(50, 50))
-            return self.round_wait(status=result.status, wait=0.5)
-
-        result = self.round_by_find_area(self.last_screenshot, screen_name='随便观-饮茶仙', area_name='按钮-制造')
-        if result.is_success:
-            return self.round_success(status=result.status, wait=1)
-
-        return self.round_retry(status='未找到返回按钮', wait=1)
+        return self.round_by_op_result(op.execute())
 
     @node_from(from_name='检查缺少的素材', success=False)
     @node_from(from_name='前往制作', status='材料已处理过')
-    @node_from(from_name='前往游历', status='无需前往游历')
-    @node_from(from_name='从游历返回材料菜单')
+    @node_from(from_name='制造派驻')
     @operation_node(name='返回定期采办')
     def back_to_regular_procurement(self) -> OperationRoundResult:
         screen = self.check_and_update_current_screen(self.last_screenshot, screen_name_list=['随便观-饮茶仙'])
@@ -349,9 +301,10 @@ class SuibianTempleYumChaSin(ZOperation):
         return self.round_retry(status='未识别当前画面', wait=1)
 
     @node_from(from_name='定期采办提交', status='已达上限')
+    @node_from(from_name='定期采办提交', status='提交结果未核验')
+    @node_from(from_name='定期采办提交', success=False)
     @node_from(from_name='检查定期采办委托', success=False)
-    @node_from(from_name='检查定期采办委托', status='跳过缺失材料判断')
-    @operation_node(name='返回随便观')
+    @operation_node(name='返回随便观', timeout_seconds=25)
     def back_to_entry(self) -> OperationRoundResult:
         current_screen_name = self.check_and_update_current_screen(self.last_screenshot, screen_name_list=['随便观-入口'])
         if current_screen_name is not None:

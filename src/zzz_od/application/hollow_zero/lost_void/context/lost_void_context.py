@@ -7,6 +7,7 @@ import os
 import re
 import time
 
+import cv2
 from cv2.typing import MatLike
 from onedragon.base.geometry.rectangle import Rect
 
@@ -67,8 +68,11 @@ class LostVoidContext:
         # health panel is indistinguishable from an enemy's. ENTRY alone is also the
         # fallback for unknown rooms, so it cannot carry this meaning.
         self.in_start_room: bool = False
+        self._arrow_since: float | None = None
+        self.mission_name = ''
 
     def init_before_run(self) -> None:
+        self._arrow_since = None
         self.priority_updated = False
         self.dynamic_priority_list = []
         self.dynamic_abandon_list = []
@@ -162,7 +166,26 @@ class LostVoidContext:
             instance_idx=self.ctx.current_instance_idx,
             group_id=application_const.DEFAULT_GROUP_ID,
         )
+        self.mission_name = config.mission_name
         self.challenge_config = LostVoidChallengeConfig(config.challenge_config)
+
+    @property
+    def task_force_opening(self) -> bool:
+        return (getattr(self, 'in_start_room', False)
+                and getattr(self, 'mission_name', '') == '特遣调查'
+                and getattr(self.ctx.controller, 'background_mode', False))
+
+    @staticmethod
+    def _portal_visible(screen, mark) -> bool:
+        # 摊位和特遣调查准备区的武备 NPC 头顶会变成与房门相似的圆形图标。
+        # 核对图标下方的紫色传送门，远处的门只占标记宽度的一小部分。
+        x, y = int(mark.center[0]), int(mark.y2)
+        width, height = int(mark.width), int(mark.height)
+        patch = screen[y:y+2*height, max(x-width, 0):x+width]
+        if not patch.size:
+            return False
+        mask = cv2.inRange(cv2.cvtColor(patch, cv2.COLOR_RGB2HSV), (122, 82, 72), (165, 255, 255))
+        return cv2.countNonZero(mask) >= mask.size * .02
 
     def in_normal_world(self, screen: MatLike) -> bool:
         """
@@ -205,6 +228,18 @@ class LostVoidContext:
 
         frame = self.ctx.lost_void.detector.run(screen, run_time=screenshot_time,
                                                label_list=to_detect_labels)
+        if getattr(getattr(self.ctx, 'controller', None), 'background_mode', False):
+            always = (LostVoidDetector.CLASS_INTERACT, LostVoidDetector.CLASS_DISTANCE)
+            opening = self.task_force_opening
+            shop = LostVoidRegionType.BANGBOO_STORE.value.value
+            visible = []
+            for mark in frame.results:
+                label = mark.detect_class.class_name
+                if (label in always or (not opening and label[5:] != shop)
+                        or self._portal_visible(screen, mark)):
+                    visible.append(mark)
+            if len(visible) != len(frame.results):
+                frame = DetectFrameResult(frame.raw_image, visible, frame.run_time)
         completed = getattr(self, 'completed_npc_names', set())
         ocr = getattr(self.ctx, 'ocr_service', None)
         interactions = [r for r in frame.results if r.detect_class.class_name == LostVoidDetector.CLASS_INTERACT]
@@ -244,14 +279,27 @@ class LostVoidContext:
         @return: 是否进入了战斗
         """
         if self.in_start_room:
+            self._arrow_since = None
             return False
         battle = self.ctx.auto_battle_context
         # 战斗标志和目标扫描都必须以当前帧的攻击按钮为前提。
         if not battle.is_normal_attack_btn_available(screen):
+            self._arrow_since = None
             return False
         from zzz_od.auto_battle.battle_presence import detect_battle_presence
         evidence = detect_battle_presence(screen, battle, attack_hud_visible=True)
+        # 门标和伤害数字偶尔只有一帧像箭头。血条、闪光和文本仍可当帧触发。
+        if evidence == '敌人方向箭头' and getattr(getattr(self.ctx, 'controller', None), 'background_mode', False):
+            since = getattr(self, '_arrow_since', None)
+            if since is None or not 0 <= screenshot_time - since <= .5:
+                self._arrow_since = screenshot_time
+                evidence = None
+            elif screenshot_time - since < .08:
+                evidence = None
+        else:
+            self._arrow_since = None
         if evidence is not None:
+            self._arrow_since = None
             log.info('迷失之地遭遇战斗：%s', evidence)
             self.last_encounter_time = screenshot_time
             return True
@@ -402,6 +450,7 @@ class LostVoidContext:
         screen: MatLike,
         to_choose_gear_branch: bool = False,
         screen_name: str = '迷失之地-通用选择',
+        resonium_choice: bool = False,
     ) -> list[LostVoidArtifactPos]:
         """
         识别画面中出现的藏品
@@ -410,6 +459,7 @@ class LostVoidContext:
         :param screen: 游戏画面
         :param to_choose_gear_branch: 是否识别战术棱镜
         :param screen_name: 当前界面名称，用于读取“区域-藏品名称”
+        :param resonium_choice: 已核验鸣徽选择标题，名称下方是效果说明
         :return:
         """
         # 识别其它标识
@@ -421,44 +471,39 @@ class LostVoidContext:
         ]
 
         artifact_pos_list = self._build_artifact_candidates_from_name_ocr(screen, screen_name)
+        if resonium_choice:
+            # 效果说明有时单独识别出“代理人”等词。先排除说明，再关联已选择和 NEW 标记。
+            titles = [item for item in artifact_pos_list
+                      if item.is_primary_name and 510 <= item.rect.center.y <= 550]
+            if len(titles) >= 2:
+                bottom = max(item.rect.center.y for item in titles) + 20
+                artifact_pos_list = [item for item in artifact_pos_list if item.rect.center.y < bottom]
 
-        # 识别武备分支
         if to_choose_gear_branch:
-            for branch in ['a', 'b']:
-                template_id = f'gear_branch_{branch}'
-                template = self.ctx.template_loader.get_template('lost_void', template_id)
-                if template is None:
+            # 两个分支有相同的卡名。仅将同一行、同一卡内的图标关联到名称，
+            # 动画中缺少一列或模板重复时不能把后缀拼成 -a-b。
+            for item in artifact_pos_list:
+                x, y = item.rect.center.x, item.rect.center.y
+                region = screen[max(0, y-45):y+45, x:x+200]
+                labels = []
+                for branch in ('a', 'b'):
+                    template = self.ctx.template_loader.get_template('lost_void', f'gear_branch_{branch}')
+                    if template is None:
+                        continue
+                    matches = cv2_utils.match_template(
+                        region, template.raw, mask=template.mask, threshold=0.9, ignore_inf=True)
+                    if matches:
+                        labels.append(branch)
+                if len(labels) != 1:
                     continue
-                mrl = cv2_utils.match_template(screen, template.raw, mask=template.mask, threshold=0.9)
-                if mrl is None or len(mrl) == 0:
-                    continue
-
-                for mr in mrl:
-                    # 找横坐标最接近的藏品
-                    closest_artifact_pos: LostVoidArtifactPos | None = None
-                    for artifact_pos in artifact_pos_list:
-                        # 标识需要在藏品的右方
-                        if not mr.rect.x1 > artifact_pos.rect.center.x:
-                            continue
-
-                        if closest_artifact_pos is None:
-                            closest_artifact_pos = artifact_pos
-                            continue
-                        old_dis = abs(mr.center.x - closest_artifact_pos.rect.center.x)
-                        new_dis = abs(mr.center.x - artifact_pos.rect.center.x)
-                        if new_dis < old_dis:
-                            closest_artifact_pos = artifact_pos
-
-                    if closest_artifact_pos is not None:
-                        original_artifact = closest_artifact_pos.artifact
-                        # 分支标识按OCR候选直接派生，不依赖本地藏品库
-                        closest_artifact_pos.artifact = LostVoidArtifact(
-                            category=original_artifact.category,
-                            name=f'{original_artifact.name}-{branch}',
-                            level=original_artifact.level,
-                            is_gear=original_artifact.is_gear,
-                            template_id=original_artifact.template_id,
-                        )
+                original = item.artifact
+                item.artifact = LostVoidArtifact(
+                    category=original.category,
+                    name=f'{original.name}-{labels[0]}',
+                    level=original.level,
+                    is_gear=original.is_gear,
+                    template_id=original.template_id,
+                )
 
         # 标题标识（已选择/NEW/齿轮硬币不足）仍按全图OCR做空间关联，优先复用 OCR 缓存
         ocr_service = getattr(self.ctx, 'ocr_service', None)
@@ -552,6 +597,8 @@ class LostVoidContext:
                     )
                 )
 
+        if screen_name == '迷失之地-邦布商店':
+            raw_candidates = self._store_titles(screen, raw_candidates)
         if len(raw_candidates) == 0:
             return []
 
@@ -571,6 +618,24 @@ class LostVoidContext:
 
         merged_candidates.sort(key=lambda i: (i.rect.center.x, i.rect.center.y))
         return merged_candidates
+
+    def _store_titles(self, screen: MatLike, candidates: list[LostVoidArtifactPos]) -> list[LostVoidArtifactPos]:
+        # 零号严选固定在左侧，普通商品滚动时其名称行正好落在严选的效果说明上。
+        badge = screen[110:158, 145:275]
+        if not badge.size:
+            return candidates
+        gold = cv2.inRange(cv2.cvtColor(badge, cv2.COLOR_RGB2HSV), (19, 130, 100), (44, 255, 255))
+        if cv2.countNonZero(gold) < 1000:
+            return candidates
+        items = [item for item in candidates if item.rect.center.x >= 480]
+        titles = self.ctx.ocr_service.get_ocr_result_list(
+            image=screen, rect=Rect(185, 350, 457, 412), crop_first=True)
+        if len(titles) == 1:
+            row = titles[0]
+            artifact, primary = self._create_artifact_from_ocr_text(row.data)
+            if primary and 270 <= row.rect.center.x <= 355:
+                items.append(LostVoidArtifactPos(art=artifact, rect=row.rect, ocr_text=row.data))
+        return items
 
     def _create_artifact_from_ocr_text(self, ocr_text: str) -> tuple[LostVoidArtifact | None, bool]:
         """
@@ -628,9 +693,13 @@ class LostVoidContext:
         同x聚合时的候选优先级：
         1. 主选（[]）优先
         2. 已知等级（S/A/B）优先
-        3. OCR文本更长优先
-        4. y更小（更靠上）优先
+        3. 不同行的主选取上面的标题，同一行取更完整的文字
         """
+        # 鸣徽效果也以 [技能名] 开头，说明首行往往比上面的卡名更长。
+        if (left.is_primary_name and right.is_primary_name
+                and left.artifact.level == right.artifact.level
+                and abs(left.rect.center.y - right.rect.center.y) >= 20):
+            return min((left, right), key=lambda item: item.rect.center.y)
         left_known = left.artifact.level in ['S', 'A', 'B']
         right_known = right.artifact.level in ['S', 'A', 'B']
 

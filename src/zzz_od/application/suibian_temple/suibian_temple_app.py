@@ -8,6 +8,7 @@ from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_notify import node_notify, NotifyTiming
 from onedragon.base.operation.operation_round_result import OperationRoundResult
+from src.navigation.common import norm_text, ocr_rows
 from zzz_od.application.suibian_temple import suibian_temple_const
 from zzz_od.application.suibian_temple.operations.suibian_temple_adventure_squad import (
     SuibianTempleAdventureSquad,
@@ -22,13 +23,14 @@ from zzz_od.application.suibian_temple.operations.suibian_temple_craft import (
 from zzz_od.application.suibian_temple.operations.suibian_temple_good_goods import (
     SuibianTempleGoodGoods,
 )
+from zzz_od.application.suibian_temple.operations.suibian_temple_pawnshop import SuibianTemplePawnshop
 from zzz_od.application.suibian_temple.operations.suibian_temple_sales_stall import (
     SuibianTempleSalesStall,
 )
 from zzz_od.application.suibian_temple.operations.suibian_temple_yum_cha_sin import (
     SuibianTempleYumChaSin,
 )
-from zzz_od.application.suibian_temple.suibian_temple_config import SuibianTempleConfig
+from zzz_od.application.suibian_temple.suibian_temple_config import CraftBudget, SuibianTempleConfig
 from zzz_od.application.zzz_application import ZApplication
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.back_to_normal_world import BackToNormalWorld
@@ -52,6 +54,12 @@ class SuibianTempleApp(ZApplication):
             group_id=application_const.DEFAULT_GROUP_ID,
         )
 
+    def handle_init(self):
+        super().handle_init()
+        self.craft_budget = CraftBudget(self.config.craft_quantity_limit)
+        self._hosting_received = False
+        self._arrival_rounds = self._guide_steps = 0
+
     @operation_node(name='识别初始画面', is_start_node=True)
     def check_initial_screen(self) -> OperationRoundResult:
         # 特殊兼容 在入口区域开始
@@ -74,14 +82,17 @@ class SuibianTempleApp(ZApplication):
         if getattr(self.ctx.controller, 'background_mode', False):
             from src.navigation.suibian import arrival_step
             return arrival_step(self, self.last_screenshot)
-        target_cn_list: list[str] = [
-            '前往随便观',
-            '确认',
-            '领取收益',
-        ]
-        result = self.round_by_ocr_and_click_by_priority(target_cn_list, ignore_cn_list=[])
-        if result.is_success:
-            return self.round_wait(status=result.status, wait=1)
+        from src.navigation.suibian import hosting_reward
+        rows = ocr_rows(self, self.last_screenshot)
+        go = [r for r in rows if norm_text(r.data) == '前往随便观']
+        reward = hosting_reward(self, rows)
+        button = go[0] if len(go) == 1 else reward
+        if button:
+            if self.ctx.controller.click(button.center) is False:
+                return self.round_fail(status='随便观入口操作未送达')
+            if button is reward:
+                self._hosting_received = norm_text(reward.data) == '领取收益'
+            return self.round_wait(status=norm_text(button.data), wait=1)
 
         # 再检查是否已进入入口
         current_screen_name = self.check_and_update_current_screen(
@@ -97,9 +108,10 @@ class SuibianTempleApp(ZApplication):
             if result.is_success:
                 return self.round_success(status=result.status)
 
-        result = self.round_by_find_and_click_area(self.last_screenshot, '菜单', '返回')
-        if result.is_success:
-            return self.round_wait(status=result.status, wait=1)
+        if any(norm_text(r.data) == '经营日志' for r in rows):
+            result = self.round_by_find_and_click_area(self.last_screenshot, '菜单', '返回')
+            if result.is_success:
+                return self.round_wait(status=result.status, wait=1)
 
         return self.round_retry(status='未识别当前画面', wait=1)
 
@@ -121,7 +133,7 @@ class SuibianTempleApp(ZApplication):
         op = SuibianTempleAdventureSquad(
             self.ctx,
             claim=True,
-            dispatch=not self.config.yum_cha_sin,  # 开启饮茶仙就不收获
+            dispatch=self.config.adventure_dispatch_enabled and not self.config.yum_cha_sin,
         )
         return self.round_by_op_result(op.execute())
 
@@ -130,7 +142,7 @@ class SuibianTempleApp(ZApplication):
     @operation_node(name='处理饮茶仙')
     def handle_yum_cha_sin_submit(self) -> OperationRoundResult:
         if self.config.yum_cha_sin:
-            op = SuibianTempleYumChaSin(self.ctx)
+            op = SuibianTempleYumChaSin(self.ctx, craft_budget=self.craft_budget)
             return self.round_by_op_result(op.execute())
         else:
             return self.round_success(status='未开启')
@@ -139,6 +151,8 @@ class SuibianTempleApp(ZApplication):
     @node_notify(when=NotifyTiming.CURRENT_DONE, detail=True)
     @operation_node(name='饮茶仙后处理游历')
     def handle_adventure_squad_2(self) -> OperationRoundResult:
+        if not self.config.adventure_dispatch_enabled:
+            return self.round_success(status='游历仅收获')
         op = SuibianTempleAdventureSquad(self.ctx, claim=False, dispatch=True)
         return self.round_by_op_result(op.execute())
 
@@ -147,14 +161,14 @@ class SuibianTempleApp(ZApplication):
     @node_notify(when=NotifyTiming.CURRENT_DONE, detail=True)
     @operation_node(name='处理制造坊')
     def handle_craft(self) -> OperationRoundResult:
-        op = SuibianTempleCraft(self.ctx)
+        op = SuibianTempleCraft(self.ctx, craft_budget=self.craft_budget)
         return self.round_by_op_result(op.execute())
 
     @node_from(from_name='处理制造坊')
     @node_notify(when=NotifyTiming.CURRENT_DONE, detail=True)
     @operation_node(name='处理售卖铺')
     def handle_sales_stall(self) -> OperationRoundResult:
-        op = SuibianTempleSalesStall(self.ctx)
+        op = SuibianTempleSalesStall(self.ctx, restock=self.config.sales_restock_enabled)
         return self.round_by_op_result(op.execute())
 
     @node_from(from_name='处理售卖铺')
@@ -183,6 +197,9 @@ class SuibianTempleApp(ZApplication):
     @node_notify(when=NotifyTiming.CURRENT_DONE, detail=True)
     @operation_node(name='处理德丰大押')
     def handle_pawnshop(self) -> OperationRoundResult:
+        if self.config.pawnshop_purchase_enabled is True and (
+                self.config.pawnshop_omnicoin_enabled or self.config.pawnshop_crest_enabled):
+            return self.round_by_op_result(SuibianTemplePawnshop(self.ctx).execute())
         return self.round_success(status='未开启')
 
     @node_from(from_name='处理德丰大押')

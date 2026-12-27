@@ -53,6 +53,9 @@ SECTOR_TWO_DIFF: float = 3.0
 SECTOR_GROUP_DEGREE: float = 4.0
 """稳定组半径：3 圈互差它以内即收敛取平均。"""
 
+_RADIUS = np.hypot(*np.indices((201, 201)) - 100)
+_SECTOR_BAND = (_RADIUS >= 22) & (_RADIUS < 42)
+
 
 def _angle_delta(first: float, second: float) -> float:
     """两角度的有符号差，收到 (-180, 180]。"""
@@ -68,11 +71,11 @@ def _circular_mean(angles: list[float]) -> float:
 
 def _ring_estimate(
     field: np.ndarray, center_x: float, center_y: float, radius: float,
-) -> float:
+) -> float | None:
     """单圈估计：该圈黄门内 S 剖面上楔内和最大的中线。
 
     多个起点并列最高时，取包含第一个最大值的连续并列段的中点；
-    全圈同分时没有可用方向，退回第一个起点。
+    全圈同分时没有可用方向。
 
     Args:
         field: 黄门内 S（门外已置零）。
@@ -103,11 +106,12 @@ def _ring_estimate(
     # 得分是整数相加，可以直接比较相等。
     is_top = sums == sums[index]
     start = end = index
-    if not is_top.all():
-        while is_top[(start - 1) % count]:
-            start -= 1
-        while is_top[(end + 1) % count]:
-            end += 1
+    if is_top.all():
+        return None
+    while is_top[(start - 1) % count]:
+        start -= 1
+    while is_top[(end + 1) % count]:
+        end += 1
     middle = (start + end) / 2
     # window 个点首尾只跨 window - 1 个步长，中线离起点 (window - 1) / 2 个步长。
     return float(((middle + (window - 1) / 2) * SECTOR_STEP_DEGREE) % 360.0)
@@ -136,13 +140,22 @@ def _sector_angle(
     hue = hsv[:, :, 0].astype(np.float64)
     sat = hsv[:, :, 1].astype(np.float64)
     yellow = (hue >= SECTOR_YELLOW_H_MIN) & (hue <= SECTOR_YELLOW_H_MAX)
+    # 改建工程区任务标记带有大块橙色底纹，H=12~18，压过朝向扇区。
+    # 只在它覆盖采样环时收窄范围，保留普通路段和黄色底图的原有读数。
+    if hue.shape == _SECTOR_BAND.shape:
+        orange = (hue >= 12) & (hue < 19) & (sat > 75) & _SECTOR_BAND
+        if np.count_nonzero(orange) >= 225:
+            yellow &= hue >= 19
     field = np.where(yellow, sat, 0.0)
     if float(field.max()) <= 0.0:
         return None
     try:
         values: list[float] = []
         for radius in SECTOR_RING_ORDER:
-            values.append(_ring_estimate(field, center_x, center_y, float(radius)))
+            estimate = _ring_estimate(field, center_x, center_y, float(radius))
+            if estimate is None:
+                continue
+            values.append(estimate)
             if len(values) == 2:
                 if abs(_angle_delta(values[0], values[1])) <= SECTOR_TWO_DIFF:
                     return _circular_mean(values)
@@ -154,7 +167,7 @@ def _sector_angle(
                     ]
                     if len(members) >= 3:
                         return _circular_mean(members)
-        if not values:
+        if len(values) < 2:
             return None
         return _circular_mean(values)
     except Exception:

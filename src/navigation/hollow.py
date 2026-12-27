@@ -172,8 +172,28 @@ def _leader_identity(rows):
     from zzz_od.game_data.agent import AgentEnum
     text = ''.join(_text(row.data) for row in sorted(rows, key=lambda r: r.center.x)
                    if 50 < row.center.x < 1050 and 850 < row.center.y < 970)
+    if text.startswith('亚历山德丽娜'):
+        return AgentEnum.RINA.value
     matches = [a.value for a in AgentEnum if text.startswith(_text(a.value.agent_name))]
     return max(matches, key=lambda a: len(a.agent_name), default=None)
+
+
+def _deployed_leader(rows):
+    from zzz_od.game_data.agent import AgentEnum
+    names = {_text(r.data) for r in rows if 300 < r.center.x < 620 and 420 < r.center.y < 510}
+    matches = [a.value for a in AgentEnum if _text(a.value.agent_name) in names]
+    return matches[0] if len(matches) == 1 and 'EMPTY' not in names else None
+
+
+def resume_squad(op, screen, expected_leader):
+    rows = ocr_rows(op, screen)
+    if not {'领队', '队员', '战斗设置', '出战'} <= {_text(row.data) for row in rows}:
+        return op.round_fail('请回到原枯萎之都编队页')
+    assigned = _deployed_leader(rows)
+    if assigned is None or assigned.agent_id != expected_leader:
+        return op.round_fail('当前领队与出战断点不符')
+    op._hollow_leader = assigned.agent_id
+    return op.round_success('已复核出战编队')
 
 
 def squad_step(op, screen, targets):
@@ -188,12 +208,13 @@ def squad_step(op, screen, targets):
     pending = getattr(op, '_leader_pending', None)
     if '领队' in words and '战斗设置' in words and '出战' in words:
         names = {_text(r.data) for r in rows if 300 < r.center.x < 620 and 420 < r.center.y < 510}
-        assigned = next((a.value for a in AgentEnum if _text(a.value.agent_name) in names), None)
+        assigned = _deployed_leader(rows)
         if assigned is not None:
             if pending is not None and assigned.agent_id != pending:
                 return op.round_fail('确认后领队身份不匹配，未出战')
+            op._hollow_leader = assigned.agent_id
             return op.round_success(f'已核验领队：{assigned.agent_name}')
-        if 'EMPTY' not in names:
+        if 'EMPTY' not in names or any(_text(a.value.agent_name) in names for a in AgentEnum):
             return op.round_retry('领队槽状态未识别，未操作', wait=.6)
         if pending is not None:
             return op.round_fail('选择后领队仍为空，未重复操作')

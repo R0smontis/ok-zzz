@@ -445,6 +445,29 @@ def _recover_grid_focus(
     return None, screen
 
 
+_SAFE_FOCUS_DOWN_LIMIT: int = 8
+
+
+def _focus_safe_row(
+    screen: MatLike,
+    safe_centers: tuple[Point, ...],
+    screenshot: Callable[[], MatLike | None],
+    press: Callable[[str], bool],
+) -> tuple[int | None, MatLike | None]:
+    """只用向下键寻找安全箱行，避免在背包内触发按钮操作。"""
+    for step in range(_SAFE_FOCUS_DOWN_LIMIT + 1):
+        focus = grid_focus_index(screen, safe_centers, 1)
+        if focus is not None or step == _SAFE_FOCUS_DOWN_LIMIT:
+            return focus, screen
+        if not press('dpad_down'):
+            return None, screen
+        time.sleep(STEP_WAIT_SECONDS)
+        screen = screenshot()
+        if screen is None:
+            break
+    return None, screen
+
+
 def scan_grid_item_values(
     ctx: ZContext,
     targets: Sequence[int],
@@ -454,6 +477,7 @@ def scan_grid_item_values(
     screenshot: Callable[[], MatLike | None],
     press: Callable[[str], bool],
     value_reader: Callable[[MatLike, int], int | None],
+    safe_row: bool = False,
 ) -> dict[int, int | None]:
     """在手柄结果格里逐个移动焦点，读取指定格子的物品总价值。
 
@@ -461,18 +485,20 @@ def scan_grid_item_values(
     退回原有优先级并把价值视为未知。返回的 mapping 仅包含尝试读取且拿到新帧的格。
     """
     values: dict[int, int | None] = {}
-    if not targets or not slot_centers:
+    targets = tuple(index for index in targets if type(index) is int and 0 <= index < len(slot_centers))
+    if not targets or (safe_row and rows != 1):
         return values
     screen = screenshot()
     if screen is None:
         return values
-    focus, screen = _recover_grid_focus(screen, slot_centers, rows, screenshot, press)
+    if safe_row:
+        focus, screen = _focus_safe_row(screen, slot_centers, screenshot, press)
+    else:
+        focus, screen = _recover_grid_focus(screen, slot_centers, rows, screenshot, press)
     if focus is None or screen is None:
         log.info('贝果手柄估值：扫不出唯一的网格焦点，跳过价值比较')
         return values
     for target in targets:
-        if target >= len(slot_centers):
-            continue
         ok, focus, arrived_screen = _move_grid_focus(
             focus, target, slot_centers, rows, screenshot, press, screen,
         )
@@ -485,8 +511,8 @@ def scan_grid_item_values(
         except Exception:
             log.error('贝果手柄估值：读取结果格 %s 价值失败', target + 1, exc_info=True)
             value = None
-        if value is None:
-            # 焦点刚落地时详情区可能慢一帧，补一张新截图再读一次。
+        if value is None or safe_row:
+            # 焦点刚落地时详情区可能慢一帧。安全箱计入本局收益，须连续两帧一致。
             time.sleep(_NAV_RETRY_WAIT_SECONDS)
             retry_screen = screenshot()
             if retry_screen is None or grid_focus_index(retry_screen, slot_centers, rows) != target:
@@ -495,7 +521,8 @@ def scan_grid_item_values(
                 return values
             screen = retry_screen
             try:
-                value = value_reader(screen, target)
+                next_value = value_reader(screen, target)
+                value = next_value if not safe_row or value == next_value else None
             except Exception:
                 log.error('贝果手柄估值：补帧读取结果格 %s 价值失败', target + 1, exc_info=True)
                 value = None
@@ -610,9 +637,6 @@ def pad_store_to_safe(
     )
 
 
-_SAFE_FOCUS_DOWN_LIMIT: int = 8
-
-
 def pad_move_safe_to_backpack(
     ctx: ZContext,
     safe_index: int,
@@ -632,19 +656,8 @@ def pad_move_safe_to_backpack(
     screen = screenshot()
     if screen is None:
         return False
-    focus = grid_focus_index(screen, safe_centers, 1)
-    if focus is None:
-        for _ in range(_SAFE_FOCUS_DOWN_LIMIT):
-            if not press('dpad_down'):
-                return False
-            time.sleep(STEP_WAIT_SECONDS)
-            screen = screenshot()
-            if screen is None:
-                return False
-            focus = grid_focus_index(screen, safe_centers, 1)
-            if focus is not None:
-                break
-    if focus is None:
+    focus, screen = _focus_safe_row(screen, safe_centers, screenshot, press)
+    if focus is None or screen is None:
         log.info('贝果手柄转存：未能把焦点定位到安全箱行，未操作')
         return False
     if focus != safe_index:

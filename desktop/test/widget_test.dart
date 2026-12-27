@@ -320,6 +320,33 @@ void main() {
   );
 
   testWidgets(
+    'Gamepad pause appears during a system window and clears on resume',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 760);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final model = fixture();
+      model['status']['liveStatus'] = <String, dynamic>{
+        'gamepad': <String, dynamic>{'reason': '任务栏', 'seconds': 13},
+      };
+      await tester.pumpWidget(
+        DesktopApp(
+          request: (msg) async =>
+              msg['action'] == 'init' ? model : model['status'],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('手柄已暂停 · 任务栏'), findsOneWidget);
+      expect(find.textContaining('13 s'), findsOneWidget);
+      model['status']['liveStatus'] = <String, dynamic>{};
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('手柄已暂停'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
     'Live recording stays pinned, even while reading older logs or browsing Debug',
     (tester) async {
       tester.view.physicalSize = const Size(1100, 760);

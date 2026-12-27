@@ -188,10 +188,10 @@ msgid "boo_box_sell_price"
 msgstr "邦巢出售最低价格"
 
 msgid "boo_box_purchase_enabled"
-msgstr "邦巢刷新并聘用"
+msgstr "邦巢聘用"
 
 msgid "good_goods_purchase_enabled"
-msgstr "好物铺按最大数量兑换能源插件"
+msgstr "好物铺兑换能源插件"
 
 msgid "pawnshop_crest_enabled"
 msgstr "云纹徽兑换"
@@ -212,7 +212,7 @@ msgid "yum_cha_sin"
 msgstr "饮茶仙"
 
 msgid "yum_cha_sin_period_refresh"
-msgstr "饮茶仙定期采办刷新"
+msgstr "饮茶仙仅免费刷新"
 
 msgid "Yes"
 msgstr "是"
@@ -945,3 +945,48 @@ msgstr "运行时长"
 
 msgid "warehouse"
 msgstr "批量出售"
+
+msgid "critical_team_1"
+msgstr "第一队预备编队"
+
+msgid "critical_team_2"
+msgstr "第二队预备编队"
+
+msgid "craft_quantity_limit"
+msgstr "每轮制造上限（0 只收获）"
+
+msgid "sales_restock_enabled"
+msgstr "售卖铺整批上架"
+
+msgid "yum_cha_submit_enabled"
+msgstr "饮茶仙提交采办订单"
+
+msgid "critical_team_3"
+msgstr "三间挑战第三队预备编队"
+
+msgid "pawnshop_purchase_enabled"
+msgstr "德丰大押购买"
+
+msgid "boo_box_refresh_limit"
+msgstr "邦巢每轮付费刷新次数上限"
+
+msgid "good_goods_quantity_limit"
+msgstr "好物铺每轮兑换上限"
+
+msgid "adventure_dispatch_enabled"
+msgstr "游历收获后派遣"
+
+msgid "run_combat"
+msgstr "跑刀开箱受阻时应战"
+
+msgid "extract_combat"
+msgstr "撤离途中遇敌应战"
+
+msgid "dialog_gamepad_only"
+msgstr "对话仅用手柄"
+
+msgid "default:风蚀公路_低-旅馆一层绕行撤离"
+msgstr "风蚀公路_低-旅馆一层绕行撤离（首领区试验）"
+
+msgid "default:风蚀公路_高-旅馆一层绕行撤离"
+msgstr "风蚀公路_高-旅馆一层绕行撤离（首领区试验）"

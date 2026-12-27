@@ -167,10 +167,18 @@ class NotoriousHuntApp(ZApplication):
     @operation_node(name='全部领取', node_max_retry_times=2)
     def claim_all(self) -> OperationRoundResult:
         if getattr(self.ctx.controller, 'background_mode', False):
+            from src.navigation.menus import menu_words
+            words = menu_words(self, Rect(429, 199, 1490, 850))
+            if not {'周期挑战', '全部领取'}.issubset(words):
+                return self.round_retry('等待周期挑战面板', wait=.5)
+            label = self.last_screenshot[343:383, 1280:1385]
+            if '已领取' in words and label.size and 65 <= label.max() < 145:
+                return self.round_success('当前没有可领取的周期奖励')
             result = self.round_by_find_area(self.last_screenshot, '恶名狩猎', '全部领取')
             if not result.is_success:
                 return self.round_retry(result.status, wait=0.5)
-            pad(self.ctx, 'x')  # Greyed out when everything is claimed: nothing happens.
+            if not pad(self.ctx, 'x'):
+                return self.round_retry('周期奖励领取未送达', wait=.5)
             return self.round_success(result.status, wait=1)
         return self.round_by_find_and_click_area(
             self.last_screenshot, '恶名狩猎', '全部领取',

@@ -3,17 +3,20 @@
 # 来源: https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon
 # 路径: zzz_od/application/suibian_temple/operations/suibian_temple_sales_stall.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
+from onedragon.base.operation import dry_run
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_round_result import OperationRoundResult
 from onedragon.utils.i18_utils import gt
+from src.navigation.common import ocr_rows
+from src.navigation.suibian_sales import empty_shelves, read_sale_offer, sale_start_button, sale_started
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.zzz_operation import ZOperation
 
 
 class SuibianTempleSalesStall(ZOperation):
 
-    def __init__(self, ctx: ZContext):
+    def __init__(self, ctx: ZContext, restock: bool = False):
         """
         随便观 - 售卖铺
 
@@ -21,12 +24,10 @@ class SuibianTempleSalesStall(ZOperation):
 
         操作步骤
         0. 前往售卖铺画面
-        1. 点击库存不足，取消售卖
-        2. 点击开始售卖，没有 -> 最后一步
-        3. 库存不足 -> 选择新的商品
-        4. 库存充足 -> 开始售卖 返回了售卖铺画面
-        5. 没有新的商品 -> 最后一步
-        6. 返回随便观
+        1. 根据设置打开空货架，保留现有售卖计划和邦掌柜
+        2. 连续两帧核对库存与营业效率后开始售卖
+        3. 查看原货架的营业进度，每轮最多上架一项
+        4. 返回随便观
 
         Args:
             ctx: 上下文
@@ -35,14 +36,17 @@ class SuibianTempleSalesStall(ZOperation):
             self, ctx,
             op_name=f'{gt("随便观", "game")} {gt("售卖铺", "game")}'
         )
+        self.restock = restock
 
     def execute(self):
         if getattr(self.ctx.controller, 'background_mode', False):
             from src.navigation.suibian import SuibianPadFlow, sales_step
-            return SuibianPadFlow(self.ctx, self.op_name, sales_step).execute()
+            return SuibianPadFlow(self.ctx, self.op_name, sales_step, restock=self.restock).execute()
+        if not self.restock:
+            return self.op_success(status='未开启货架补货')
         return ZOperation.execute(self)
 
-    @operation_node(name='前往售卖铺', is_start_node=True)
+    @operation_node(name='前往售卖铺', is_start_node=True, timeout_seconds=30)
     def goto_sales_stall(self) -> OperationRoundResult:
         current_screen_name = self.check_and_update_current_screen(self.last_screenshot, screen_name_list=['随便观-售卖铺'])
         if current_screen_name is not None:
@@ -61,110 +65,58 @@ class SuibianTempleSalesStall(ZOperation):
         return self.round_retry(status='未识别当前画面', wait=1)
 
     @node_from(from_name='前往售卖铺')
-    @operation_node(name='更换邦布')
-    def choose_another_bangboo(self) -> OperationRoundResult:
-        # 偷懒 直接点击
-        self.round_by_click_area(
-            '随便观-售卖铺', '区域-选择邦布',
-            success_wait=1, retry_wait=1
-        )
-
-        self.round_by_click_area(
-            "随便观-售卖铺", "区域-第二只邦布",
-            success_wait=1, retry_wait=1
-        )
-
-        self.round_by_click_area(
-            "随便观-售卖铺", "按钮-确认派驻",
-            success_wait=1, retry_wait=1
-        )
-
-        return self.round_success()
-
-    @node_from(from_name='更换邦布')
-    @node_from(from_name='取消售卖后返回售卖铺')
-    @operation_node(name='选择库存不足货架', node_max_retry_times=2)
-    def choose_shelf_with_not_enough(self) -> OperationRoundResult:
-        target_cn_list: list[str] = [
-            '库存不足',
-        ]
-        ignore_cn_list: list[str] = [
-        ]
-        return self.round_by_ocr_and_click_by_priority(
-            target_cn_list=target_cn_list,
-            ignore_cn_list=ignore_cn_list,
-            success_wait=1,
-            retry_wait=0.3,
-        )
-
-    @node_from(from_name='选择库存不足货架')
-    @operation_node(name='点击取消售卖')
-    def cancel_selling(self) -> OperationRoundResult:
-        target_cn_list: list[str] = [
-            '取消售卖',
-        ]
-        ignore_cn_list: list[str] = [
-        ]
-        return self.round_by_ocr_and_click_by_priority(
-            target_cn_list=target_cn_list,
-            ignore_cn_list=ignore_cn_list,
-            success_wait=1,
-            retry_wait=0.5,
-        )
-
-    @node_from(from_name='点击取消售卖')
-    @operation_node(name='取消售卖后返回售卖铺')
-    def back_from_cancel_selling(self) -> OperationRoundResult:
-        current_screen_name = self.check_and_update_current_screen(self.last_screenshot, screen_name_list=['随便观-售卖铺'])
-        if current_screen_name is not None:
-            return self.round_success(status=current_screen_name)
-
-        result = self.round_by_click_area("随便观-售卖铺", "按钮-返回")
-        return self.round_retry(status=result.status, wait=1)
-
-    @node_from(from_name='选择库存不足货架', success=False)
-    @node_from(from_name='点击开始售卖')
-    @operation_node(name='选择货架开始售卖', node_max_retry_times=2)
+    @operation_node(name='选择空货架', timeout_seconds=15)
     def click_choose_shelf_sell(self) -> OperationRoundResult:
-        target_cn_list: list[str] = [
-            '开始售卖',
-            '售卖铺',
-        ]
-        ignore_cn_list: list[str] = [
-            '售卖铺',
-        ]
-        return self.round_by_ocr_and_click_by_priority(
-            target_cn_list=target_cn_list,
-            ignore_cn_list=ignore_cn_list,
-            success_wait=1,
-            retry_wait=0.3,
-        )
+        rows = ocr_rows(self, self.last_screenshot)
+        if self.restock is not True or not self._on_sales_page():
+            return self.round_success(status='货架未核验')
+        for idx, label in empty_shelves(rows).items():
+            self._sales_chosen = idx
+            if self.ctx.controller.click(label.center) is False:
+                return self.round_fail(status='打开货架按键未送达')
+            return self.round_success(status='已选择空货架', wait=1)
+        return self.round_success(status='没有可补货的空货架')
 
-    @node_from(from_name="选择货架开始售卖")
-    @operation_node(name="选择商品")
-    def choose_item(self) -> OperationRoundResult:
-        target_cn_list: list[str] = [
-            "库存不足",
-        ]
-        result = self.round_by_ocr_and_click_by_priority(target_cn_list)
-        if result.is_success:
-            # 这个画面应该有排序 只要出现库存不足 那下方都是库存不足的
-            return self.round_success(status=result.status)
-        else:
-            return self.round_success(status="库存充足")
+    def _on_sales_page(self):
+        return self.check_and_update_current_screen(
+            self.last_screenshot, screen_name_list=['随便观-售卖铺']
+        ) == '随便观-售卖铺'
 
-    @node_from(from_name='选择商品')
-    @operation_node(name='点击开始售卖')
+    @node_from(from_name='选择空货架', status='已选择空货架')
+    @operation_node(name='点击开始售卖', node_max_retry_times=3, timeout_seconds=15)
     def click_start_selling(self) -> OperationRoundResult:
-        target_cn_list: list[str] = [
-            '开始售卖',
-        ]
-        return self.round_by_ocr_and_click_by_priority(target_cn_list, success_wait=1, retry_wait=1)
+        if self.restock is not True or getattr(self, '_sales_pending', None):
+            return self.round_fail(status='未开启补货或已发送确认')
+        rows = ocr_rows(self, self.last_screenshot)
+        previous = self.__dict__.pop('_sales_quote', None)
+        offer = read_sale_offer(rows, self.last_screenshot, self._sales_chosen, gamepad=False)
+        if not offer:
+            return self.round_retry(status='货架、货品或库存未核验', wait=.5)
+        if previous != offer:
+            self._sales_quote = offer
+            return self.round_wait(status=f'核对{offer.shelf}号货架 {offer.name} × {offer.stock}', wait=.5)
+        if dry_run.checkpoint(self, '随便观-上架'):
+            return self.round_fail('调试演练停止')
+        self._sales_pending = offer
+        if self.ctx.controller.click(sale_start_button(rows).center) is False:
+            return self.round_fail(status='补货确认未送达')
+        return self.round_success(status=f'开始售卖 {offer.name} × {offer.stock}', wait=1)
 
-    @node_from(from_name='选择货架开始售卖', success=False)
-    @node_from(from_name='选择商品', status='库存不足')
-    @node_from(from_name='选择商品', success=False)
-    @operation_node(name='返回随便观')
+    @node_from(from_name='点击开始售卖')
+    @operation_node(name='核实上架', node_max_retry_times=4)
+    def verify_selling(self) -> OperationRoundResult:
+        rows = ocr_rows(self, self.last_screenshot)
+        if not self._on_sales_page() or not sale_started(rows, self._sales_pending):
+            return self.round_retry(status='上架结果未核验', wait=.6)
+        self._sales_pending = None
+        return self.round_success(status='已上架')
+
+    @node_from(from_name='选择空货架')
+    @node_from(from_name='选择空货架', success=False)
+    @node_from(from_name='点击开始售卖', success=False)
+    @node_from(from_name='核实上架')
+    @node_from(from_name='核实上架', success=False)
+    @operation_node(name='返回随便观', timeout_seconds=25)
     def back_to_entry(self) -> OperationRoundResult:
         current_screen_name = self.check_and_update_current_screen(self.last_screenshot, screen_name_list=['随便观-入口'])
         if current_screen_name is not None:

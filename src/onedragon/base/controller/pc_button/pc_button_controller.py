@@ -3,8 +3,8 @@
 # 来源: https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon
 # 路径: one_dragon/base/controller/pc_button/pc_button_controller.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
-import contextlib
 import time
+from collections.abc import Callable
 
 
 class PcButtonController:
@@ -19,7 +19,15 @@ class PcButtonController:
         """
         pass
 
-    def tap_combo(self, keys: list[str]) -> None:
+    def _hold_combo_key(
+        self, key: str,
+    ) -> tuple[Callable[[float], bool | None], Callable[[], bool | None]] | None:
+        """返回本次按下对应的等待与释放操作。"""
+        if self.press(key, press_time=None) is False:
+            return None
+        return time.sleep, lambda: self.release(key)
+
+    def tap_combo(self, keys: list[str]) -> bool | None:
         """顺序按下组合键：先按修饰键等待轮盘，再按动作键，最后全部释放。
 
         例如 ['xbox_lb', 'xbox_a']:
@@ -29,19 +37,33 @@ class PcButtonController:
         """
         if not keys:
             return
-        pressed: list[str] = []
+        keys = [key for key in keys if key is not None]
+        releases = []
+        released = True
+        guard = getattr(self, 'focus_guard', None)
+        start = guard.interruptions if guard is not None else None
         try:
             for i, key in enumerate(keys):
-                if key is not None:
-                    self.press(key, press_time=None)  # 按住不放
-                    pressed.append(key)
-                    if i < len(keys) - 1:
-                        time.sleep(self.combo_press_time)
-            time.sleep(self.key_press_time)
+                if guard is not None and start != guard.interruptions:
+                    return False
+                hold = self._hold_combo_key(key)
+                if hold is None:
+                    return False
+                wait, release = hold
+                releases.append(release)
+                if wait(self.combo_press_time if i < len(keys) - 1 else self.key_press_time):
+                    return False
+            if guard is not None and start != guard.interruptions:
+                return False
         finally:
-            for key in reversed(pressed):
-                with contextlib.suppress(Exception):
-                    self.release(key)
+            for release in reversed(releases):
+                try:
+                    if release() is False:
+                        released = False
+                except Exception:
+                    released = False
+        if not released:
+            return False
 
     def press(self, key: str, press_time: float | None = None) -> None:
         """

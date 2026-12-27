@@ -12,6 +12,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from onedragon.base.config.notify_config import NotifyDetailMode
+from onedragon.base.operation import dry_run
 from onedragon.base.operation.application_run_record import AppRunRecord
 from onedragon.base.operation.operation import Operation
 from onedragon.base.operation.operation_base import OperationResult
@@ -70,9 +71,11 @@ class Application(Operation):
         """
         Operation.handle_init(self)
 
+        self._preview = dry_run.previewing()
         if self.run_record is not None:
             self.run_record.check_and_update_status()  # 先判断是否重置记录
-            self.run_record.update_status(AppRunRecord.STATUS_RUNNING)
+            if not self._preview:
+                self.run_record.update_status(AppRunRecord.STATUS_RUNNING)
 
         if self.ctx.run_context.is_app_need_notify(self.app_id):
             send_application_notify(self, None)
@@ -101,10 +104,14 @@ class Application(Operation):
         """
         Operation.after_operation_done(self, result)
 
-        self._update_record_after_stop(result)
+        # 断点后仍要退出画面作用域、清理通知池并派发结束事件。保留原有日常状态和完成时间。
+        interrupted = getattr(self, '_preview', False) and self.is_intentional_stop(result.status)
+        if not interrupted:
+            self._update_record_after_stop(result)
 
         if self.ctx.run_context.is_app_need_notify(self.app_id):
-            send_application_notify(self, result.success)
+            if not interrupted:
+                send_application_notify(self, result.success)
             # 清空通知池
             self.ctx.run_context.notify_pool.clear()
 

@@ -39,6 +39,7 @@ from ..vision.item_vision import (
     ACTION_FILL,
     ACTION_STACK,
     ACTION_SWAP,
+    ITEM_TYPE_CURRENCY,
     QUALITY_UNKNOWN,
     BagelSlotMark,
     StoreChoice,
@@ -182,6 +183,7 @@ class BagelOrganizeBackpack(BagelOperation):
         min_profit: int = 0,
         target_profit: int = 0,
         earned_profit: int = 0,
+        verify_safe_only: bool = False,
     ) -> None:
         """
         Args:
@@ -192,9 +194,10 @@ class BagelOrganizeBackpack(BagelOperation):
                 也不按 esc 关闭面板，由调用方继续关闭搜查面板。
             pickup_at: 若刚在搜查面板执行过「全部拾取」，传入点按时刻（monotonic），用于空包复核。
             collect_quality: 只整理该品质（红品收集模式为 Z）；None 不限品质。
-            min_profit: 本局最低收益，仅用于状态栏进度显示。
-            target_profit: 本次任务累计目标收益，仅用于状态栏进度显示。
+            min_profit: 本局最低收益。
+            target_profit: 本次任务累计目标收益。
             earned_profit: 本次任务此前已入仓的累计已核实收益。
+            verify_safe_only: 已完成整理的手柄局，只复查本局入箱后价值未知的物品。
         """
         super().__init__(ctx, op_name='贝果-整理背包', timeout_seconds=120)
         self.blueprint_priority: bool = blueprint_priority
@@ -206,6 +209,7 @@ class BagelOrganizeBackpack(BagelOperation):
         self.min_profit: int = max(0, int(min_profit or 0))
         self.target_profit: int = max(0, int(target_profit or 0))
         self.earned_profit: int = max(0, int(earned_profit or 0))
+        self.verify_safe_only = verify_safe_only
         self._value_cache: dict[int, tuple[str, str, int | None]] = {}
         self._name_cache: dict[int, tuple[str, str, str | None]] = {}
         self._safe_cache: dict[int, tuple[str, str, int | None]] = {}
@@ -412,12 +416,19 @@ class BagelOrganizeBackpack(BagelOperation):
                 return self.round_wait('找不到背包标题，往上滚一格', wait=0.5)
             return self.round_fail('左栏里找不到背包标题')
         header_y, count, capacity = header
-        if count == 0:
-            if (self._pickup_at is not None and self._empty_frame is None
+        if count == 0 or self.verify_safe_only:
+            if (count == 0 and self._pickup_at is not None and self._empty_frame is None
                     and time.monotonic() - self._pickup_at < _EMPTY_RECHECK_SECONDS):
                 self._empty_frame = self.last_screenshot_time
                 return self.round_wait('背包暂显示 0 件，等待全部拾取刷新', wait=_EMPTY_RECHECK_WAIT)
-            log.info('贝果整理背包：背包 0 件，跳过整理')
+            if (pad_driven(self.ctx) and not self.in_search_panel and self.ledger is not None
+                    and (self.min_profit or self.target_profit)):
+                safe = inspect_safe_slots(self.last_screenshot)
+                if safe is None:
+                    return self._wait_panel('安全箱格子状态不明')
+                marks = inspect_occupied(self.last_screenshot, SAFE_SLOT_CENTERS, safe.occupied)
+                if self._scan_pad_safe(marks, header) is None:
+                    return self.round_fail('安全箱估值中断')
             return self.round_success(self.STATUS_DONE)
         centers = _backpack_centers(self.last_screenshot, header_y, capacity, self._visible_top)
         if not centers:
@@ -518,7 +529,15 @@ class BagelOrganizeBackpack(BagelOperation):
             if (header is None or header[1] >= header[2] or inspect_safe_slots(frame) != refill.before
                     or slot_appearance_changed(self.last_screenshot, frame, SAFE_SLOT_CENTERS[dest_index])):
                 return False
+            # 账本用于规划。实际移出前核对选中格当前价值，避免同品质替换或估值过期。
+            worth = read_item_worth(self.ctx, frame, SAFE_SLOT_CENTERS[dest_index])
+            if (worth is None or not 0 < worth.total < refill.value or self.ledger is None
+                    or worth.total != self.ledger.slot_values.get(dest_index)):
+                return False
             name = read_item_name(self.ctx, frame)
+            original_name = self.ledger.slot_names.get(dest_index)
+            if name and original_name and name != original_name:
+                return False
             if name:
                 evicted_name.append(name)
             return True
@@ -591,6 +610,21 @@ class BagelOrganizeBackpack(BagelOperation):
             return None
         return self.ledger.slot_value(mark.index, mark.item_type, mark.quality)
 
+    def _unverified_swap(self, backpack, safes) -> str | None:
+        """满箱时先核对所有候选，再决定是否换出本局入账的物品。"""
+        if self.ledger is None or self.refill_pending:
+            return None
+        tracked = [m for m in safes if m.index not in self._used and m.index in self.ledger.slot_values]
+        candidates = [m for m in backpack if m.item_type != ITEM_TYPE_CURRENCY]
+        if not tracked or not candidates:
+            return None
+        missing = [f'背包 {m.index + 1}' for m in candidates if self._cached_backpack_value(m) is None]
+        missing.extend(f'安全箱 {m.index + 1}' for m in tracked if self._cached_safe_value(m) is None)
+        if not missing:
+            return None
+        reason = '留待独立背包整理' if self.in_search_panel else '保留背包现场'
+        return f'未核实物品价值（{"、".join(missing)}），{reason}'
+
     def _value_signature_for(
         self, backpack: list[BagelSlotMark], safes: list[BagelSlotMark],
     ) -> tuple[tuple[tuple[int, str, str], ...], tuple[tuple[int, str, str], ...]]:
@@ -618,7 +652,7 @@ class BagelOrganizeBackpack(BagelOperation):
             return None
         return stamp, frame
 
-    def _scan_mouse_values(self, backpack: list[BagelSlotMark], safes: list[BagelSlotMark]) -> bool:
+    def _scan_mouse_values(self, backpack: list[BagelSlotMark], safes: list[BagelSlotMark]) -> bool | None:
         """前台键鼠模式：单击各格查看详情并记录价值；不拖动、不点击动作按钮。"""
         base = self.last_screenshot_time if type(self.last_screenshot_time) in (int, float) else 0.0
         first = self._next_controller_frame(base)
@@ -631,6 +665,8 @@ class BagelOrganizeBackpack(BagelOperation):
 
         def read_cell(mark: BagelSlotMark) -> tuple[bool, int | None, str | None]:
             nonlocal stamp, screen
+            if not self._input_active() or pad_driven(self.ctx):
+                return False, None, None
             if self.ctx.controller.click(mark.center, press_time=0.08) is False:
                 return False, None, None
             time.sleep(self.VALUE_CLICK_WAIT)
@@ -652,8 +688,9 @@ class BagelOrganizeBackpack(BagelOperation):
 
         for mark in sorted(backpack, key=lambda item: item.index):
             ok, value, name = read_cell(mark)
-            if not ok:
-                break
+            if not ok or not self._input_active():
+                self._invalidate_values()
+                return None
             self._value_cache[mark.index] = (mark.item_type, mark.quality, value)
             if name:
                 self._name_cache[mark.index] = (mark.item_type, mark.quality, name)
@@ -663,8 +700,9 @@ class BagelOrganizeBackpack(BagelOperation):
             )
         for mark in sorted(safes, key=lambda item: item.index):
             ok, value, name = read_cell(mark)
-            if not ok:
-                break
+            if not ok or not self._input_active():
+                self._invalidate_values()
+                return None
             self._safe_cache[mark.index] = (mark.item_type, mark.quality, value)
             if self.ledger is not None:
                 self.ledger.remember_slot(
@@ -688,11 +726,82 @@ class BagelOrganizeBackpack(BagelOperation):
         )
         return True
 
-    def _scan_values(self, backpack: list[BagelSlotMark], safes: list[BagelSlotMark]) -> bool:
+    def _scan_pad_safe(
+        self, safes: list[BagelSlotMark], header: tuple[int, int, int] | None = None,
+    ) -> bool | None:
+        """手柄仅用方向键核对本局已入箱的未知价值。既有携带物不计为本局收益。"""
+        ledger = self.ledger
+        if self.in_search_panel or self.refill_pending or ledger is None or not pad_driven(self.ctx):
+            return False
+        targets = {
+            mark.index: mark for mark in safes
+            if mark.quality != QUALITY_UNKNOWN and mark.index in ledger.slot_values
+            and ledger.slot_values[mark.index] is None
+            and ledger.slot_items.get(mark.index, ())[:2] == (mark.item_type, mark.quality)
+        }
+        if not targets:
+            return False
+        before = inspect_safe_slots(self.last_screenshot)
+        if before is None or not targets.keys() <= set(before.occupied):
+            return False
+        if not (self.min_profit or self.target_profit) and (
+                before.empty or not any(value for _, _, value in self._value_cache.values())):
+            return False
+        header = header or self._find_header()
+        if header is None:
+            return False
+        names: dict[int, str | None] = {}
+        invalid = False
+
+        def capture() -> MatLike | None:
+            nonlocal invalid
+            fresh = self._next_controller_frame(max(self.last_screenshot_time, self._transfer_time))
+            if fresh is not None and self._input_active() and pad_driven(self.ctx):
+                stamp, frame = fresh
+                self._input_stamp = self._transfer_time = stamp
+                current = self._find_header(frame)
+                if (current is not None and abs(current[0] - header[0]) <= 3 and current[1:] == header[1:]
+                        and inspect_safe_slots(frame) == before):
+                    return frame
+            invalid = True
+            return None
+
+        def press(button: str) -> bool:
+            from src.controls import gamepad
+            return (button in ('dpad_down', 'dpad_left', 'dpad_right')
+                    and self._input_active() and pad_driven(self.ctx) and gamepad.press(self.ctx, button))
+
+        def read(frame: MatLike, index: int) -> int | None:
+            mark = targets[index]
+            visible = inspect_occupied(frame, SAFE_SLOT_CENTERS, (index,))
+            if not any((m.index, m.item_type, m.quality) == (index, mark.item_type, mark.quality) for m in visible):
+                return None
+            worth = read_item_worth(self.ctx, frame, SAFE_SLOT_CENTERS[index])
+            name = read_item_name(self.ctx, frame)
+            expected = ledger.slot_names.get(index)
+            if (expected and name != expected) or (index in names and names[index] != name):
+                return None
+            names[index] = name
+            return worth.total if worth is not None else None
+
+        values = scan_grid_item_values(
+            self.ctx, sorted(targets), SAFE_SLOT_CENTERS, 1, safe_row=True,
+            screenshot=capture, press=press, value_reader=read,
+        )
+        if invalid or not self._input_active() or not pad_driven(self.ctx):
+            return None
+        for index, value in values.items():
+            if type(value) is int and value > 0:
+                ledger.remember_slot_value(index, value, name=names.get(index))
+                log.info('贝果安全箱第 %s 格复核价值 %s', index + 1, format_value(value))
+        return True
+
+    def _scan_values(self, backpack: list[BagelSlotMark], safes: list[BagelSlotMark]) -> bool | None:
         """退出前读取可见背包物品价值，供填空/对换按最高价值选择。
 
         手柄模式用方向键移动焦点读取详情区，不按 A；任何一帧不稳定都中止并保留已读值。
         已完成扫描或没有可读目标时返回 False，调用方继续原来的候选确认流程。
+        点击期间中断或画面失效时返回 None，本轮不能继续用旧格心。
         """
         signature = self._value_signature_for(backpack, safes)
         if signature == self._value_signature:
@@ -703,7 +812,7 @@ class BagelOrganizeBackpack(BagelOperation):
         if not pad_driven(self.ctx):
             return self._scan_mouse_values(backpack, safes)
         if not backpack or not self._centers:
-            return False
+            return self._scan_pad_safe(safes)
         targets = tuple(sorted({
             mark.index for mark in backpack
             if 0 <= mark.index < len(self._centers)
@@ -754,10 +863,13 @@ class BagelOrganizeBackpack(BagelOperation):
         except Exception:
             log.error('贝果整理背包：退出前价值比对失败，保留原优先级', exc_info=True)
             scanned = {}
+        self._transfer_time = last_stamp[0]
+        safe_scanned = self._scan_pad_safe(safes)
+        if safe_scanned is None:
+            return None
         if not scanned:
             log.warning('贝果整理背包：未能读取背包物品价值，保留原优先级')
-            return False
-        self._transfer_time = last_stamp[0]
+            return safe_scanned
         self._candidate = None
         notes: list[str] = []
         for mark in sorted(backpack, key=lambda item: item.index):
@@ -819,13 +931,18 @@ class BagelOrganizeBackpack(BagelOperation):
             return self.round_success(self.STATUS_DONE)
         if choice is None:
             # 退出前先读背包物品核实价值，空位按价值从高到低填，满箱按价值严格更高才对换。
-            if self._scan_values(backpack, safes):
+            scanned = self._scan_values(backpack, safes)
+            if scanned is None or not self._input_active():
+                return self.round_fail('背包估值中断，停止整理')
+            if scanned:
                 return self.round_wait('已完成背包价值比对，等待新画面', wait=0.2)
             # 每次搬动后背包可能补位。只执行连续两帧一致的首步，已成功落格不再对换。
             empty = tuple(i for i in safe.empty if i not in self._used)
             targets = [m for m in safes if m.index not in self._used]
             if pad_driven(self.ctx):
                 # 手柄不能指定落格。仅在满箱且双方都有核实价值时才规划换出。
+                if not safe.empty and (problem := self._unverified_swap(backpack, safes)):
+                    return self.round_fail(problem)
                 if safe.empty or not any(self._cached_backpack_value(m) is not None for m in backpack):
                     targets = []
                 else:
@@ -1194,30 +1311,57 @@ class BagelOrganizeBackpack(BagelOperation):
             from src.controls import gamepad
             return gamepad.press(self.ctx, button)
 
+        moving_icon = False
+
         def capture() -> MatLike | None:
+            nonlocal moving_icon
+            after = max(self.last_screenshot_time, self._transfer_time)
             stamp, screen = self.ctx.controller.screenshot()
+            # 刚完成规划时取帧器可能还在提供同一帧。仅在发出第一步前等新帧。
+            if (self._transfer_time == self.last_screenshot_time and screen is not None
+                    and type(stamp) in (int, float) and stamp == after):
+                for _ in range(3):
+                    time.sleep(0.06)
+                    stamp, screen = self.ctx.controller.screenshot()
+                    if screen is None or stamp != after:
+                        break
             if (screen is None or type(stamp) not in (int, float) or not isfinite(stamp)
-                    or stamp <= max(self.last_screenshot_time, self._transfer_time)):
+                    or stamp <= after):
+                log.warning('贝果手柄回填：未取得新画面')
                 return None
             # 确认落格的截图须晚于手柄最后一次核对焦点的画面。
             self._transfer_time = stamp
             if not self._grid_stable(screen):
+                log.warning('贝果手柄回填：背包格位置未核实')
                 return None
             if self._pending_before is not None and slot_appearance_changed(
                     self._pending_before, screen, self._centers[source]):
-                return None
+                # 机密资料等物品的模型会原地旋转。允许继续移动焦点，
+                # 确认前须再读详情中的名称、总价并复核安全箱。
+                centers = (self._centers[source],)
+                old = inspect_occupied(self._pending_before, centers)
+                new = inspect_occupied(screen, centers)
+                if (not self._pending_item_name or not self._pending_item_value or not old or not new
+                        or old[0].quality == QUALITY_UNKNOWN
+                        or (old[0].quality, old[0].item_type) != (new[0].quality, new[0].item_type)):
+                    log.warning('贝果手柄回填：背包格 %s 外观变化，无法核实物品', source + 1)
+                    return None
+                moving_icon = True
             return screen
 
         from ..vision.pad_transfer import pad_store_to_safe
 
         def on_before_confirm(frame: MatLike) -> bool:
             worth = read_item_worth(self.ctx, frame, self._centers[source])
-            if self._refill is not None and (worth is None or worth.total != self._pending_item_value
-                                             or inspect_safe_slots(frame) != self._pending_safe):
+            name = read_item_name(self.ctx, frame)
+            if (self._refill is not None or moving_icon) and (
+                    worth is None or worth.total != self._pending_item_value
+                    or (self._pending_item_name and name != self._pending_item_name)
+                    or self._pending_safe is None or inspect_safe_slots(frame) != self._pending_safe):
+                log.warning('贝果手柄回填：确认前的名称、估值或安全箱与计划不符')
                 return False
             if worth is not None:
                 self._pending_item_value = worth.total
-            name = read_item_name(self.ctx, frame)
             if name:
                 self._pending_item_name = name
             return True

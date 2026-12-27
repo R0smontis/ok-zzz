@@ -128,4 +128,8 @@ def check_lost_void_runtime(root):
                         'classes': len(lost.detector.idx_2_class), 'blank_inference': 'passed',
                         'game_input': 'none'}
             finally:
-                ctx.after_app_shutdown()
+                # 本检查只加载操作器。应用级退出会关闭进程共享的识别线程池，
+                # 导致同一进程之后启动战斗时无法再提交任务。
+                battle = getattr(ctx, '_auto_battle_context', None)
+                if battle is not None and battle.auto_op is not None:
+                    battle.auto_op.dispose()

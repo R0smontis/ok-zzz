@@ -112,6 +112,104 @@ def test_moving_past_loot_on_another_row_sends_no_input(scene: Scene) -> None:
     assert scene.worker.method_calls == []
 
 
+
+def _pad_guard(scene: Scene):
+    from onedragon.base.controller.pc_button.gamepad_focus import GamepadFocus
+    guard = Mock(spec=GamepadFocus)
+    guard.blocked_time = 20.
+    guard.blocked = guard.closed = False
+    guard.last_reason = '焦点检测超时'
+    scene.walker.ctx.controller.btn_controller.focus_guard = guard
+    scene.worker.input_interrupted = False
+    scene.walker._point_timeout = Mock(return_value='timeout')
+    scene.target(BEACON)
+    scene.show(100., None)
+    scene.walker._enter_point(0, 0)
+    return guard
+
+
+def test_beacon_wait_excludes_only_this_points_blocked_time_and_is_bounded(scene: Scene) -> None:
+    walker = scene.walker
+    guard = _pad_guard(scene)
+    guard.blocked_time += 28.
+    scene.now = 156.
+    assert walker._check_timeout(walker._current_point()) is None
+    scene.now = 173.
+    assert walker._check_timeout(walker._current_point()) == 'timeout'
+    walker._enter_point(0, 0)
+    scene.now += 45.
+    assert walker._check_timeout(walker._current_point()) == 'timeout'
+    walker._enter_point(0, 0)
+    scene.now += 90.
+    guard.blocked_time += 82.
+    assert walker._check_timeout(walker._current_point()) == 'timeout'
+
+
+@pytest.mark.parametrize('reset', ['device', 'container', 'fight'])
+def test_beacon_wait_does_not_extend_other_operations(scene: Scene, reset: str) -> None:
+    walker = scene.walker
+    guard = _pad_guard(scene)
+    if reset == 'device':
+        from onedragon.base.controller.pc_button.gamepad_focus import GamepadFocus
+        other = Mock(spec=GamepadFocus)
+        other.blocked_time = 1000.
+        walker.ctx.controller.btn_controller.focus_guard = other
+    elif reset == 'container':
+        scene.target('box')
+        guard.blocked_time += 70.
+    else:
+        guard.blocked_time += 30.
+        walker.point_started_at += 30.
+        walker._sample_point_wait(reset=True)
+    scene.now = 145. if reset == 'device' else 175.
+    assert walker._check_timeout(walker._current_point()) == 'timeout'
+
+
+def test_pad_stuck_counts_observed_holds_across_interrupted_pushes(scene: Scene, monkeypatch) -> None:
+    walker = scene.walker
+    _pad_guard(scene)
+    walker._open_blocking_door = Mock(return_value=None)
+    walker._dodge_would_interact = Mock(return_value=False)
+    monkeypatch.setattr(BagelOperation, '_wait_for_gamepad', lambda self: True)
+    pos = (737, 296)
+    point = walker._current_point()
+    scene.worker.forward_held_seconds.return_value = None
+    assert walker._check_stuck(pos, point, 0.) is None
+    for i in range(3):
+        scene.now += 5.
+        scene.worker.forward_held_seconds.return_value = 1.
+        result = walker._check_stuck(pos, point, 0.)
+        if i == 2:
+            assert '越障' in result.status
+            break
+        assert result is None
+        scene.worker.input_interrupted = True
+        assert walker._wait_for_gamepad()
+        scene.worker.input_interrupted = False
+        scene.now += 10.
+        scene.worker.forward_held_seconds.return_value = None
+        assert walker._check_stuck(pos, point, 0.) is None
+        scene.worker.dodge.assert_not_called()
+    assert scene.worker.release_all.call_count == 2
+    assert scene.worker.forget_held_inputs.call_count == 2
+    scene.worker.dodge.assert_called_once()
+
+
+def test_pad_stuck_resets_after_position_change_and_manual_pause(scene: Scene) -> None:
+    walker = scene.walker
+    _pad_guard(scene)
+    point = walker._current_point()
+    scene.worker.forward_held_seconds.return_value = 2.
+    for t, x in [(100., 737), (102., 737), (103., 746), (105., 746)]:
+        scene.now = t
+        assert walker._check_stuck((x, 296), point, 0.) is None
+    walker.handle_pause()
+    scene.now += 20.
+    assert walker._check_stuck((746, 296), point, 0.) is None
+    scene.worker.dodge.assert_not_called()
+    scene.worker.side_step.assert_not_called()
+
+
 def test_stuck_escape_does_not_reset_on_jitter_and_tries_both_sides(scene: Scene) -> None:
     """受阻时每轮 2px 抖动不能清零次数；同侧两步后换侧，仍走不通才退回上一个点。"""
     walker = scene.walker
@@ -1882,6 +1980,50 @@ def test_slow_stuck_dodges_once_before_retreat(scene: Scene) -> None:
     )
 
 
+@pytest.mark.parametrize('phase', ['wait_option', 'click_option', 'exit'])
+def test_elevator_phase_timeout_stops_without_further_input(scene: Scene, phase: str) -> None:
+    scene.target('elevator')
+    walker = scene.walker
+    walker.elevator_phase = phase
+    walker.elevator_since = 100.
+    scene.now = 100. + route_walker.ELEVATOR_PHASE_TIMEOUT
+    result = walker.elevator()
+    assert result.is_fail and '超时' in result.status and result.data is None
+    scene.worker.release_all.assert_called_once()
+    scene.worker.tap_center.assert_not_called()
+    scene.worker.hold_forward.assert_not_called()
+    walker.ctx.controller.click.assert_not_called()
+
+
+def test_reentering_an_elevator_does_not_restart_the_whole_budget(scene: Scene) -> None:
+    scene.target('elevator')
+    walker = scene.walker
+    walker.elevator_started_at = 100.
+    scene.now = 100. + route_walker.ELEVATOR_TOTAL_TIMEOUT
+    assert walker.elevator().is_fail
+    scene.worker.release_all.assert_called_once()
+
+
+def test_pad_turn_progress_only_resets_for_real_progress_or_changed_target(scene, monkeypatch):
+    monkeypatch.setattr(route_walker, 'pad_driven', lambda ctx: True)
+    scene.target('box')
+    walker = scene.walker
+    point = walker._current_point()
+    check = walker._check_turn_progress
+    assert check(point, 359, -30, True) is None
+    scene.now += 7.
+    assert check(point, 1, -27, True) is None
+    scene.now += 7.
+    assert check(point, 2, -26, True) is None
+    scene.now += 1.
+    result = check(point, 358, -27, True)
+    assert result.is_fail and '转向 8s 无进展' in result.status
+    scene.worker.submit_turn.assert_called_with(None)
+    assert check(point, 25, 27, True) is None
+    assert check(point, 25, 9, False) is None
+    assert walker.turn_progress is None
+
+
 def test_near_timeout_beacon_skips_only_within_radius(scene: Scene) -> None:
     """纯导航途径点贴近但被箱角/矮栏卡住超时，跳过它继续；远或交互点仍失败。"""
     walker = scene.walker
@@ -1911,6 +2053,93 @@ def test_near_timeout_beacon_skips_only_within_radius(scene: Scene) -> None:
     walker.position = (18, 0)
     result = walker._check_timeout(box)
     assert result.is_fail and '超时' in result.status
+
+
+def _prepare_return_leg(scene):
+    walker = scene.walker
+    # 两个方向各经过一次 (0, 0)。交互目标位于短支路末端。
+    points = [BagelRoutePoint(x, 0, '测试层', kind) for x, kind in (
+        (0, BEACON), (-15, BEACON), (-25, 'electronic_safe'), (0, BEACON),
+        (15, BEACON), (30, BEACON), (45, BEACON),
+    )]
+    walker.routes = [BagelRoute('test', '折返', 'spawn', points=points)]
+    walker._enter_point(0, 1)
+    walker._relocating_after_combat = True
+    walker._position_layer = '测试层'
+    walker.budget = Mock()
+    walker._check_hud = Mock(return_value=None)
+    walker.locate = Mock(return_value=(30, 0))
+    walker._cruise = Mock(return_value=walker.round_wait('前进'))
+    walker._try_pickup = Mock()
+    return walker
+
+
+def test_combat_return_confirms_then_reverses_without_skipping_the_safe(scene):
+    walker = _prepare_return_leg(scene)
+    scene.show(101., None)
+    assert walker.navigate().status == '核对清场后所在路段'
+    walker._cruise.assert_not_called()
+    scene.show(101.2, None)
+    assert walker.navigate().status == '前进'
+    assert walker._cruise.call_args.args[0].x == 15
+    scene.show(103., None)
+    walker.locate.return_value = (14, 1)
+    assert walker.navigate().status == '清场后沿途径点返回'
+    scene.show(105., None)
+    walker.locate.return_value = (1, 0)
+    assert walker.navigate().status == '已回到原路段'
+    assert walker.cursor == 1 and walker.point_started_at == 100.
+    assert walker.retreat_point is None and not walker._combat_leg
+    walker._try_pickup.assert_not_called()
+    scene.worker.tap_interact.assert_not_called()
+    scene.show(105.3, None)
+    assert walker.navigate().status == '前进'
+    assert walker._cruise.call_args.args[0].x == -15
+
+
+@pytest.mark.parametrize('stamp,position,layer', [
+    (101., (30, 0), '测试层'), (103., (30, 0), '测试层'),
+    (101.2, (40, 0), '测试层'), (101.2, (30, 0), '楼上'),
+])
+def test_combat_return_requires_a_new_consistent_position(scene, stamp, position, layer):
+    walker = _prepare_return_leg(scene)
+    scene.show(101., None)
+    assert walker.navigate().status == '核对清场后所在路段'
+    scene.show(stamp, None)
+    walker._position_layer = layer
+    assert walker._check_combat_return(position) is None
+    assert not walker._combat_leg and walker._return_candidate is None
+
+
+@pytest.mark.parametrize('kind', ['elevator', KEYCARD_DOOR, 'lost_item'])
+def test_combat_return_never_crosses_mandatory_interactions(scene, kind):
+    walker = _prepare_return_leg(scene)
+    points = walker.routes[0].points
+    points[2] = BagelRoutePoint(-25, 0, '测试层', kind)
+    assert not route_walker.combat_return_path(points, 1, '测试层', (30, 0))
+
+
+def test_retreat_and_retry_share_the_original_point_deadline(scene: Scene) -> None:
+    """城郊纸箱前可能往返多次，退回和重新出发都不能延长原路点的时限。"""
+    walker = scene.walker
+    before = BagelRoutePoint(0, 0, '测试层', BEACON)
+    current = BagelRoutePoint(40, 0, '测试层', BEACON)
+    walker.routes = [BagelRoute('test', '测试路线', 'spawn', points=[before, current])]
+    scene.now = 100.
+    walker._enter_point(0, 1)
+    walker.position = (15, 0)
+    scene.now = 129.
+    assert walker._blocked('纸箱受阻').result == OperationRoundResultEnum.WAIT
+    assert walker.retreat_since == 129.
+    assert walker.point_started_at == 100.
+    scene.now = 133.
+    assert walker._retreat((0, 0)).result == OperationRoundResultEnum.WAIT
+    assert walker.point_started_at == 100.
+    scene.now = 144.9
+    assert walker._check_timeout(current) is None
+    scene.now = 145.
+    result = walker._check_timeout(current)
+    assert result.is_fail and '超时 45s' in result.status
 
 
 def test_blocked_near_beacon_skips_but_far_still_retreats(scene: Scene) -> None:

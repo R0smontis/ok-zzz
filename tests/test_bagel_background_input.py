@@ -139,6 +139,49 @@ def test_background_pad_writes_never_overlap(worker_factory) -> None:
     assert overlaps == []
 
 
+def test_shell_interrupt_cancels_queued_actions_and_requires_new_route_input(worker_factory, walker_factory):
+    from onedragon.base.controller.pc_button.gamepad_focus import GamepadFocus
+    walker, _ = walker_factory(True)
+    guard = GamepadFocus(lambda: None)
+    ctx = walker.ctx
+    ctx.controller.btn_controller.focus_guard = guard
+    walker.input_worker = worker = worker_factory(ctx)
+    worker.hold_forward()
+    _wait(lambda: worker.forward_held_seconds() is not None)
+    old = _Command(input_worker.DODGE, epoch=worker._action_epoch)
+    guard.interrupt()
+    worker._run_instant(old)
+    ctx.controller.dodge.assert_not_called()
+    walker._gamepad_clock = None
+    walker._gamepad_waiting = False
+    walker._current_node = None
+    walker._report_round_progress = Mock()
+    assert walker._wait_for_gamepad()
+    assert not worker.input_interrupted and worker.forward_held_seconds() is None
+    guard._until = 0
+    guard._blocked = False
+    worker._run_instant(old)
+    ctx.controller.dodge.assert_not_called()
+    assert worker.hold_forward()
+    _wait(lambda: worker.forward_held_seconds() is not None)
+    assert sum(c.kwargs.get('press', False) for c in ctx.controller.move_w.call_args_list) == 2
+    guard.close()
+
+
+def test_refused_movements_do_not_count_as_held_or_retry(worker_factory):
+    ctx = _ctx(True)
+    ctx.controller.move_w.return_value = False
+    ctx.controller.move_s.return_value = False
+    worker = worker_factory(ctx)
+    worker.hold_forward()
+    worker.hold_backward()
+    _wait(lambda: ctx.controller.move_w.called and ctx.controller.move_s.called)
+    _wait(lambda: worker.movement_idle)
+    assert not worker._forward_down and not worker._backward_down
+    assert worker.forward_held_seconds() is None
+    assert ctx.controller.move_w.call_count == ctx.controller.move_s.call_count == 1
+
+
 @pytest.fixture
 def walker_factory(monkeypatch: pytest.MonkeyPatch):
     def create(background: bool) -> tuple[BagelRouteWalker, Mock]:

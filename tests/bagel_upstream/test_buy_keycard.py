@@ -24,6 +24,17 @@ from zzz_od.application.bagel.operation.buy_keycard import (
 )
 
 
+def _order_dialog(monkeypatch, op, *snapshots):
+    op._selected_at = 1.0
+    op.last_screenshot_time = 2.0
+    def screenshot():
+        op.last_screenshot_time += .5
+    monkeypatch.setattr(op, 'screenshot', Mock(side_effect=screenshot))
+    monkeypatch.setattr(op, '_dialog_open', Mock(return_value=True))
+    monkeypatch.setattr(op, '_ocr_texts', Mock(side_effect=[[value] for pair in snapshots for value in pair]))
+    monkeypatch.setattr('zzz_od.application.bagel.operation.buy_keycard.time.sleep', lambda _seconds: None)
+
+
 def test_plan_keycard_orders_slots_quota_and_bounds() -> None:
     """按空位、额度与单笔上限分配各房间张数：多房间轮流分，读不到空位只买 1 张。"""
     # 单房间受空位与单笔上限约束
@@ -46,6 +57,24 @@ def test_plan_keycard_orders_slots_quota_and_bounds() -> None:
         assert plan_keycard_orders([('a', 5), ('b', 5)], quota, (0, 280)) == expected
 
 
+@pytest.mark.parametrize('needs', [
+    [('甲', -1)], [('甲', True)], [('甲', 0)], [('甲', .5)], [('  ', 1)], [('甲', 1), (' 甲', 3)],
+])
+def test_invalid_or_duplicate_order_never_generates_a_purchase(needs):
+    for capacity in (None, (0, 280)):
+        assert plan_keycard_orders(needs, 5, capacity) == []
+    with pytest.raises(ValueError):
+        BagelBuyKeycard(Mock(), needs)
+
+
+@pytest.mark.parametrize('quota,capacity', [
+    (1, (-1, 10)), (1, (0, True)), (1, (9, 5)), (1, (1,)), (1, (0, 1.5)),
+    (0, None), (True, None), (False, (0, 10)), (.5, None), (.5, (0, 280)),
+])
+def test_invalid_quota_or_capacity_cannot_authorize_a_purchase(quota, capacity):
+    assert plan_keycard_orders([('甲', 3)], quota, capacity) == []
+
+
 def test_interrupted_exchange_does_not_confirm(monkeypatch: pytest.MonkeyPatch) -> None:
     """任一加号丢失或运行被打断后，停止加量并保留未确认的兑换。"""
     monkeypatch.setattr('zzz_od.application.bagel.operation.buy_keycard.time.sleep', lambda _seconds: None)
@@ -54,7 +83,7 @@ def test_interrupted_exchange_does_not_confirm(monkeypatch: pytest.MonkeyPatch) 
         ctx.run_context.is_context_stop = False
         ctx.run_context.is_context_running = True
         op = BagelBuyKeycard(ctx, [('目标房间', 2)])
-        monkeypatch.setattr(op, '_dialog_open', lambda: True)
+        _order_dialog(monkeypatch, op, ('目标房间×1', '兑换数量×1'))
 
         def first_click(point: Point, *, mode: str = interruption, cur_ctx: Mock = ctx) -> bool:
             assert point == PLUS_BUTTON_POS
@@ -68,19 +97,71 @@ def test_interrupted_exchange_does_not_confirm(monkeypatch: pytest.MonkeyPatch) 
         ctx.controller.click.assert_called_once_with(PLUS_BUTTON_POS)
 
 
-def test_exchange_confirms_once_without_extra_frames(monkeypatch: pytest.MonkeyPatch) -> None:
-    """弹窗只认一次；每个加号成功后才提交一次兑换。"""
+def test_exchange_checkpoint_allows_adjustment_and_blocks_checkout(monkeypatch):
+    ctx = Mock()
+    ctx.run_context.is_context_stop = False
+    ctx.run_context.is_context_running = True
+    op = BagelBuyKeycard(ctx, [('目标房间', 2)])
+    _order_dialog(monkeypatch, op, ('目标房间×1', '兑换数量×1'), ('目标房间×2', '兑换数量×2'))
+    gate = Mock(return_value=True)
+    monkeypatch.setattr('onedragon.base.operation.dry_run.checkpoint', gate)
+    assert op.confirm_exchange().status == '调试演练停止'
+    gate.assert_called_once_with(op, '贝果-兑换门卡')
+    ctx.controller.click.assert_called_once_with(PLUS_BUTTON_POS)
+
+
+def test_exchange_confirms_once_after_rechecking_quantity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """加量前后都核对两处张数，确认只发一次。"""
     ctx = Mock()
     ctx.run_context.is_context_stop = False
     ctx.run_context.is_context_running = True
     op = BagelBuyKeycard(ctx, [('目标房间', 5)])
-    dialog = Mock(return_value=True)
-    monkeypatch.setattr(op, '_dialog_open', dialog)
-    monkeypatch.setattr('zzz_od.application.bagel.operation.buy_keycard.time.sleep', lambda _seconds: None)
+    _order_dialog(monkeypatch, op, ('目标房间×2', '兑换数量×2'), ('目标房间×5', '兑换数量×5'))
     assert op.confirm_exchange().is_success
-    dialog.assert_called_once_with()
-    ctx.controller.screenshot.assert_not_called()
-    assert ctx.controller.click.call_args_list == [call(PLUS_BUTTON_POS)] * 4 + [call(CONFIRM_BUTTON_POS)]
+    assert op.confirm_exchange().is_fail
+    assert op.screenshot.call_count == 2
+    assert ctx.controller.click.call_args_list == [call(PLUS_BUTTON_POS)] * 3 + [call(CONFIRM_BUTTON_POS)]
+
+
+@pytest.mark.parametrize('product,count,adjust', [
+    ('其他房间×1', '兑换数量×1', False),
+    ('目标房间×1', '兑换数量×3', False),
+    ('目标房间×4', '兑换数量×4', False),
+    ('目标房间×2', '兑换数量×2', True),
+    ('目标房间×3', '兑换数量×4', True),
+    ('其他房间×3', '兑换数量×3', True),
+])
+def test_first_exchange_blocks_wrong_product_or_count(monkeypatch, product, count, adjust):
+    ctx = Mock()
+    ctx.run_context.is_context_stop = False
+    ctx.run_context.is_context_running = True
+    op = BagelBuyKeycard(ctx, [('目标房间', 3)])
+    initial = [('目标房间×1', '兑换数量×1')] if adjust else []
+    _order_dialog(monkeypatch, op, *initial, (product, count))
+    assert op.confirm_exchange().is_fail
+    assert ctx.controller.click.call_args_list == ([call(PLUS_BUTTON_POS)] * 2 if adjust else [])
+
+
+@pytest.mark.parametrize('count', [0, -1, None, True, 1.5])
+def test_invalid_count_cannot_become_a_purchase(count):
+    with pytest.raises(ValueError):
+        BagelBuyKeycard(Mock(), [('目标房间', count)])
+
+
+@pytest.mark.parametrize('stale', [True, False])
+def test_does_not_adopt_existing_or_replayed_dialog(monkeypatch, stale):
+    ctx = Mock()
+    ctx.run_context.is_context_stop = False
+    ctx.run_context.is_context_running = True
+    op = BagelBuyKeycard(ctx, [('目标房间', 1)])
+    _order_dialog(monkeypatch, op, ('目标房间×1', '兑换数量×1'))
+    if stale:
+        op.screenshot.side_effect = None
+    else:
+        op._selected_at = None
+    assert op.confirm_exchange().is_fail
+    ctx.controller.click.assert_not_called()
+    op._ocr_texts.assert_not_called()
 
 
 def test_resume_only_confirms_verified_exchange(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -98,11 +179,7 @@ def test_resume_only_confirms_verified_exchange(monkeypatch: pytest.MonkeyPatch)
         ctx.run_context.is_context_stop = False
         ctx.run_context.is_context_running = True
         op = BagelBuyKeycard(ctx, [('目标房间', 5)])
-        monkeypatch.setattr(op, '_dialog_open', lambda: True)
-        screenshot = Mock()
-        monkeypatch.setattr(op, 'screenshot', screenshot)
-        ocr = Mock(side_effect=[[product], [label], ['目标房间×5'], ['兑换数量×5']])
-        monkeypatch.setattr(op, '_ocr_texts', ocr)
+        _order_dialog(monkeypatch, op, ('目标房间×1', '兑换数量×1'), (product, label), ('目标房间×5', '兑换数量×5'))
 
         def pause_after_plus(point: Point, *, cur_op: BagelBuyKeycard = op) -> bool:
             assert point == PLUS_BUTTON_POS
@@ -114,14 +191,14 @@ def test_resume_only_confirms_verified_exchange(monkeypatch: pytest.MonkeyPatch)
         ctx.controller.click.assert_called_once_with(PLUS_BUTTON_POS)
         ctx.controller.click.reset_mock(side_effect=True)
         result = op.confirm_exchange()
-        assert screenshot.called
-        assert ocr.call_args_list[0] == call(DIALOG_ITEM_RECT)
+        assert op.screenshot.call_count >= 2
+        assert op._ocr_texts.call_args_list[2] == call(DIALOG_ITEM_RECT)
         if extra_clicks is None:
             assert result.is_fail, (product, label)
             ctx.controller.click.assert_not_called()
         else:
             assert result.is_success, (product, label)
-            assert ocr.call_args_list[1] == call(DIALOG_COUNT_RECT)
+            assert op._ocr_texts.call_args_list[3] == call(DIALOG_COUNT_RECT)
             assert ctx.controller.click.call_args_list == (
                 [call(PLUS_BUTTON_POS)] * extra_clicks + [call(CONFIRM_BUTTON_POS)]
             )
@@ -161,7 +238,11 @@ def test_multiple_orders_buy_in_one_visit(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(op, '_in_shop', Mock(return_value=True))
     monkeypatch.setattr(op, '_at_main_page', Mock(return_value=False))
     op._scroll_count = 2
+    op._confirmed_at = 1.0
+    op.last_screenshot_time = 2.0
     assert op.finish_and_return().result == OperationRoundResultEnum.WAIT
+    op._gain_seen = True
+    op.last_screenshot_time = 3.0
     result = op.finish_and_return()
     assert result.is_success and result.status == '购买下一个房间的房卡'
     assert op.bought == [('房间甲', 3)]
@@ -175,7 +256,24 @@ def test_multiple_orders_buy_in_one_visit(monkeypatch: pytest.MonkeyPatch) -> No
     assert drags == [((1100, 250), (1100, 750))] * 3
 
     op._gain_seen = True
+    op._confirmed_at = 4.0
+    op.last_screenshot_time = 5.0
     result = op.finish_and_return()
     assert op.bought == [('房间甲', 3), ('房间乙', 2)]
     assert result.result == OperationRoundResultEnum.WAIT
     ctx.controller.click.assert_called_once()
+
+
+def test_no_gain_never_triggers_next_purchase(monkeypatch):
+    ctx = Mock()
+    op = BagelBuyKeycard(ctx, [('房间甲', 3), ('房间乙', 2)])
+    monkeypatch.setattr(op, '_ocr_texts', Mock(return_value=[]))
+    monkeypatch.setattr(op, '_dialog_open', Mock(return_value=False))
+    monkeypatch.setattr(op, '_in_shop', Mock(return_value=True))
+    op._confirmed_at = 1.0
+    for i in range(5):
+        op.last_screenshot_time = i + 2.0
+        result = op.finish_and_return()
+    assert result.is_fail and op.bought == []
+    assert op.room_name == '房间甲'
+    ctx.controller.click.assert_not_called()

@@ -24,11 +24,13 @@ def verified_reward_mode(op, screen, enabled):
             return op.round_retry('未核验燃竭模式确认文字及手柄焦点，未操作', wait=1)
         if requests >= 4:
             return op.round_fail('燃竭模式确认后画面未变化')
-        op._reward_mode_requests = requests + 1
         if getattr(op.ctx.controller, 'background_mode', False):
-            pad_press(op, 'a')
+            if pad_press(op, 'a') is False:
+                return pad_rejected(op, '确认退出燃竭模式')
         else:
-            op.ctx.controller.click(confirm.center)
+            if op.ctx.controller.click(confirm.center) is False:
+                return op.round_retry('退出燃竭模式确认未送达', wait=.8)
+        op._reward_mode_requests = requests + 1
         return op.round_retry('确认退出燃竭模式，等待实际OFF状态', wait=1)
     labels = [row for row in rows if text(row) == '燃竭模式' and row.center.x > 1300 and 630 < row.center.y < 760]
     toggles = [row for row in rows if text(row).upper() in ('ON', 'OFF') and 1640 < row.center.x < 1790 and 630 < row.center.y < 760]
@@ -59,9 +61,11 @@ def verified_reward_mode(op, screen, enabled):
         hints = [row for row in rows if text(row).upper() == 'RS' and 1530 < row.center.x < 1700 and abs(row.center.y - toggles[0].center.y) < 35]
         if len(hints) != 1:
             return op.round_retry('未核验燃竭模式RS按键提示，未操作', wait=1)
-        pad_press(op, 'r_thumb')
+        if pad_press(op, 'r_thumb') is False:
+            return pad_rejected(op, '切换燃竭模式')
     else:
-        op.ctx.controller.click(toggles[0].center)
+        if op.ctx.controller.click(toggles[0].center) is False:
+            return op.round_retry('切换燃竭模式未送达', wait=.8)
     op._reward_mode_requests = requests + 1
     return op.round_retry('切换燃竭模式，等待实际' + target + '状态', wait=1)
 
@@ -73,7 +77,7 @@ def compendium_category(op, screen, target):
     rows=ocr_rows(op, screen, Rect(190,300,420,930))
     target_row=None; selected=[]; best=.6
     for row in rows:
-        word=norm_text(row.data)
+        word=norm_text(row.data).replace('式輿', '式舆')
         if not word or not all('\u4e00' <= c <= '\u9fff' or c == '·' for c in word):
             continue
         # Category names differ a lot; OCR may swap one glyph (式舆 → 式奥), so take the best clear match.
@@ -118,9 +122,12 @@ def compendium_category(op, screen, target):
     if panel_button_focused(screen):
         # Empty training-goal pages may focus a setup button instead of 前往.
         # Return from any verified card-panel button, not only populated cards.
-        pad_press(op,'b');op._pad_category_steps=count+1
+        if pad_press(op, 'b') is False:
+            return pad_rejected(op, '返回分类列表')
+        op._pad_category_steps = count + 1
         return op.round_wait('返回分类列表，等待实际焦点',wait=.6)
-    pad_press(op,'dpad_up' if target_row.center.y<top else 'dpad_down')
+    if pad_press(op, 'dpad_up' if target_row.center.y<top else 'dpad_down') is False:
+        return pad_rejected(op, '切换分类')
     op._pad_category_steps=count+1
     return op.round_wait('手柄选择分类：'+target,wait=.6)
 
@@ -185,15 +192,18 @@ def compendium_card(op, screen, is_target, label):
     count=getattr(op,'_pad_card_steps',0)
     if count>=30:
         return op.round_fail(f'手柄未找到{label}的前往按钮；列表中的卡片：{" / ".join(seen) or "无"}')
-    op._pad_card_steps=count+1
     focused=[r for r in goes if go_focused(screen,r.center.y)]
     if not focused:
         if panel_button_focused(screen):
             # Focus enters on a header button above the cards (e.g. 周期挑战).
-            pad_press(op,'dpad_down')
+            if pad_press(op, 'dpad_down') is False:
+                return pad_rejected(op, '移入卡片列表')
+            op._pad_card_steps = count + 1
             return op.round_wait('手柄移入卡片列表，等待实际焦点',wait=.6)
         # Category level, or keyboard prompts where the first controller press only switches prompts.
-        pad_press(op,'a')
+        if pad_press(op, 'a') is False:
+            return pad_rejected(op, '打开分类列表')
+        op._pad_card_steps = count + 1
         return op.round_wait('打开已选分类的卡片列表，等待实际焦点',wait=1)
     if len(focused)!=1:
         return op.round_retry('未核验唯一前往按钮焦点，未操作',wait=.6)
@@ -202,7 +212,9 @@ def compendium_card(op, screen, is_target, label):
     if target is not None:
         go=min((r for r in goes if target.center.y<r.center.y<target.center.y+190),key=lambda r:r.center.y,default=None)
         if go is not None and abs(go.center.y-current.center.y)<=25:
-            pad_press(op,'a')
+            if pad_press(op, 'a') is False:
+                return pad_rejected(op, '前往副本')
+            op._pad_card_steps = count + 1
             op._pad_go_sent=True
             return op.round_success(f'已核验{label}，手柄前往',wait=1)
         direction='dpad_down' if go is None or current.center.y<go.center.y else 'dpad_up'
@@ -211,13 +223,16 @@ def compendium_card(op, screen, is_target, label):
         title=next((text(t) for t in titles if current.center.y-190<t.center.y<current.center.y),None)
         if title is not None and title==getattr(op,'_pad_card_last_title',None):
             direction='dpad_up' if direction=='dpad_down' else 'dpad_down'  # Focus did not move: list end.
-        op._pad_card_direction=direction
-        op._pad_card_last_title=title
-    pad_press(op,direction)
+    if pad_press(op, direction) is False:
+        return pad_rejected(op, '查找卡片')
+    if target is None:
+        op._pad_card_direction = direction
+        op._pad_card_last_title = title
+    op._pad_card_steps = count + 1
     return op.round_wait(f'手柄查找{label}，等待实际焦点',wait=.6)
 
 
-def mission_tile_focus(screen, rows):
+def mission_tile_boxes(screen):
     """Mission names whose tile carries the controller focus outline.
 
     The outline is a card-sized connected yellow-green region. Buffed event cards also
@@ -233,18 +248,18 @@ def mission_tile_focus(screen, rows):
         if (200<=w<=480 and 110<=h<=240 and 1.3<=w/h<=3.0
                 and .025<=area/(w*h)<=.5):
             boxes.append((int(x),int(x+w),int(y+top),int(y+h+top)))
+    return boxes
+
+
+def mission_tile_focus(screen, rows):
+    boxes = mission_tile_boxes(screen)
     return [name for name,row in rows.items()
             if any(x0-30<=row.center.x<=x1-15 and y0-25<=row.center.y<=y1+15
                    for x0,x1,y0,y1 in boxes)]
 
 
-def combat_simulation_mission(op, screen, target, names):
-    """Focus the 实战模拟室 mission tile; the focused tile is the selection, so nothing is confirmed.
-
-    Window-message clicks are ignored on this screen. The focused tile carries the yellow-green border.
-    The game's tile order can differ from the compendium order and the row may wrap around, so the
-    d-pad direction comes from the visible tiles; an off-screen target is searched in one direction.
-    """
+def mission_tile_rows(op, screen, names):
+    """只读取实战模拟室的副本标题，复核时不能改变焦点。"""
     from difflib import get_close_matches
     rows=ocr_rows(op, screen, Rect(80,700,1850,900))
     matched={}
@@ -253,6 +268,12 @@ def combat_simulation_mission(op, screen, target, names):
         match=get_close_matches(norm_text(row.data),names,n=1,cutoff=.8)
         if match and match[0] not in matched:
             matched[match[0]]=row
+    return matched
+
+
+def combat_simulation_mission(op, screen, target, names):
+    """选择高亮副本。卡片顺序与手册不同，方向以实际显示顺序为准。"""
+    matched = mission_tile_rows(op, screen, names)
     visible={name:row.center.x for name,row in matched.items()}
     focused=mission_tile_focus(screen,matched)
     if len(focused)!=1:
@@ -264,16 +285,17 @@ def combat_simulation_mission(op, screen, target, names):
     count=getattr(op,'_pad_mission_steps',0)
     if count>=2*len(names)+2:
         return op.round_fail('手柄副本选择未生效：'+target)
-    op._pad_mission_steps=count+1
     if target in visible:
         direction='dpad_right' if visible[target]>visible[current] else 'dpad_left'
     else:
         direction=getattr(op,'_pad_mission_direction','dpad_right')
         if current==getattr(op,'_pad_mission_last',None):
             direction='dpad_left' if direction=='dpad_right' else 'dpad_right'  # Focus did not move: row end.
-    op._pad_mission_direction=direction
-    op._pad_mission_last=current
-    pad_press(op,direction)
+    if pad_press(op, direction) is False:
+        return pad_rejected(op, '选择副本')
+    op._pad_mission_steps = count + 1
+    op._pad_mission_direction = direction
+    op._pad_mission_last = current
     return op.round_wait(f'手柄选择副本：{current} → {target}',wait=.6)
 
 
@@ -295,29 +317,32 @@ def grid_target(op, screen, target, rect, half_width=66):
         # Keyboard prompts show no outline; the first d-pad press only reveals it.
         steps=getattr(op,'_pad_grid_reveal',0)
         if wanted is not None and not focused and steps<2:
-            op._pad_grid_reveal=steps+1
-            pad_press(op,'dpad_down')
+            if pad_press(op, 'dpad_down') is False:
+                return pad_rejected(op, '显示手柄焦点')
+            op._pad_grid_reveal = steps + 1
             return op.round_wait('手柄显示焦点，等待实际画面',wait=.8)
         return op.round_retry(f'未核验{target}及唯一焦点，未操作',wait=.6)
     current=focused[0]
     count=getattr(op,'_pad_grid_steps',0)
     if count>=12:
         return op.round_fail(f'手柄选择{target}未生效')
-    op._pad_grid_steps=count+1
     if current is wanted:
-        pad_press(op,'a')
+        if pad_press(op, 'a') is False:
+            return pad_rejected(op, '打开指定项目')
+        op._pad_grid_steps = count + 1
         return op.round_success(f'手柄打开{target}',wait=1.5)
     dx,dy=wanted.center.x-current.center.x,wanted.center.y-current.center.y
     button=('dpad_down' if dy>0 else 'dpad_up') if abs(dy)>40 else ('dpad_right' if dx>0 else 'dpad_left')
-    pad_press(op,button)
+    if pad_press(op, button) is False:
+        return pad_rejected(op, '切换项目')
+    op._pad_grid_steps = count + 1
     return op.round_wait(f'手柄选择{target}：{current.data} → {target}',wait=.6)
 
 
 def press_labelled(op, screen, label, rect):
     """Press the controller button printed just left of a visible label (e.g. 「B 退出」).
 
-    Returns the pressed button, or None when the label or its button glyph is not on screen,
-    so callers never assume a press that the game could not have received.
+    Return the button on delivery, False on rejection, or None if the label or glyph is absent.
     """
     rows=ocr_rows(op, screen, rect)
     text=lambda r: norm_text(r.data)
@@ -331,7 +356,8 @@ def press_labelled(op, screen, label, rect):
     if not glyphs:
         return None
     button=glyphs[-1].lower()
-    pad_press(op,button)
+    if pad_press(op, button) is False:
+        return False
     return button
 
 
@@ -343,8 +369,9 @@ def pad_next_step(op):
     requests=getattr(op,'_pad_next_requests',0)
     if requests>=5:
         return op.round_fail('手柄下一步后画面未变化')
-    op._pad_next_requests=requests+1
-    pad_press(op,'start')
+    if pad_press(op, 'start') is False:
+        return pad_rejected(op, '下一步')
+    op._pad_next_requests = requests + 1
     return op.round_wait('手柄下一步，等待出战画面',wait=1)
 
 
@@ -371,18 +398,20 @@ def predefined_team(op, screen, target, names):
         return op.round_retry('未核验唯一编队焦点，未操作',wait=.6)
     current=focused[0]
     if current==target:
-        pad_press(op,'a')
+        if pad_press(op, 'a') is False:
+            return pad_rejected(op, '选择预备编队')
         return op.round_success('已选择预备编队：'+target,wait=1)
     count=getattr(op,'_pad_team_steps',0)
     if count>=24:
         return op.round_fail('手柄预备编队选择未生效：'+target)
-    op._pad_team_steps=count+1
     gap=names.index(target)-names.index(current)
     if abs(gap)>=2 or (abs(gap)==1 and names.index(min(target,current,key=names.index))%2==1):
         button='dpad_down' if gap>0 else 'dpad_up'  # Different row of the two-column grid.
     else:
         button='dpad_right' if gap>0 else 'dpad_left'
-    pad_press(op,button)
+    if pad_press(op, button) is False:
+        return pad_rejected(op, '切换编队')
+    op._pad_team_steps = count + 1
     return op.round_wait(f'手柄选择预备编队：{current} → {target}',wait=.6)
 
 
@@ -399,20 +428,25 @@ def compendium_lost_void(op, screen):
     count=getattr(op,'_pad_lost_go_steps',0)
     if count>=8:
         return op.round_fail('迷失之地前往确认未生效')
-    op._pad_lost_go_steps=count+1
     if not focused:
         if getattr(op, '_pad_lost_list_requested', False):
             return op.round_retry('等待已发送的卡片列表请求显示实际焦点，未重复确认', wait=.6)
-        pad_press(op,'a')
+        if pad_press(op, 'a') is False:
+            return pad_rejected(op, '打开迷失之地列表')
+        op._pad_lost_go_steps = count + 1
         op._pad_lost_list_requested = True
         return op.round_retry('打开已选分类的卡片列表，等待实际焦点',wait=1)
     if len(focused)!=1:
         return op.round_retry('未核验唯一前往按钮焦点，未操作',wait=.6)
     current=focused[0]
     if abs(current.center.y-target.center.y)>25:
-        pad_press(op,'dpad_down' if current.center.y<target.center.y else 'dpad_up')
+        if pad_press(op, 'dpad_down' if current.center.y<target.center.y else 'dpad_up') is False:
+            return pad_rejected(op, '定位迷失之地')
+        op._pad_lost_go_steps = count + 1
         return op.round_retry('手柄选择迷失之地前往按钮',wait=.6)
-    pad_press(op,'a')
+    if pad_press(op, 'a') is False:
+        return pad_rejected(op, '前往迷失之地')
+    op._pad_lost_go_steps = count + 1
     op._pad_go_sent=True
     return op.round_success('已核验迷失之地目标，手柄前往',wait=1)
 
@@ -440,13 +474,21 @@ def lost_void_gateway(op, screen):
     count=getattr(op,'_pad_gateway_steps',0)
     if count>=4:
         return op.round_fail('迷失之地入口手柄确认未生效')
-    op._pad_gateway_steps=count+1
-    pad_press(op,'a' if focused[0] else 'dpad_left')
+    if pad_press(op, 'a' if focused[0] else 'dpad_left') is False:
+        return pad_rejected(op, '进入迷失之地')
+    op._pad_gateway_steps = count + 1
     return op.round_retry('手柄进入迷失之地，等待实际入口' if focused[0] else '选择迷失之地卡片，等待实际标记',wait=1)
 
 
 def pad_press(op, button, duration=.12):
-    pad(op.ctx, button, duration)
+    return pad(op.ctx, button, duration)
+
+
+def pad_rejected(op, action):
+    """中断后由同一节点重新核对画面，避免把系统窗口等待计成一次业务重试。"""
+    if getattr(op, 'gamepad_interrupted', False) is True:
+        return op.round_wait(f'{action}时手柄被系统界面中断，等待核验新画面', wait=.4)
+    return op.round_retry(f'{action}未送达', wait=.8)
 
 
 def menu_words(op, rect, screen=None):
@@ -513,8 +555,9 @@ def main_menu_target(op, target, *, labels=None):
         reveals=getattr(op,'_pad_menu_reveals',0)
         if reveals>=MENU_REVEAL_PRESSES:
             return op.round_fail('主菜单未显示手柄焦点，未操作')
-        op._pad_menu_reveals=reveals+1
-        pad_press(op,'dpad_right')
+        if pad_press(op, 'dpad_right') is False:
+            return pad_rejected(op, '显示主菜单焦点')
+        op._pad_menu_reveals = reveals + 1
         return op.round_wait('显示主菜单手柄焦点',wait=.8)
     if len(active)!=1:
         return op.round_retry('未核验唯一主菜单焦点，未操作',wait=.5)
@@ -522,12 +565,14 @@ def main_menu_target(op, target, *, labels=None):
     count=getattr(op,'_pad_menu_steps',0)
     if count>=len(labels)+4:
         return op.round_fail(f'主菜单未打开目标：{target}，当前：{current}')
-    op._pad_menu_steps=count+1
     if current==target:
         confirmations=getattr(op,'_pad_menu_confirms',0)
         if confirmations>=3:
             return op.round_fail(f'主菜单确认未生效：{target}')
-        pad_press(op,'a');op._pad_menu_confirms=confirmations+1
+        if pad_press(op, 'a') is False:
+            return pad_rejected(op, '确认主菜单')
+        op._pad_menu_steps = count + 1
+        op._pad_menu_confirms = confirmations + 1
         return op.round_wait(f'手柄打开{target}，等待实际页面',wait=1)
     left=labels[target].x<labels[current].x
     if set(labels)==MAIN_MENU_ITEMS:
@@ -536,7 +581,9 @@ def main_menu_target(op, target, *, labels=None):
         order=sorted(labels,key=lambda n:labels[n].x)
         steps=(order.index(target)-order.index(current))%len(order)
         left=steps*2>len(order) or (steps*2==len(order) and left)  # A tie keeps the direct way.
-    pad_press(op,'dpad_left' if left else 'dpad_right')
+    if pad_press(op, 'dpad_left' if left else 'dpad_right') is False:
+        return pad_rejected(op, '切换主菜单')
+    op._pad_menu_steps = count + 1
     return op.round_wait(f'手柄选择主菜单：{current} → {target}',wait=.6)
 
 
@@ -622,6 +669,7 @@ def escape_stuck(op, screen):
     opens = getattr(op, '_pad_escape_menu', 0)
     if opens >= 3:
         return op.round_fail('手柄打开菜单脱离卡死未生效')
+    if pad_press(op, 'start') is False:
+        return pad_rejected(op, '打开脱离卡死菜单')
     op._pad_escape_menu = opens + 1
-    pad_press(op, 'start')
     return op.round_wait('手柄打开菜单以脱离卡死', wait=1.2)

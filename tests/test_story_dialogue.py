@@ -753,6 +753,40 @@ def test_real_story_frames_keep_skip_actions(scene, name, kind):
     assert action is not None and action.kind == kind
 
 
+@pytest.mark.parametrize('name,mode,button', [
+    ('story-skip-pad-prompts', MODE_SKIP, 'start'),
+    ('story-skip-pad-prompts', MODE_CLICK, 'a'),
+    ('story-skip-mouse-prompts', MODE_SKIP, None),
+    ('story-skip-mouse-prompts', MODE_CLICK, None),
+    ('story-skip-confirm-pad', MODE_SKIP, 'a'),
+])
+def test_gamepad_story_requires_the_matching_visible_button(scene, name, mode, button):
+    from src.navigation.dialogue import _story_button
+    image = _load_fixture(scene, name)
+    action = scene.core.detect(image, mode=mode)
+    assert action is not None
+    assert _story_button(image, action) == button
+
+
+def test_tin_master_4k_advance_requires_one_dialogue_prompt(scene):
+    from src.navigation.dialogue import _story_button
+    from src.navigation.common import xbox_a_positions
+    set_dialogue(scene, body=('还请明天再来吧。',), speaker='汀曼大师', controls=())
+    action = scene.core.detect(scene.frame, mode=MODE_CLICK)
+    assert action is not None and action.kind == 'advance'
+    assert _story_button(scene.frame, action) is None
+    path = Path(__file__).parent / 'fixtures/dialogue/tin-master-pad-a.png'
+    icon = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
+    scene.frame[965:1030, 1451:1517] = icon
+    assert not xbox_a_positions(scene.frame, Rect(1280, 878, 1650, 1075))
+    assert _story_button(scene.frame, action) == 'a'
+    scene.frame[965:1030, 1320:1386] = icon
+    assert _story_button(scene.frame, action) is None
+    scene.frame[965:1030, 1320:1386] = 0
+    scene.frame[965:1030, 1451:1517] = icon[:, :, [1, 0, 2]]
+    assert _story_button(scene.frame, action) is None
+
+
 @pytest.fixture
 def central_choice(scene, ctx):
     scene.frame = _load_fixture(scene, 'story-central-numbered-choice')

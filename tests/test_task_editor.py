@@ -365,11 +365,14 @@ def test_charge_card_refreshes_height_after_empty_plan_add_and_remove(editor):
     window.resize(760, 420)
     window.show()
     card.setExpand(True)
-    QTest.qWait(250)
+    card.expandAni.setCurrentTime(card.expandAni.duration())
+    _APP.processEvents()
     widget = card.config_widget_by_key['plan_list']
     empty_height = card.height()
     for _ in range(8):
         widget.add_button.click()
+    _APP.processEvents()
+    card.expandAni.setCurrentTime(card.expandAni.duration())
     _APP.processEvents()
     assert card.height() > empty_height
     assert widget.scroll.verticalScrollBar().maximum() > 0

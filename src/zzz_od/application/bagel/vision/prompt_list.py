@@ -78,6 +78,8 @@ _BOX_NAMES_EN = frozenset({
 _SPECIAL_ACTIONS = (
     '撤离', '付费', '收费', '消耗', '支付', '购买', '花费', '扣除', '扣费', '扣款', '交费',
     '缴费', '费用', '兑换', '票价', '车票', '使用道具', '需要', '不足', '助战物资',
+    # 城郊的付费门显示「齿轮硬币」和下一行价格。OCR 缺失任一行时也不能当拾取。
+    '齿轮硬币', '齒輪硬幣', '电源设备', '電源設備',
     '传送', '傳送', '裂隙', '裂缝', '通往', '前往', '穿越', '进入', '空间裂', '锚点',
 )
 
@@ -212,7 +214,10 @@ class PromptFrame:
         text = self.text_at(y)
         if '小拾' in text or '拾遗' in text:
             return PromptRow(y, 'lost_item', text)
-        if is_anchor_text(text) or any(word in text for word in _SPECIAL_ACTIONS):
+        # 读卡器也会出现「汽车旅馆二层1/1」，保留带房间名的小计数。
+        counter = re.search(r'\d+[/／](\d+)', text)
+        if (is_anchor_text(text) or any(word in text for word in _SPECIAL_ACTIONS)
+                or (counter is not None and (counter.group() == text or len(counter[1]) >= 3))):
             return PromptRow(y, 'unknown', text)
         for icon, kind in (('searched_icon', 'searched'), ('card_key_icon', 'card_reader'),
                            ('interact_icon', 'container')):
@@ -225,8 +230,8 @@ class PromptFrame:
         if len(re.findall(r'[一-鿿]', text)) < 2:
             return None
         # 偏移版式没有拾取实录，不能因为图标缺失就推断是物品。
-        ambiguous = (self._shifted or any(c in text for c in ('箱', '柜', '包', '门', '医疗站', '垃圾桶', '容器'))
-                     or re.search(r'\d/\d', text))
+        ambiguous = (self._shifted or counter is not None
+                     or any(c in text for c in ('箱', '柜', '包', '门', '医疗站', '垃圾桶', '容器')))
         return PromptRow(y, 'unknown' if ambiguous else 'pickup', text)
 
     @cached_property

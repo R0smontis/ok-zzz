@@ -65,6 +65,7 @@ class StoryAction:
     point: Point
     text: str
     wait: float = 0.5
+    option_points: tuple[Point, ...] = ()
 
 
 class StoryDialogue:
@@ -511,6 +512,7 @@ class StoryDialogue:
         self._option_note = ''
         rows, area_center_x = self._option_rows(screen, central_rows)
         option_set = frozenset(self._text(record) for record in rows)
+        points = tuple(self._option_point(row, area_center_x) for row in rows)
         ignored: str | None = None
 
         if self._ignored_option is not None:
@@ -540,7 +542,7 @@ class StoryDialogue:
                         rows, self._chosen_option, area_center_x) or self._chosen_point
                     self._pending_option_set = option_set or self._chosen_set
                     return self._publish(StoryAction('option', point,
-                                                     self._chosen_option, interval))
+                                                     self._chosen_option, interval, points))
             elif self._chosen_option not in option_set:
                 self._chosen_option = None
                 self._chosen_at = 0.
@@ -564,7 +566,7 @@ class StoryDialogue:
         target_point = self._option_point(target, area_center_x)
         self._pending_option_set = option_set
         self._chosen_point = target_point
-        return self._publish(StoryAction('option', target_point, target_text, interval))
+        return self._publish(StoryAction('option', target_point, target_text, interval, points))
 
     def _option_rows(self, screen, central_rows):
         """已核验的中央编号选项优先；其余场景保留右侧选项和各模式的限制。"""

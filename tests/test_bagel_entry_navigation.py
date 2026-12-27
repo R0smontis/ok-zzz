@@ -156,8 +156,8 @@ def test_pause_invalidates_pending_preparation_actions(monkeypatch):
     assert op.open_prepare().result == R.WAIT
 
 
-@pytest.mark.parametrize('stop_before_entry', [True, False])
-def test_only_entry_confirmation_node_can_send_first_input(monkeypatch, stop_before_entry):
+@pytest.mark.parametrize('breakpoint', ['确认入场并等待加载', '贝果-确认入场', None])
+def test_only_entry_confirmation_node_can_send_first_input(monkeypatch, breakpoint):
     op = _operation('常规')
     _show(op, 'prepare')
     monkeypatch.setattr(enter, 'carried_slot_state', lambda *_: False)
@@ -188,15 +188,67 @@ def test_only_entry_confirmation_node_can_send_first_input(monkeypatch, stop_bef
     op.last_screenshot_time = time()
     op.is_bagel_result = lambda: bool(actions)
     node = '确认入场并等待加载'
-    dry_run.set_stop_before([node] if stop_before_entry else [])
+    gates = [breakpoint] if breakpoint else []
+    dry_run.set_stop_before(gates)
     try:
         result = op.execute()
         hits = dry_run.hits()
     finally:
         dry_run.set_stop_before(())
-    assert result.success is not stop_before_entry
-    assert actions == ([] if stop_before_entry else [(node, 'xbox_start')])
-    assert [hit['node'] for hit in hits] == ([node] if stop_before_entry else [])
+    assert result.success is (breakpoint is None)
+    assert actions == ([] if breakpoint else [(node, 'xbox_start')])
+    assert [hit['node'] for hit in hits] == gates
+
+
+@pytest.mark.parametrize('case', ['blocked', 'partial', 'changed', 'unknown', 'other', 'paused', 'carry'])
+def test_start_reconsiders_only_a_verified_empty_report_on_a_fresh_frame(case):
+    op = _operation('常规')
+    _show(op, 'prepare')
+    op.zero_checked = True
+    op.operation_start_time = time() - 2
+    op.pause_total_time = 0
+    op.last_screenshot_time = time()
+    controller = op.ctx.controller
+    pad = controller.btn_controller
+    pad.pressed_reports = None if case == 'unknown' else 7
+    guard = pad.focus_guard
+    guard.closed = guard.blocked = False
+    guard.blocked_time = 0
+    op._gamepad_clock = (guard, 0., None)
+    op._read_carry = Mock(return_value=({'背包数量': '0/15', '安全箱数量': '0/1'}, [False] * 10))
+
+    def refuse(*args, **kwargs):
+        guard.blocked = case != 'other'
+        if case == 'partial':
+            pad.pressed_reports += 1
+        if case == 'changed':
+            controller.btn_controller = Mock(pressed_reports=7)
+        if case == 'paused':
+            op.handle_pause()
+        return False
+
+    controller.btn_press.side_effect = refuse
+    result = op.confirm_entry()
+    controller.btn_press.assert_called_once_with('xbox_start', press_time=.12)
+    assert not op.entry_requested
+    if case not in ('blocked', 'carry'):
+        assert result.is_fail
+        return
+    assert result.result == R.RETRY and '拦截' in result.status
+    guard.blocked = False
+    controller.btn_press.side_effect = None
+    controller.btn_press.return_value = True
+    assert op.confirm_entry().result == R.WAIT
+    controller.btn_press.assert_called_once()
+    op.last_screenshot_time += 1
+    if case == 'carry':
+        op._read_carry.return_value[1][0] = True
+        assert op.confirm_entry().is_fail and not op.entry_requested
+        controller.btn_press.assert_called_once()
+    else:
+        assert op.confirm_entry().result == R.WAIT and op.entry_requested
+        assert controller.btn_press.call_count == 2
+    assert op._read_carry.call_count == 2
 
 
 def test_nonzero_preparation_warning_is_not_auto_confirmed():
@@ -251,6 +303,55 @@ def test_preset_warning_through_real_ocr(real_ocr):
     op.ctx.controller.btn_press.assert_called_once_with('xbox_a', press_time=.12)
 
 
+@pytest.mark.parametrize('case', ['blocked', 'delivered', 'dialog_changed', 'paused'])
+def test_entry_warning_rechecks_text_and_focus_only_after_a_pre_send_block(case):
+    op = _operation('常规')
+    op.operation_start_time = time() - 2
+    op.pause_total_time = 0
+    op.zero_checked = True
+    op._entry_clicked_at = 1
+    _show(op, 'p9-entry-after-weapon')
+    op.last_screenshot_time = time()
+    controller = op.ctx.controller
+    pad = controller.btn_controller
+    pad.pressed_reports = 11
+    guard = pad.focus_guard
+    guard.closed, guard.blocked, guard.blocked_time = False, False, 0
+    op._gamepad_clock = (guard, 0., None)
+
+    def refuse(*args, **kwargs):
+        guard.blocked = True
+        if case == 'delivered':
+            pad.pressed_reports += 1
+        return False
+
+    controller.btn_press.side_effect = refuse
+    result = op.confirm_entry()
+    assert not op.confirmed_warnings and op._pending_warning is None
+    controller.btn_press.assert_called_once_with('xbox_a', press_time=.12)
+    if case == 'delivered':
+        assert result.is_fail
+        return
+    assert result.result == R.RETRY and '重新核对入场提示' in result.status
+    controller.btn_press.side_effect = None
+    controller.btn_press.return_value = True
+    guard.blocked = False
+    assert op.confirm_entry().status == '等待入场提示新画面'
+    controller.btn_press.assert_called_once()
+    op.last_screenshot_time += 1
+    if case == 'dialog_changed':
+        op._has_entry_dialog = Mock(return_value=True)
+    if case == 'paused':
+        op.handle_pause()
+    result = op.confirm_entry()
+    if case == 'blocked':
+        assert result.result == R.WAIT and op._pending_warning in op.confirmed_warnings
+        assert controller.btn_press.call_count == 2
+    else:
+        assert result.is_fail
+        controller.btn_press.assert_called_once()
+
+
 def test_regular_entry_confirms_sampled_warning_once():
     op = _operation('常规')
     op.operation_start_time = time() - 2
@@ -279,6 +380,20 @@ def test_exit_opens_the_menu_when_ocr_cannot_read_the_countdown():
     assert exit_op.in_run_hud()
     assert exit_op.open_menu().result == R.WAIT
     assert [c.args[0] for c in ctx.controller.btn_press.call_args_list] == ['xbox_start']
+
+
+def test_exit_checkpoint_keeps_confirmation_dialog_intact():
+    ctx = _operation('常规').ctx
+    op = BagelExit(ctx)
+    _show(op, 'p8-run-exit-confirm')
+    dry_run.set_stop_before(['贝果-确认退出'])
+    try:
+        assert op.confirm_exit().status == '调试演练停止'
+        ctx.run_context.stop_running.assert_called_once()
+    finally:
+        dry_run.set_stop_before(())
+    ctx.controller.btn_press.assert_not_called()
+    ctx.controller.click.assert_not_called()
 
 
 def test_exit_requires_observed_transition_before_next_button():
@@ -920,15 +1035,21 @@ def test_continue_result_represses_while_the_result_page_stays(monkeypatch):
 
     # 同一页 2 秒后：补按第二次
     clock.monotonic.return_value = 1002.1
+    # 观察时间流逝但截图仍是旧帧，下一次新截图才可补按。
+    assert op.wait_result().result == R.WAIT
+    assert len(ctx.controller.btn_press.call_args_list) == 1
+    op.last_screenshot_time = 1002.1
     assert op.wait_result().result == R.WAIT
     assert len(ctx.controller.btn_press.call_args_list) == 2
 
     # 按满上限后不再点按，空等节点超时
     for stamp in (1004.2, 1006.3, 1008.4):
         clock.monotonic.return_value = stamp
+        op.last_screenshot_time = stamp
         op.wait_result()
     assert len(ctx.controller.btn_press.call_args_list) == 5
     clock.monotonic.return_value = 1010.5
+    op.last_screenshot_time = 1010.5
     assert op.wait_result().result == R.WAIT
     assert len(ctx.controller.btn_press.call_args_list) == 5
 
@@ -1890,6 +2011,31 @@ def test_settlement_warehouse_deposit_frame_passes_gates_through_the_real_ocr(re
     assert warehouse_visible(op, screen)
     capacity = warehouse_capacity(op, screen)
     assert capacity is not None and '27' in capacity and '70' in capacity
+
+
+@pytest.mark.parametrize('moment,expected', [('before', '33/70'), ('after', '34/70')])
+def test_warehouse_header_after_deposit(real_ocr, moment, expected):
+    from onedragon.base.matcher.ocr.ocr_service import OcrService
+    from src.navigation.bagel import warehouse_capacity
+    op = _operation('常规')
+    op.ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    op.ctx.controller.frame_geometry = {'source': [3840, 2160]}
+    screen = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    screen[175:282, 1024:1350] = cv2.imread(str(FIXTURES / f'warehouse-{moment}-document.png'))[:, :, ::-1]
+    assert warehouse_capacity(op, screen) == expected
+
+
+@pytest.mark.parametrize('words,recheck', [
+    (['全部', '(34/70)'], ['全部(33/70)']),
+    (['全部', '34/70'], ['全部(34/70)']),
+    (['全部(34/70)', '(34/70)'], []),
+    (['全部(71/70)'], []),
+    (['全部(0/0)'], []),
+])
+def test_warehouse_header_rejects_ambiguous_counts(monkeypatch, words, recheck):
+    from src.navigation import bagel
+    monkeypatch.setattr(bagel, '_words', Mock(side_effect=[words, recheck]))
+    assert not bagel.warehouse_capacity(None, None)
 
 
 @pytest.mark.parametrize('case', ['stale', 'missing', 'double_focus', 'duplicate_label', 'valid'])

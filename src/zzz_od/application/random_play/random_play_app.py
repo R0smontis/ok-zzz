@@ -12,7 +12,7 @@ from cv2.typing import MatLike
 from onedragon.base.config.config_item import get_config_item_from_enum
 from onedragon.base.geometry.point import Point
 from src.navigation.common import cjk_count
-from src.navigation.menus import pad_press, menu_words, selected_tab
+from src.navigation.menus import pad_press, pad_rejected, menu_words, selected_tab
 from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.matcher.match_result import MatchResult
 from onedragon.base.operation.application import application_const
@@ -125,8 +125,10 @@ class RandomPlayApp(ZApplication):
     def _confirm_promoter(self,name):
         if self._pad_promoter_confirms>=3:
             return self.round_fail('宣传员选择未生效')
+        if pad_press(self, 'a') is False:
+            return pad_rejected(self, '确认宣传员')
         self._pad_promoter_name=name
-        pad_press(self,'a');self._pad_promoter_confirms+=1
+        self._pad_promoter_confirms += 1
         return self.round_retry('确认宣传员，等待实际经营页面',wait=1)
 
     def _business_slogan_popup(self):
@@ -237,7 +239,8 @@ class RandomPlayApp(ZApplication):
         result = self.round_by_find_area(self.last_screenshot, '影像店营业', '昨日账本')
         if result.is_success:
             if getattr(self.ctx.controller,'background_mode',False):
-                pad_press(self,'b')
+                if pad_press(self, 'b') is False:
+                    return pad_rejected(self, '关闭昨日账本')
                 return self.round_retry('手柄关闭昨日账本，等待经营画面',wait=1)
             self.round_by_find_and_click_area(self.last_screenshot, '影像店营业', '按钮-关闭')
             return self.round_retry(wait=1)
@@ -246,7 +249,8 @@ class RandomPlayApp(ZApplication):
             if current=='经营状况':
                 return self.round_success('已核验经营状况页',wait=.5)
             if current in ('无人咨询','咨询中'):
-                pad_press(self,'lb')
+                if pad_press(self, 'lb') is False:
+                    return pad_rejected(self, '切换经营页签')
                 return self.round_retry('切换经营状况，等待实际页签',wait=1)
             return self.round_retry('等待经营画面',wait=1)
         # 识别到"经营状况"就点击一下以保证在该分支。二次运行时，有极低概率"无人咨询"变成"咨询中"并被默认跳转
@@ -308,11 +312,14 @@ class RandomPlayApp(ZApplication):
             if focus is None:
                 return self.round_retry('未核验宣传员卡片焦点，未操作',wait=1)
             if focus!=0:
-                pad_press(self,'dpad_left')
+                if pad_press(self, 'dpad_left') is False:
+                    return pad_rejected(self, '选择宣传员卡片')
                 return self.round_retry('手柄选择宣传员卡片，等待实际焦点',wait=.6)
             if self._pad_promoter_open>=3:
                 return self.round_fail('宣传员入口确认未生效')
-            pad_press(self,'a');self._pad_promoter_open+=1
+            if pad_press(self, 'a') is False:
+                return pad_rejected(self, '打开宣传员列表')
+            self._pad_promoter_open += 1
             return self.round_retry('手柄打开宣传员列表，等待实际页面',wait=1)
         return self.round_by_click_area('影像店营业', '宣传员入口',
                                         retry_wait=1)
@@ -330,7 +337,9 @@ class RandomPlayApp(ZApplication):
             if not self._promoter_page():
                 if self._business_page() and self._pad_promoter_open<3:
                     # 又回到经营页但没打开列表：重新按 A 打开，不空等 12 次。
-                    pad_press(self,'a');self._pad_promoter_open+=1
+                    if pad_press(self, 'a') is False:
+                        return pad_rejected(self, '重新打开宣传员列表')
+                    self._pad_promoter_open += 1
                     return self.round_retry('重新打开宣传员列表，等待实际页面',wait=1)
                 return self.round_retry('未核验宣传员选择页，未操作',wait=1)
             names=[w for w in menu_words(self,Rect(20,100,450,210)) if cjk_count(w)>=2 or w[-2:].isdigit()]
@@ -347,8 +356,9 @@ class RandomPlayApp(ZApplication):
                 log.info('宣传员列表中没有配置的代理人 %s，改用当前宣传员 %s', '、'.join(a for a in allowed if a),
                          name or '（未识别名字）')
                 return self._confirm_promoter(name)
+            if pad_press(self, 'dpad_right') is False:
+                return pad_rejected(self, '查找宣传员')
             seen.append(name)
-            pad_press(self,'dpad_right')
             return self.round_retry('手柄查找配置宣传员',wait=.6)
         result = self.round_by_find_area(self.last_screenshot, '影像店营业', '选择宣传员')
         if not result.is_success:
@@ -497,11 +507,14 @@ class RandomPlayApp(ZApplication):
             if focus is None:
                 return self.round_retry('未核验录像带卡片焦点，未操作',wait=1)
             if focus==0:
-                pad_press(self,'dpad_right')
+                if pad_press(self, 'dpad_right') is False:
+                    return pad_rejected(self, '选择录像带卡片')
                 return self.round_retry('手柄选择录像带卡片',wait=.6)
             if self._pad_video_open>=3:
                 return self.round_fail('录像带入口确认未生效')
-            pad_press(self,'a');self._pad_video_open+=1
+            if pad_press(self, 'a') is False:
+                return pad_rejected(self, '打开录像带列表')
+            self._pad_video_open += 1
             return self.round_retry('手柄打开录像带选择页',wait=1)
         return self.round_by_click_area('影像店营业', '录像带入口',
                                         retry_wait=1)
@@ -516,7 +529,9 @@ class RandomPlayApp(ZApplication):
                 return self.round_retry('未核验推荐上架提示，未操作',wait=1)
             if self._pad_recommended>=3:
                 return self.round_fail('推荐上架未应用到经营页')
-            pad_press(self,'x');self._pad_recommended+=1
+            if pad_press(self, 'x') is False:
+                return pad_rejected(self, '推荐上架')
+            self._pad_recommended += 1
             return self.round_retry('手柄推荐上架，等待三张录像带实际应用',wait=1)
         result = self.round_by_find_and_click_area(self.last_screenshot, '影像店营业', '推荐上架')
 
@@ -615,7 +630,8 @@ class RandomPlayApp(ZApplication):
                 return self.round_success('已核验返回经营页')
             if ('推荐上架' in menu_words(self,Rect(1400,980,1900,1060))
                     and '上架筛选' in menu_words(self,Rect(1500,10,1850,100))):
-                pad_press(self,'b')
+                if pad_press(self, 'b') is False:
+                    return pad_rejected(self, '关闭上架筛选')
             return self.round_retry('等待实际经营页',wait=1)
         result = self.round_by_find_area(self.last_screenshot, '影像店营业', '经营状况')
         if result.is_success:
@@ -632,7 +648,9 @@ class RandomPlayApp(ZApplication):
                 return self.round_retry('未核验开始营业，未操作',wait=1)
             if self._pad_start>=3:
                 return self.round_fail('开始营业未生效')
-            pad_press(self,'x');self._pad_start+=1
+            if pad_press(self, 'x') is False:
+                return pad_rejected(self, '开始营业')
+            self._pad_start += 1
             return self.round_success('手柄开始营业，等待实际确认',wait=1)
         return self.round_by_find_and_click_area(self.last_screenshot, '影像店营业', '开始营业',
                                                  retry_wait=1)
@@ -644,11 +662,14 @@ class RandomPlayApp(ZApplication):
             words=menu_words(self,Rect(650,450,1300,750))
             if any('准备营业' in w for w in words) and '确认' in words:
                 if not self._start_confirm_focused():
-                    pad_press(self,'dpad_right')
+                    if pad_press(self, 'dpad_right') is False:
+                        return pad_rejected(self, '选择营业确认')
                     return self.round_retry('选择营业确认，等待实际焦点',wait=.6)
                 if self._pad_business_confirms>=3:
                     return self.round_fail('营业确认未生效')
-                pad_press(self,'a');self._pad_business_confirms+=1
+                if pad_press(self, 'a') is False:
+                    return pad_rejected(self, '确认营业')
+                self._pad_business_confirms += 1
                 return self.round_success('手柄确认营业，等待真实营业状态',wait=1)
             return self.round_retry('未核验营业确认窗口，未操作',wait=1)
         return self.round_by_find_and_click_area(self.last_screenshot, '影像店营业', '开始营业-确认',
@@ -663,13 +684,17 @@ class RandomPlayApp(ZApplication):
             if self._business_slogan_popup() and self._pad_business_confirms<6:
                 # The slogan only appears once business has started.
                 self._business_success_seen=True
-                pad_press(self,'a');self._pad_business_confirms+=1
+                if pad_press(self, 'a') is False:
+                    return pad_rejected(self, '关闭营业结果')
+                self._pad_business_confirms += 1
                 return self.round_retry('确认营业结果，等待实际营业页',wait=1)
             words=menu_words(self,Rect(400,300,1500,850))
             if (any('准备营业' in w for w in words) and '确认' in words
                     and self._start_confirm_focused() and self._pad_business_confirms<6):
                 # The earlier confirm did not reach the game.
-                pad_press(self,'a');self._pad_business_confirms+=1
+                if pad_press(self, 'a') is False:
+                    return pad_rejected(self, '重新确认营业')
+                self._pad_business_confirms += 1
                 return self.round_retry('重新确认营业，等待实际营业状态',wait=1)
             # After the success popup the game closes the store page and returns to the counter.
             if getattr(self,'_business_success_seen',False) and self.check_and_update_current_screen(

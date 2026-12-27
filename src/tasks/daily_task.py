@@ -9,6 +9,7 @@
 """
 from src.tasks.zzz_base_task import ZzzBaseTask
 from ok import BaseTask
+from onedragon.base.operation import dry_run
 from src.controls.application_input import application_inputs
 
 
@@ -69,28 +70,12 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
 
     @staticmethod
     def _all_app_names() -> list[str]:
-        """默认组全部应用中文名（按 PRIORITY 排序）。"""
-        from zzz_od.application.app_options_data import APP_OPTIONS
-        apps = [a for a in APP_OPTIONS
-                if a.get('default_group') and 'app_id' in a and a['app_id'] not in ('one_dragon', 'notify')]
-        apps.sort(key=lambda a: (a.get('priority') is None,
-                                 a.get('priority') or 0, a['app_id']))
-        return [a['app_name'] for a in apps]
+        from src.tasks.daily_plan import daily_apps
+        return [app['app_name'] for app in daily_apps()]
 
     def selected_names(self, mode=None, name=None):
-        """Resolve a one-off request from the saved order, never a client-supplied queue."""
-        choices = self._all_app_names()
-        visible = set(choices).difference(self.config.get('已移除应用') or [])
-        order = dict.fromkeys([*(self.config.get('执行顺序') or []), *choices])
-        names = [item for item in order if item in visible]
-        if mode is not None or name is not None:
-            if mode not in ('single', 'from') or name not in names:
-                raise ValueError('任务不存在或已移除')
-            if mode == 'single':
-                return [name]
-            names = names[names.index(name):]
-        enabled = set(self.config.get('启用应用') or [])
-        return [item for item in names if item in enabled]
+        from src.tasks.daily_plan import selected_names
+        return selected_names(self.config, self._all_app_names(), mode, name)
 
     def prepare_run(self, mode=None, name=None):
         self._pending_run = None
@@ -157,6 +142,7 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
         self.info['执行结果'] = f'{name}：{getattr(result, "status", None) or "已完成"}'
         self.log_info(self.info['执行结果'])
 
+    @dry_run.task_scope
     def run(self):
         request, self._pending_run = self._pending_run, None
         self.queue_total = self.queue_completed = 0

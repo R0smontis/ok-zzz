@@ -100,6 +100,7 @@ class EnterGame(ZOperation):
         self.after_second_enter_click = False
         self.resource_download_start_time = None
         self.interact_ignore_word_list.clear()
+        self._login_calendar = None
         self._update_checks = self._update_presses = self._update_clicks = 0
         self._title_presses = 0
 
@@ -475,6 +476,11 @@ class EnterGame(ZOperation):
                 return self.round_wait(status=result.status, wait=1)
 
         ocr_result_map = self.ctx.ocr.run_ocr(screen)
+        if getattr(self.ctx.controller, 'background_mode', False):
+            from src.navigation.login_calendar import login_calendar_step
+            calendar = login_calendar_step(self, screen, ocr_result_map)
+            if calendar is not None:
+                return calendar
         back_btn_result = self.round_by_find_area(screen, '菜单', '返回')
 
         target_word_list: list[str] = [

@@ -3,8 +3,6 @@ import copy
 import json
 from pathlib import Path
 
-from ok import og
-
 NOTORIOUS_HUNT = '恶名狩猎'
 
 
@@ -89,6 +87,7 @@ def app_has_settings(app_id):
 
 
 def app_task_for_editor(app_id, owner):
+    from ok import og
     from src.tasks import app_tasks
     from ok.util.config import Config
     cls = next(value for value in vars(app_tasks).values()

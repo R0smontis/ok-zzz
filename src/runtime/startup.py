@@ -10,6 +10,24 @@ import win32gui
 logger = logging.getLogger('ok')
 
 
+def runtime_directory():
+    import os
+    return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local') / 'ok-zzz'
+
+
+def prepare_client_directory():
+    """Live clients must not install assets, migrate settings or start a second engine."""
+    import os
+    if not getattr(sys, 'frozen', False):
+        return prepare_source_directory()
+    if sys.stderr is None or sys.stdout is None:
+        ensure_output_streams(os.devnull)
+    root = runtime_directory()
+    if root.is_dir():
+        os.chdir(root)
+    return root
+
+
 def prepare_runtime_directory():
     """Keep installed binaries read-only; seed per-user resources before imports."""
     import os
@@ -18,8 +36,7 @@ def prepare_runtime_directory():
     if not getattr(sys, 'frozen', False):
         return None
     installation = Path(sys.executable).resolve().parent
-    local_data = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
-    work = local_data / 'ok-zzz'
+    work = runtime_directory()
     work.mkdir(parents=True, exist_ok=True)
     if sys.stderr is None or sys.stdout is None:
         ensure_output_streams(work / 'logs/startup.log')

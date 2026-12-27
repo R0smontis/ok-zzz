@@ -3,10 +3,10 @@
 # 来源: https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon
 # 路径: zzz_od/application/suibian_temple/operations/suibian_temple_auto_manage.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
-from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_round_result import OperationRoundResult
 from onedragon.utils.i18_utils import gt
+from src.navigation.common import bump, norm_text, ocr_rows
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.zzz_operation import ZOperation
 
@@ -31,53 +31,42 @@ class SuibianTempleAutoManage(ZOperation):
             return SuibianPadFlow(self.ctx, self.op_name, auto_manage_step).execute()
         return ZOperation.execute(self)
 
-    @operation_node(name='检查并停止托管', is_start_node=True)
-    def check_and_stop_hosting(self) -> OperationRoundResult:
-        target_cn_list = [
-            '停止托管',
-            '开始托管',
-            '领取收益',
-            '确认',
-            '获得奖励',
-            '托管中',
-            '自动托管中',
-            '可关闭自动托管进行手动操作',
-            '经营方针',
-            '经营',
-        ]
-        ignore_cn_list = ['自动托管中', '可关闭自动托管进行手动操作', '经营']
-        area = self.ctx.screen_loader.get_area('随便观-入口', '区域-左半屏')
-        result = self.round_by_ocr_and_click_by_priority(target_cn_list, ignore_cn_list=ignore_cn_list, area=area)
-        if result.is_success:
-            if result.status == '停止托管':
-                return self.round_wait(status='点击停止', wait=1)
-            elif result.status == '开始托管':
-                return self.round_success(status='开始托管')
-            elif result.status in ['领取收益', '确认', '获得奖励']:
-                return self.round_wait(status=result.status, wait=1)
-            elif result.status == '托管中' or result.status == '经营方针':
-                return self.round_wait(status='点击进入托管详情', wait=1)
-        return self.round_retry(status='未识别有效按钮', wait=1)
-
-    @node_from(from_name='检查并停止托管', status='开始托管')
-    @operation_node(name='返回随便观')
-    def back_to_entry(self) -> OperationRoundResult:
-        current_screen_name = self.check_and_update_current_screen(self.last_screenshot, screen_name_list=['随便观-入口'])
-        if current_screen_name is not None:
-            return self.round_success()
-
-        target_cn_list = [
-            '确认'
-        ]
-        result = self.round_by_ocr_and_click_by_priority(target_cn_list)
-        if result.is_success:
-            return self.round_wait(status=result.status, wait=1)
-
-        result = self.round_by_find_and_click_area(self.last_screenshot, '菜单', '返回')
-        if result.is_success:
-            return self.round_wait(status=result.status, wait=1)
-        else:
-            return self.round_retry(status=result.status, wait=1)
+    @operation_node(name='检查自动托管', is_start_node=True, timeout_seconds=25)
+    def check_hosting(self) -> OperationRoundResult:
+        from src.navigation.suibian import _hosting_active, hosting_reward, is_entry
+        rows = ocr_rows(self, self.last_screenshot)
+        labels = {norm_text(r.data) for r in rows}
+        reward = hosting_reward(self, rows)
+        if reward:
+            if self.ctx.controller.click(reward.center) is False:
+                return self.round_fail('托管收益点击未送达')
+            self._hosting_received = norm_text(reward.data) == '领取收益'
+            return self.round_wait(status='领取托管收益', wait=1)
+        if is_entry(rows):
+            if _hosting_active(rows) or getattr(self, '_hosting', False):
+                return self.round_success(status='自动托管中')
+            if getattr(self, '_manage_read', False):
+                return self.round_success(status='未开启自动托管')
+            buttons = [r for r in rows if norm_text(r.data) == '经营方针']
+            if len(buttons) != 1 or bump(self, '_manage_opens', 3):
+                return self.round_retry(status='未核验经营方针', wait=.6)
+            if self.ctx.controller.click(buttons[0].center) is False:
+                return self.round_fail(status='经营方针未打开')
+            return self.round_wait(status='打开经营方针', wait=1)
+        confirm = [r for r in rows if norm_text(r.data) == '确认']
+        if '未满足解锁条件' in labels and any('随便观复兴等级' in s for s in labels):
+            if len(confirm) != 1 or bump(self, '_manage_unlock', 2):
+                return self.round_retry('未核验托管解锁提示', wait=.5)
+            self._manage_read = True
+            self.ctx.controller.click(confirm[0].center)
+            return self.round_wait(status='关闭托管解锁提示', wait=1)
+        if '经营日志' in labels or '开始托管' in labels or '停止托管' in labels:
+            self._manage_read = True
+            self._hosting = 'LOCKED' not in labels and _hosting_active(rows)
+            result = self.round_by_find_and_click_area(self.last_screenshot, '菜单', '返回')
+            if result.is_success:
+                return self.round_wait(status='已读取托管状态，返回随便观', wait=1)
+        return self.round_retry(status='等待经营方针', wait=.6)
 
 
 def __debug():

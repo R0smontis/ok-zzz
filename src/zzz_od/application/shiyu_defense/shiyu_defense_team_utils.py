@@ -4,6 +4,7 @@
 # 路径: zzz_od/application/shiyu_defense/shiyu_defense_team_utils.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
 import difflib
+import re
 
 from cv2.typing import MatLike
 
@@ -42,14 +43,17 @@ class DefensePhaseTeamInfo:
         @param defense_team_config: 预备编队 设置的对应弱点
         @return:
         """
+        self.same_as_weakness = 0
+        self.same_as_resistance = 0
         if defense_team_config is None:
             # 非法的下标 用最差的评分
-            self.same_as_weakness = 0
             self.same_as_resistance = 1
             return
 
         target_weakness_list = defense_team_config.weakness_list
         for target_weakness in target_weakness_list:
+            if target_weakness == DmgTypeEnum.UNKNOWN:
+                continue
             if target_weakness in self.phase_weakness:
                 self.same_as_weakness = 1
             if target_weakness in self.phase_resistance:
@@ -80,10 +84,10 @@ class DefenseTeamSearcher:
         self.best_team_list: list[DefensePhaseTeamInfo] = []
 
         self.phase_cnt: int = len(team_list)  # 阶段数量
-        self.predefined_team_list: list[PredefinedTeamInfo] = self.ctx.team_config.team_list  # 预备编队
+        self.presets = {team.idx: team for team in self.ctx.team_config.team_list}
         self.defense_team_config: dict[int, ShiyuDefenseTeamConfig] = {}
 
-        for team in self.predefined_team_list:
+        for team in self.presets.values():
             self.defense_team_config[team.idx] = self.config.get_config_by_team_idx(team.idx)
 
         self.chosen_idx: set = set()
@@ -117,7 +121,7 @@ class DefenseTeamSearcher:
         resistance_idx_list: list[int] = []
         normal_idx_list: list[int] = []
 
-        for predefined_team in self.predefined_team_list:
+        for predefined_team in self.presets.values():
             # 之前已经选过了
             if predefined_team.idx in self.chosen_idx:
                 continue
@@ -129,6 +133,8 @@ class DefenseTeamSearcher:
             sames_weakness: bool = False
             sames_resistance: bool = False
             for dmg_type in defense_team_config.weakness_list:
+                if dmg_type == DmgTypeEnum.UNKNOWN:
+                    continue
                 if dmg_type in current_phase_team.phase_weakness:
                     sames_weakness = True
                 elif dmg_type in current_phase_team.phase_resistance:
@@ -144,10 +150,10 @@ class DefenseTeamSearcher:
         # 优先考虑弱点 迫不得已再选逆抗性
         candidate_idx_list = weakness_idx_list + normal_idx_list + resistance_idx_list
         for idx in candidate_idx_list:
-            new_team = self.predefined_team_list[idx]
+            new_team = self.presets[idx]
             conflict: bool = False  # 是否与现有配队有代理人冲突
             for old_idx in self.chosen_idx:
-                if self.is_team_conflict(new_team, self.predefined_team_list[old_idx]):
+                if self.is_team_conflict(new_team, self.presets[old_idx]):
                     conflict = True
                     break
 
@@ -196,12 +202,11 @@ class DefenseTeamSearcher:
         @param next_phase_idx: 下一个搜索的阶段下标
         @return:
         """
-        # 剩余还有多少个阶段没选
+        if not self.best_team_list:
+            return False
+        # 剩余阶段可能保留上一个分支的分数，只统计已选阶段。
         phase_left = self.phase_cnt - next_phase_idx
-
-        new_score: int = 0
-        for team in self.team_list:
-            new_score += team.score
+        new_score = sum(team.score for team in self.team_list[:next_phase_idx])
 
         old_score: int = 0
         for team in self.best_team_list:
@@ -210,16 +215,34 @@ class DefenseTeamSearcher:
         # 剩余阶段都符合弱点拿1分 依然不能比现在更高分
         return new_score + phase_left <= old_score
 
-    def is_team_conflict(self, team_1: PredefinedTeamInfo, team_2: PredefinedTeamInfo) -> bool:
+    @staticmethod
+    def is_team_conflict(team_1: PredefinedTeamInfo, team_2: PredefinedTeamInfo) -> bool:
         """
         两队的代理人是否冲突
         @param team_1:
         @param team_2:
         @return:
         """
-        team_1_id_set = {i for i in team_1.agent_id_list if i != 'unknown'}
-        team_2_id_set = {i for i in team_2.agent_id_list if i != 'unknown'}
+        team_1_id_set = {i for i in team_1.agent_id_list if i and i != 'unknown'}
+        team_2_id_set = {i for i in team_2.agent_id_list if i and i != 'unknown'}
         return len(team_1_id_set & team_2_id_set) > 0
+
+
+def fixed_teams(ctx: ZContext, numbers: list[int]) -> list[DefensePhaseTeamInfo]:
+    """界面采用游戏序号 1–20，内部采用从 0 开始的编队下标。"""
+    if any(type(i) is not int or not 1 <= i <= 20 for i in numbers) or len(set(numbers)) != len(numbers):
+        return []
+    presets = []
+    assignments = []
+    for number in numbers:
+        preset = ctx.team_config.get_team_by_idx(number - 1)
+        if preset is None or any(DefenseTeamSearcher.is_team_conflict(other, preset) for other in presets):
+            return []
+        phase = DefensePhaseTeamInfo([], [])
+        phase.team_idx = preset.idx
+        assignments.append(phase)
+        presets.append(preset)
+    return assignments
 
 
 def calc_teams(
@@ -258,11 +281,25 @@ def calc_teams(
     return searcher.search()
 
 
+def room_score(ctx: ZContext, screen: MatLike, template: str, name: str) -> int | None:
+    area = ctx.screen_loader.get_area(template, name)
+    if area is None:
+        return None
+    ocr_result = ctx.ocr.crop_and_run_ocr(screen, area.rect)
+    if not ocr_result or len(ocr_result) != 1:
+        return None
+    score = next(iter(ocr_result)).strip().replace('，', ',')
+    if not re.fullmatch(r'[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+', score):
+        return None
+    return int(score.replace(',', ''))
+
+
 def calc_teams_for_multi_room(
     ctx: ZContext,
     screen: MatLike,
     screen_template: str,
     room_count: int,
+    fixed_numbers: list[int] | None = None,
 ) -> list[DefensePhaseTeamInfo]:
     """
     计算多间模式节点的最佳编队
@@ -270,31 +307,29 @@ def calc_teams_for_multi_room(
     """
     team_list = []
     room_names = ['第一间', '第二间', '第三间']
+    pending_indices = []
+    if not 1 <= room_count <= len(room_names) or (fixed_numbers is not None and len(fixed_numbers) != room_count):
+        return []
 
     for room_idx in range(room_count):
         room_name = room_names[room_idx]
-        area = ctx.screen_loader.get_area(screen_template, room_name)
-        ocr_result = ctx.ocr.crop_and_run_ocr(screen, area.rect)
-
-        # 检查得分：OCR 结果为 "0" 或空（识别不到也算0分）才打
-        all_text = ' '.join(ocr_result.keys()).strip()
-        has_unfinished = all_text == '0' or all_text == ''
-        if not has_unfinished:
-            team_info = DefensePhaseTeamInfo([DmgTypeEnum.UNKNOWN, DmgTypeEnum.UNKNOWN],
-                                              [DmgTypeEnum.UNKNOWN, DmgTypeEnum.UNKNOWN])
-            team_info.team_idx = -1  # 标记跳过
-            team_list.append(team_info)
+        score = room_score(ctx, screen, screen_template, room_name)
+        if score is None:
+            return []
+        if score > 0:
+            team_list.append(DefensePhaseTeamInfo([], []))
             continue
 
+        pending_indices.append(room_idx)
+        if fixed_numbers is not None:
+            team_list.append(DefensePhaseTeamInfo([], []))
+            continue
         # 属性识别：用"第一间属性"等区域
         attr_name = f'{room_name}属性'
         area = ctx.screen_loader.get_area(screen_template, attr_name)
         if area is None:
             # 没有属性区域，保留未知属性，不标记已完成跳过
-            team_info = DefensePhaseTeamInfo([DmgTypeEnum.UNKNOWN, DmgTypeEnum.UNKNOWN],
-                                              [DmgTypeEnum.UNKNOWN, DmgTypeEnum.UNKNOWN])
-            team_info.team_idx = 0  # 保持待配队占位，不标记跳过
-            team_list.append(team_info)
+            team_list.append(DefensePhaseTeamInfo([], []))
             continue
         ocr_result = ctx.ocr.crop_and_run_ocr(screen, area.rect)
 
@@ -328,15 +363,16 @@ def calc_teams_for_multi_room(
             resistance_list.append(DmgTypeEnum.UNKNOWN)
 
         team_list.append(DefensePhaseTeamInfo(weakness_list[:2], resistance_list[:2]))
-        team_list[-1].team_idx = 0  # 标记待配队，searcher 会覆盖
 
-    # 只传需要配队的房间给搜索器，跳过已通关（team_idx == -1）的房间
-    scored_indices = [i for i, t in enumerate(team_list) if t.team_idx != -1]
-    scored_teams = [team_list[i] for i in scored_indices]
-    if len(scored_teams) > 0:
-        searcher = DefenseTeamSearcher(ctx, scored_teams)
-        search_result = searcher.search()
-        for orig_idx, result_team in zip(scored_indices, search_result):
+    if pending_indices:
+        if fixed_numbers is None:
+            search_result = DefenseTeamSearcher(ctx, [team_list[i] for i in pending_indices]).search()
+        else:
+            # 沿用各房间自己的编号，第二间已完成时第三间仍用第三队。
+            search_result = fixed_teams(ctx, [fixed_numbers[i] for i in pending_indices])
+        if len(search_result) != len(pending_indices):
+            return []
+        for orig_idx, result_team in zip(pending_indices, search_result):
             team_list[orig_idx] = result_team
     return team_list
 

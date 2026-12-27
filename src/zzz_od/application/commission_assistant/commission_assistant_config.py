@@ -68,6 +68,14 @@ class CommissionAssistantConfig(ApplicationConfig):
         self.update('dialog_option', new_value)
 
     @property
+    def dialog_gamepad_only(self) -> bool:
+        return self.get('dialog_gamepad_only', False)
+
+    @dialog_gamepad_only.setter
+    def dialog_gamepad_only(self, new_value: bool) -> None:
+        self.update('dialog_gamepad_only', new_value)
+
+    @property
     def dodge_config(self) -> str:
         return self.get('dodge_config', '闪避')
 

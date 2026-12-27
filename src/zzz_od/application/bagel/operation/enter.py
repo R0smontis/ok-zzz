@@ -11,10 +11,12 @@ from math import isfinite
 from typing import TYPE_CHECKING
 
 from onedragon.base.geometry.rectangle import Rect
+from onedragon.base.operation import dry_run
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.utils import str_utils
 from onedragon.utils.log_utils import log
+from src.controls.gamepad import pad_key
 from zzz_od.operation.back_to_normal_world import BackToNormalWorld
 from zzz_od.operation.transport import Transport
 
@@ -62,6 +64,8 @@ if TYPE_CHECKING:
 
 #: 入场点击后的补点时机；慢机弹窗出现或关闭可能晚于该时间，补点只做一次。
 _ENTRY_RECLICK_SECONDS: float = 3
+# 零战备连出数个弹窗，刚切换的一帧可能只读到标题。
+_ENTRY_DIALOG_TRANSITION_SECONDS = 1.0
 #: 同一入场提示点击后仍未消失、零投资点击后投资页仍未消失的等待上限。
 _ENTRY_DIALOG_TIMEOUT_SECONDS: float = 15
 # 覆盖普通确认、单按钮提示和助战物资引导的按钮行，避开备战页底部的「取消出战」。
@@ -202,6 +206,11 @@ class BagelEnter(BagelOperation):
         self._warning_started_at: float = 0
         self._warning_reclicked: bool = False
         self._resume_check: bool = False
+
+    @property
+    def entry_requested(self) -> bool:
+        """已发送入场操作时即使尚未读到局内画面也须保留未完成统计。"""
+        return self._entry_clicked_at is not None
 
     def handle_init(self) -> None:
         """重复运行时清除上一局的确认状态。"""
@@ -391,7 +400,7 @@ class BagelEnter(BagelOperation):
         """首次重建快捷手册入口；后续各局复用已打开的贝果页面。"""
         if pad_driven(self.ctx):
             from src.navigation.bagel import (
-                difficulty_lock_status, handle_entry_overlay, handle_prepare_guide, map_selection,
+                difficulty_lock_status, handle_entry_overlay, handle_prepare_guide, map_card_locked, map_selection,
                 prepare_visible, warehouse_visible,
             )
             overlay = handle_prepare_guide(self, self.last_screenshot)
@@ -403,6 +412,8 @@ class BagelEnter(BagelOperation):
             selection = map_selection(self, self.last_screenshot)
             at_map = selection is not None
             if at_map and self.prepare_shortcut_entry:
+                if selection[0] != self.map_name and map_card_locked(self, self.last_screenshot):
+                    return self.round_fail(f'{self.map_name}未解锁')
                 locked = difficulty_lock_status(self, self.last_screenshot, selection)
                 if locked:
                     return self.round_fail(locked)
@@ -444,6 +455,11 @@ class BagelEnter(BagelOperation):
                 return return_from_warehouse(self, self.last_screenshot)
             return self.round_by_find_and_click_area(
                 self.last_screenshot, '贝果-仓库', '返回研究站', success_wait=1)
+        # 有入场保护的选图演练不会进入关卡。正式任务仍须从已知出发位置重建入口。
+        if (at_map and not at_prepare and pad_driven(self.ctx)
+                and self.prepare_shortcut_entry and self.red_tracker is None and not self.claim_auction
+                and dry_run.previewing() and '贝果-确认入场' in dry_run.stop_before()):
+            return self.round_success()
         at_main = self._at_main_page()
         if not self.prepare_shortcut_entry:
             if at_prepare:
@@ -589,7 +605,7 @@ class BagelEnter(BagelOperation):
         if pad_driven(self.ctx):
             from src.navigation.bagel import choose_map
             return choose_map(self, self.last_screenshot)
-        from src.navigation.bagel import map_card_center, map_obscured, rally_locked
+        from src.navigation.bagel import map_card_center, map_card_locked, map_obscured
         if map_obscured(self, self.last_screenshot):
             return self.round_wait('等待选图提示关闭', wait=.4)
         selected = read_area(self.ctx, self.last_screenshot, '贝果-选图', '选中地图')
@@ -597,8 +613,8 @@ class BagelEnter(BagelOperation):
             return self.round_success(f'已核对{self.map_name}')
         if self.node_clicked or selected not in SELECT_PAGE_MAPS:
             return self.round_wait('等待核对选中地图', wait=0.25)
-        if rally_locked(self, self.last_screenshot):
-            return self.round_fail('拉力调查模式未解锁')
+        if map_card_locked(self, self.last_screenshot):
+            return self.round_fail(f'{self.map_name}未解锁')
         card = map_card_center(self, self.last_screenshot)
         if card is not None:
             if not self.ctx.controller.click(card):
@@ -968,10 +984,10 @@ class BagelEnter(BagelOperation):
             self._gameplay_guide_frame_time = self.last_screenshot_time
             self._gameplay_guide_presses += 1
             if page < total:
-                if self.ctx.controller.btn_press('xbox_dpad_right', press_time=.12):
+                if self.ctx.controller.btn_press(pad_key(self.ctx, 'dpad_right'), press_time=.12):
                     return self.round_wait('翻页玩法引导', wait=.4)
                 return self.round_retry('玩法引导翻页未送达，重新核对', wait=.5)
-            if self.ctx.controller.btn_press('xbox_b', press_time=.12):
+            if self.ctx.controller.btn_press(pad_key(self.ctx, 'b'), press_time=.12):
                 return self.round_wait('关闭玩法引导', wait=.5)
             return self.round_retry('玩法引导关闭按键未送达，重新核对', wait=.5)
         if self.need_investment and self._investment_tutorial_visible():
@@ -988,7 +1004,7 @@ class BagelEnter(BagelOperation):
             self._investment_frame_time = self.last_screenshot_time
             self._zero_investment_at = None
             self._investment_tutorial_steps += 1
-            if self.ctx.controller.btn_press('xbox_a', press_time=.12):
+            if self.ctx.controller.btn_press(pad_key(self.ctx, 'a'), press_time=.12):
                 return self.round_wait('推进高危投资引导', wait=.4)
             return self.round_retry('投资引导按键未送达，重新核对', wait=.5)
         text = self._entry_warning_text(use_pad)
@@ -1030,6 +1046,12 @@ class BagelEnter(BagelOperation):
             else:
                 warning = '零装备价值'
         elif warning is not None and not _DEPLOY_WARNING.fullmatch(text):
+            if (use_pad and self._pending_warning is not None
+                    and self.operation_usage_time - self._warning_started_at < _ENTRY_DIALOG_TRANSITION_SECONDS):
+                # 拒绝在这帧操作。后续仍须核对完整问句、焦点和截图时间。
+                if self._fresh_frame(self._entry_frame_time):
+                    self._entry_frame_time = self.last_screenshot_time
+                return self.round_wait('等待出战提示切换完成', wait=.25)
             return self.round_fail('未核对完整出战提示，停止并保留现场')
         if self.support_only and warning in ('未装备武备', '未穿戴队伍装备', '代理人队伍未满编'):
             return self.round_fail(f'出战提示「{warning}」与助战物资不符，停止入场')
@@ -1065,6 +1087,8 @@ class BagelEnter(BagelOperation):
                 return self.round_fail('入场提示含其他操作，停止并保留现场')
             if not self._input_active(use_pad) or not self.zero_checked:
                 return self.round_fail('入场暂停后需重新核对选图与携带，请从入口重新运行')
+            if dry_run.checkpoint(self, '贝果-确认入场提示'):
+                return self.round_fail('调试演练停止')
             if use_pad:
                 from src.navigation.bagel import confirm_focused_dialog
                 result = confirm_focused_dialog(self, self.last_screenshot, warning)
@@ -1089,7 +1113,8 @@ class BagelEnter(BagelOperation):
         if self._pending_warning is not None:
             # 慢机下一个弹窗可能出现得晚，只等待，由节点超时兜底。
             # 无投资弹窗时，若已确认过提示且等待超过1秒，弹窗已关闭，直接转入等待加载
-            if not self.need_investment and self.operation_usage_time - self._warning_started_at >= 1.0:
+            if (not self.need_investment
+                    and self.operation_usage_time - self._warning_started_at >= _ENTRY_DIALOG_TRANSITION_SECONDS):
                 self._pending_warning = None
                 return self.round_wait('等待贝果加载完成', wait=1)
             return self.round_wait('等待入场提示切换', wait=0.25)
@@ -1176,10 +1201,12 @@ class BagelEnter(BagelOperation):
             return self.round_wait('等待复核零投资', wait=0.6)
         if stamp - self._zero_investment_at < 0.5:
             return self.round_wait('等待复核零投资', wait=0.5)
+        if dry_run.checkpoint(self, '贝果-零投资入场'):
+            return self.round_fail('调试演练停止')
         self._zero_investment_at = None
         # 投资页右下「前往空洞」在后台手柄页脚是菜单键（≡）；窗口消息点击此页不生效。
         if self._entry_use_pad is True:
-            sent = self.ctx.controller.btn_press('xbox_start', press_time=.12)
+            sent = self.ctx.controller.btn_press(pad_key(self.ctx, 'start'), press_time=.12)
         else:
             sent = self.ctx.controller.click(controls['零投资前往空洞'])
         if sent:
@@ -1190,6 +1217,8 @@ class BagelEnter(BagelOperation):
 
     def _entry_warning_text(self, use_pad: bool) -> str:
         text = re.sub(r'\s', '', read_entry_warning_text(self.ctx, self.last_screenshot))
+        # 选图后的首张提示实帧会把「装备」读成「裝备」，仍要求整句与已知提示吻合。
+        text = text.replace('裝', '装').replace('備', '备')
         if not use_pad or '修复' not in text:
             return text
         from src.navigation.bagel import without_prepare_shelf
@@ -1237,6 +1266,8 @@ class BagelEnter(BagelOperation):
             return self.round_fail('入场核对中断，请重新核对选图与携带')
         if use_pad:
             from src.navigation.bagel import start_from_prepare
+            if dry_run.checkpoint(self, '贝果-确认入场'):
+                return self.round_fail('调试演练停止')
             return start_from_prepare(self, self.last_screenshot)
         from src.navigation.bagel import prepare_recommended_value
         value = prepare_recommended_value(self, self.last_screenshot)
@@ -1246,4 +1277,6 @@ class BagelEnter(BagelOperation):
             return self.round_fail(f'备战推荐价值 {value} 与{self.difficulty}的 {self.target_recommended_value} 不符，停止入场')
         if not self._input_active(False) or not self.zero_checked:
             return self.round_fail('入场核对中断，请重新核对选图与携带')
+        if dry_run.checkpoint(self, '贝果-确认入场'):
+            return self.round_fail('调试演练停止')
         return self.round_by_find_and_click_area(self.last_screenshot, '贝果-备战', '前往空洞', pre_delay=0)

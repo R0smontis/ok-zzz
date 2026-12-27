@@ -44,6 +44,7 @@ class PredefinedTeamChecker(ZApplication):
         )
 
         self.scroll_times: int = 0  # 下滑次数
+        self._scan = None
 
     @operation_node(name='前往菜单画面', is_start_node=True)
     def goto_menu(self) -> OperationRoundResult:
@@ -53,18 +54,34 @@ class PredefinedTeamChecker(ZApplication):
     @node_from(from_name='前往菜单画面')
     @operation_node(name='前往更多功能画面')
     def goto_menu_more(self) -> OperationRoundResult:
+        if getattr(self.ctx.controller, 'background_mode', False):
+            from src.navigation.menus import main_menu_target, menu_words
+            labels = menu_words(self, Rect(450, 160, 1490, 935))
+            if '更多功能' in labels and '预备编队' in labels:
+                return self.round_success('已核验更多功能')
+            return main_menu_target(self, '更多')
         return self.round_by_goto_screen(screen_name='菜单-更多功能')
 
     @node_from(from_name='前往更多功能画面')
     @operation_node(name='点击预备编队')
     def click_predefined_team(self) -> OperationRoundResult:
+        if getattr(self.ctx.controller, 'background_mode', False):
+            from src.navigation.menus import grid_target, menu_words
+            if '更多功能' not in menu_words(self, Rect(465, 155, 1440, 275)):
+                return self.round_retry('等待更多功能面板', wait=.5)
+            return grid_target(self, self.last_screenshot, '预备编队', Rect(475, 282, 1442, 908), half_width=81)
         return self.round_by_find_and_click_area(screen_name='菜单-更多功能', area_name='按钮-预备编队',
                                                  until_not_find_all=[('菜单-更多功能', '按钮-兑换码')],
                                                  success_wait=2, retry_wait=1)
 
     @node_from(from_name='点击预备编队')
-    @operation_node(name='识别编队角色')
+    @operation_node(name='识别编队角色', node_max_retry_times=8, timeout_seconds=75)
     def check_team_members(self) -> OperationRoundResult:
+        if getattr(self.ctx.controller, 'background_mode', False):
+            from src.navigation.team_scan import TeamScan
+            if self._scan is None:
+                self._scan = TeamScan()
+            return self._scan.advance(self)
         self.update_team_members(self.last_screenshot)
 
         if self.scroll_times < 4:

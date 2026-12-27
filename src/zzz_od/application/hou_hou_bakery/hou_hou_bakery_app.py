@@ -16,6 +16,7 @@ from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.back_to_normal_world import BackToNormalWorld
 from zzz_od.operation.transport import Transport
 from src.controls.gamepad import press as pad
+from src.navigation import signin
 
 
 class HouHouBakeryApp(ZApplication):
@@ -41,8 +42,11 @@ class HouHouBakeryApp(ZApplication):
         self._background_box_open = False
 
     def handle_init(self):
+        super().handle_init()
         self.claimed = False
         self._background_box_open = False
+        self._signin_ready = False
+        self._signin_interactions = 0
 
     @operation_node(name='传送', is_start_node=True)
     def transport(self) -> OperationRoundResult:
@@ -51,10 +55,11 @@ class HouHouBakeryApp(ZApplication):
         return self.round_by_op_result(op.execute())
 
     @node_from(from_name='传送')
-    @operation_node(name='移动交互')
+    @operation_node(name='移动交互', node_max_retry_times=15)
     def move_and_interact(self) -> OperationRoundResult:
         """传送之后与吼吼先生交互, 打开领奖界面。传送点已足够近, 无需前移。"""
-        # self.ctx.controller.move_w(press=True, press_time=1, release=True)
+        if getattr(self.ctx.controller, 'background_mode', False):
+            return signin.enter_bakery(self, self.last_screenshot)
 
         time.sleep(1) # 防止交互无效 issue #2405 #2395 #2328
         self.ctx.controller.interact(press=True, press_time=0.2, release=True)
@@ -81,25 +86,27 @@ class HouHouBakeryApp(ZApplication):
         # 残留弹窗交由后续「返回大世界」统一处理。
         # 必须置于「确定/确认」分支之前: 否则弹窗自带的「确认」会被该分支误点,
         #   关闭弹窗后退回集卡机 -> 再点盲盒 -> 又弹窗, 反复循环直至节点重试耗尽而失败。
-        result = self.round_by_ocr(self.last_screenshot, '同类型奖励')
-        if result.is_success:
+        background = getattr(self.ctx.controller, 'background_mode', False)
+        words = signin.bakery_words(self, self.last_screenshot) if background else []
+        taken = (signin.bakery_taken(words) if background else
+                 self.round_by_ocr(self.last_screenshot, '同类型奖励').is_success)
+        if taken:
             status = '领取成功' if self.claimed else '今日已领取'
             return self.round_success(status=status, wait=1)
 
-        if getattr(self.ctx.controller, 'background_mode', False):
-            # Controller A selects/reveals the box and confirms its card. The
-            # next frame must still reach the real already-claimed message.
-            words = ('确定', '确认', '查看今天', '每日可领取一次', '每日可领取一份')
+        if background:
+            word = signin.bakery_choice(words)
             if getattr(self, '_background_box_open', False):
-                words += ('继续',)
-            for word in words:
-                if self.round_by_ocr(self.last_screenshot, word).is_success:
-                    pad(self.ctx, 'a')
-                    if word in ('确定', '确认'):
-                        self.claimed = True
-                    self._background_box_open = True
-                    return self.round_retry(f'手柄领取零食盲盒：{word}，等待实际结果', wait=1)
-            return self.round_retry('未识别饼铺领奖事件，未操作', wait=1)
+                word = next((key for key in ('确定', '确认', '查看今天', '继续')
+                             if any(key in line for line in words)), word)
+            if not word:
+                return self.round_retry('未识别饼铺领奖事件，未操作', wait=1)
+            if self.gamepad_interrupted or not pad(self.ctx, 'a'):
+                return self.round_retry('盲盒操作受阻，重新核验画面', wait=.25)
+            if word in ('确定', '确认'):
+                self.claimed = True
+            self._background_box_open = True
+            return self.round_retry(f'手柄领取零食盲盒：{word}，等待实际结果', wait=1)
 
         # 卡片揭示 -> 点击确定
         for confirm_word in ['确定', '确认']:

@@ -221,6 +221,23 @@ def test_pad_skips_full_safe(organizer):
     op._drag.assert_not_called()
 
 
+@pytest.mark.parametrize('in_panel', [True, False])
+@pytest.mark.parametrize('unknown', ['safe', 'best', 'both'])
+def test_pad_never_marks_partial_values_as_full_safe_done(organizer, in_panel, unknown):
+    op = organizer
+    op.ctx.controller.background_mode = True
+    op.in_search_panel = in_panel
+    op.targets = [mark(0, 'A', '战术棱镜')]
+    op.ledger.remember_slot(0, '战术棱镜', 'A', 9270 if unknown == 'best' else None)
+    op._value_cache = {0: ('贵重物品', 'S', 150000 if unknown == 'safe' else None),
+                       1: ('贵重物品', 'A', 3000)}
+    op._value_signature = op._value_signature_for(op.items, op.targets)
+    result = op.store_next()
+    assert result.is_fail
+    assert ('留待独立背包整理' if in_panel else '保留背包现场') in result.status
+    op._drag.assert_not_called()
+
+
 def test_pad_auto_placement_and_compaction(organizer):
     op = organizer
     op.ctx.controller.background_mode = True
@@ -583,6 +600,119 @@ def test_grid_value_retry_does_not_credit_a_different_slot(monkeypatch):
     press.assert_not_called()
 
 
+@pytest.fixture
+def safe_only(organizer, monkeypatch):
+    from src.controls import gamepad
+    from zzz_od.application.bagel.operation import organize_backpack as module
+    from zzz_od.application.bagel.vision.slots import SAFE_SLOT_CENTERS
+
+    op = organizer
+    op.ctx.controller.background_mode = True
+    op.min_profit = 8000
+    op.items = []
+    op.targets = [mark(0, 'C'), mark(1, 'A')]
+    op.ledger.record_visible_items({0: ('贵重物品', 'C', None)})
+    op.ledger.remember_slot(1, '贵重物品', 'A', None)
+    op._find_header = Mock(return_value=(400, 0, 15))
+    op.last_screenshot = _pad_focus_frame()
+    op.frames = [_pad_focus_frame(center) for center in (None, *SAFE_SLOT_CENTERS[:2], SAFE_SLOT_CENTERS[1])]
+    op.ctx.controller.screenshot.side_effect = list(enumerate(op.frames, 2))
+    op.buttons = []
+    monkeypatch.setattr(gamepad, 'press', lambda _, button: op.buttons.append(button) or True)
+    monkeypatch.setattr(module, 'read_item_worth', Mock(return_value=Mock(total=9100)))
+    monkeypatch.setattr(module, 'read_item_name', Mock(return_value='本局物品'))
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    return op
+
+
+@pytest.mark.parametrize('count', [0, 2])
+def test_safe_valuation_checks_two_frames_and_never_moves_items(safe_only, count):
+    from zzz_od.application.bagel.operation import organize_backpack as module
+    from zzz_od.application.bagel.vision.slots import SAFE_SLOT_CENTERS
+
+    op = safe_only
+    op.verify_safe_only = count > 0
+    op._find_header.return_value = (400, count, 15)
+    assert op.locate_grid().status == op.STATUS_DONE
+    assert op.ledger.loot_value() == (9100, True)
+    assert op.ledger.slot_values == {1: 9100}
+    assert op.ledger.slot_names[1] == '本局物品'
+    assert op.buttons == ['dpad_down', 'dpad_right']
+    assert [c.args[2] for c in module.read_item_worth.call_args_list] == [SAFE_SLOT_CENTERS[1]] * 2
+    assert op._input_stamp == op._transfer_time == 5
+    assert not op._after_input()
+    op._drag.assert_not_called()
+    op.ctx.controller.click.assert_not_called()
+
+
+@pytest.mark.parametrize('change', [
+    'stale', 'pause', 'device', 'slot', 'header', 'value', 'focus', 'name', 'original_name', 'unknown',
+])
+def test_safe_valuation_never_banks_a_changed_or_replayed_item(safe_only, monkeypatch, change):
+    from zzz_od.application.bagel.operation import organize_backpack as module
+    from zzz_od.application.bagel.vision.slots import SAFE_SLOT_CENTERS
+
+    op = safe_only
+    if change == 'stale':
+        op.ctx.controller.screenshot.side_effect = [(2, op.frames[2]), (2, op.frames[3])]
+    elif change in ('pause', 'device', 'slot', 'header'):
+        def read(*_):
+            if change == 'pause':
+                op.handle_pause()
+            elif change == 'device':
+                op.ctx.controller.background_mode = False
+            elif change == 'slot':
+                op.targets.pop()
+            else:
+                op._find_header.return_value = (400, 1, 15)
+            return Mock(total=9100)
+        monkeypatch.setattr(module, 'read_item_worth', read)
+    elif change == 'focus':
+        op.ctx.controller.screenshot.side_effect = [(2, op.frames[2]), (3, _pad_focus_frame(SAFE_SLOT_CENTERS[0]))]
+    elif change == 'value':
+        module.read_item_worth.side_effect = [Mock(total=9100), Mock(total=5000)]
+    elif change == 'unknown':
+        module.read_item_worth.side_effect = [None, Mock(total=9100)]
+    elif change == 'name':
+        module.read_item_name.side_effect = ['新物品', '旧物品']
+    else:
+        op.ledger.slot_names[1] = '原物'
+    result = op.locate_grid()
+    assert result.is_fail == (change in ('stale', 'pause', 'device', 'slot', 'header'))
+    assert op.ledger.loot_value() == (0, False)
+    assert set(op.buttons) <= {'dpad_down', 'dpad_right'}
+    op._drag.assert_not_called()
+
+
+@pytest.mark.parametrize('blocked', ['search', 'no_profit', 'known', 'untracked', 'mismatch'])
+def test_do_not_navigate_if_no_tracked_safe_value_is_needed(safe_only, blocked):
+    op = safe_only
+    if blocked == 'search':
+        op.in_search_panel = True
+    elif blocked == 'no_profit':
+        op.min_profit = 0
+    elif blocked == 'known':
+        op.ledger.remember_slot_value(1, 1000)
+    elif blocked == 'untracked':
+        op.ledger.slot_values.clear()
+    else:
+        op.targets[1] = mark(1, 'B')
+    assert op.locate_grid().is_success
+    assert op.buttons == []
+    op.ctx.controller.screenshot.assert_not_called()
+
+
+def test_safe_valuation_never_uses_negative_slot():
+    from zzz_od.application.bagel.vision import pad_transfer
+
+    capture = Mock()
+    assert pad_transfer.scan_grid_item_values(
+        Mock(), [-1, 1, False], (Point(250, 600),), 1, safe_row=True,
+        screenshot=capture, press=Mock(), value_reader=Mock(),
+    ) == {}
+    capture.assert_not_called()
+
+
 def _ocr_rows(*specs):
     from onedragon.base.geometry.rectangle import Rect
     rows = []
@@ -595,7 +725,9 @@ def _ocr_rows(*specs):
     return rows
 
 
-@pytest.mark.parametrize('scenario', ['vacated', 'locked', 'backpack_filled'])
+@pytest.mark.parametrize('scenario', [
+    'vacated', 'locked', 'backpack_filled', 'unreadable', 'changed_value', 'higher', 'changed_name',
+])
 def test_pad_eviction_checks_space_again_and_requires_a_real_empty_slot(full_safe, monkeypatch, scenario):
     from src.controls import gamepad
     from zzz_od.application.bagel.operation import organize_backpack as module
@@ -604,7 +736,10 @@ def test_pad_eviction_checks_space_again_and_requires_a_real_empty_slot(full_saf
     op = full_safe
     del op._pad_unstore_safe
     monkeypatch.setattr(module.time, 'sleep', lambda _: None)
-    monkeypatch.setattr(module, 'read_item_name', lambda *_: None)
+    op.ledger.slot_names[0] = '原物'
+    value = {'higher': 9900, 'changed_value': 1200}.get(scenario, 2000)
+    monkeypatch.setattr(module, 'read_item_worth', lambda *_: None if scenario == 'unreadable' else Mock(total=value))
+    monkeypatch.setattr(module, 'read_item_name', lambda *_: '另一件' if scenario == 'changed_name' else '原物')
     pressed = []
     monkeypatch.setattr(gamepad, 'press', lambda _, key: pressed.append(key) or True)
     focused = _pad_focus_frame(SAFE_SLOT_CENTERS[0])
@@ -622,12 +757,37 @@ def test_pad_eviction_checks_space_again_and_requires_a_real_empty_slot(full_saf
     assert op.store_next().result.name == 'WAIT'
     op.last_screenshot_time += 1
     result = op.store_next()
-    assert pressed == (['r_thumb'] if scenario == 'backpack_filled' else ['r_thumb', 'a'])
+    assert pressed == (['r_thumb', 'a'] if scenario in ('vacated', 'locked') else ['r_thumb'])
     if scenario == 'vacated':
         assert result.result.name == 'WAIT' and op.refill_pending
         assert not op.ledger.slot_values and not op._value_cache
     else:
         assert result.is_fail and op.ledger.loot_value() == (2000, True)
+
+
+@pytest.mark.parametrize('event', ['pause', 'drop', 'device'])
+def test_mouse_value_scan_cancels_before_clicking_any_other_cell(organizer, monkeypatch, event):
+    from zzz_od.application.bagel.operation import organize_backpack as module
+    op = organizer
+    op.ctx.run_context.is_context_running = True
+    op._input_mode = False
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    op.ctx.controller.screenshot.side_effect = [(2., frame), (2. if event == 'drop' else 3., frame)]
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(module, 'read_item_name', lambda *_: None)
+
+    def read(*_):
+        if event == 'pause':
+            op.handle_pause()
+        if event == 'device':
+            op.ctx.controller.background_mode = True
+        return Mock(total=1000)
+
+    monkeypatch.setattr(module, 'read_item_worth', read)
+    assert op.store_next().is_fail
+    op.ctx.controller.click.assert_called_once()
+    op._drag.assert_not_called()
+    assert not op._value_cache
 
 
 @pytest.mark.parametrize('value,allowed', [(None, False), (100, False), (9000, True)])

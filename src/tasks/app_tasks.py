@@ -21,6 +21,8 @@ class App_Bagel(AppTaskBase):
             'rally_outskirts': 'run',
             'rally_blackwater': 'run',
             'route_override': '',
+            'run_combat': False,
+            'extract_combat': False,
             'loadout_preset': '',
             'max_loadout_value': 0,
             'record_keys_text': '{"keys": {"beacon": "1", "box": "4", "door": "5", "electronic_safe": "2", "elevator": "6", "extract": "8", "keycard_door": "7", "mechanical_safe": "3"}, "save": "f8", "undo": "backspace"}',
@@ -57,7 +59,7 @@ class App_Bagel(AppTaskBase):
             'clean_mode': {'type': 'drop_down', 'options': ['default', 'custom']},
             'clean_steps': {'type': 'text_edit'},
         })
-        self._option_keys = ['mode', 'map', 'difficulty', 'rally_janus', 'rally_outskirts', 'rally_blackwater', 'route_override', 'loadout_preset', 'max_loadout_value', 'record_keys_text', 'record_overlay_show', 'keycard_room', 'keycard_reserve', 'auto_buy_keycard', 'buy_keycard_count', 'buy_keycard_limit', 'container_scope', 'skip_low_yield', 'blueprint_priority', 'min_profit', 'target_profit', 'stop_mode', 'stop_at_time', 'max_run_hours', 'max_success_rounds', 'max_consecutive_failures', 'auto_clean_warehouse', 'sell_mode', 'sell_interval', 'clean_mode', 'clean_steps', 'claim_auction_coin', 'auto_craft_disk']
+        self._option_keys = ['mode', 'map', 'difficulty', 'rally_janus', 'rally_outskirts', 'rally_blackwater', 'route_override', 'run_combat', 'extract_combat', 'loadout_preset', 'max_loadout_value', 'record_keys_text', 'record_overlay_show', 'keycard_room', 'keycard_reserve', 'auto_buy_keycard', 'buy_keycard_count', 'buy_keycard_limit', 'container_scope', 'skip_low_yield', 'blueprint_priority', 'min_profit', 'target_profit', 'stop_mode', 'stop_at_time', 'max_run_hours', 'max_success_rounds', 'max_consecutive_failures', 'auto_clean_warehouse', 'sell_mode', 'sell_interval', 'clean_mode', 'clean_steps', 'claim_auction_coin', 'auto_craft_disk']
 
 
 class App_AutoBattle(AppTaskBase):
@@ -154,6 +156,7 @@ class App_CommissionAssistant(AppTaskBase):
             'auto_battle': '全配队通用',
             'auto_battle_switch': '6',
             'dialog_click_interval': 0.5,
+            'dialog_gamepad_only': False,
             'dialog_option': '最后一个',
             'dodge_config': '闪避',
             'dodge_switch': '5',
@@ -164,7 +167,7 @@ class App_CommissionAssistant(AppTaskBase):
             'dialog_option': {'type': 'drop_down', 'options': ['第一个', '最后一个']},
             'story_mode': {'type': 'drop_down', 'options': ['自动点击', '等待剧情自动播放', '跳过剧情']},
         })
-        self._option_keys = ['auto_battle', 'auto_battle_switch', 'dialog_click_interval', 'dialog_option', 'dodge_config', 'dodge_switch', 'sleep_after_empty_screen', 'story_mode']
+        self._option_keys = ['auto_battle', 'auto_battle_switch', 'dialog_click_interval', 'dialog_gamepad_only', 'dialog_option', 'dodge_config', 'dodge_switch', 'sleep_after_empty_screen', 'story_mode']
 
 
 class App_DailySignin(AppTaskBase):
@@ -427,8 +430,11 @@ class App_ShiyuDefense(AppTaskBase):
         self.description = '运行一条龙应用：式舆防卫战'
         self.default_config.update({
             'critical_max_node_idx': 7,
+            'critical_team_1': 1,
+            'critical_team_2': 2,
+            'critical_team_3': 3,
         })
-        self._option_keys = ['critical_max_node_idx']
+        self._option_keys = ['critical_max_node_idx', 'critical_team_1', 'critical_team_2', 'critical_team_3']
 
 
 class App_SuibianTemple(AppTaskBase):
@@ -439,6 +445,7 @@ class App_SuibianTemple(AppTaskBase):
         self.name = '随便观'
         self.description = '运行一条龙应用：随便观'
         self.default_config.update({
+            'adventure_dispatch_enabled': True,
             'adventure_duration': 'HOUR_20',
             'adventure_mission_1': 'RESEARCH_3_4',
             'adventure_mission_2': 'RESEARCH_2_4',
@@ -448,16 +455,22 @@ class App_SuibianTemple(AppTaskBase):
             'boo_box_adventure_price': 'S4',
             'boo_box_craft_price': 'S4',
             'boo_box_purchase_enabled': False,
+            'boo_box_refresh_limit': 0,
             'boo_box_sell_price': 'S4',
             'craft_drag_times': 10,
+            'craft_quantity_limit': 1,
             'good_goods_purchase_enabled': False,
+            'good_goods_quantity_limit': 1,
             'pawnshop_crest_enabled': True,
             'pawnshop_crest_priority': '[\n "BANGBOO_SYSTEM_WIDGET",\n "DENNY"\n]',
             'pawnshop_crest_unlimited_denny_enabled': False,
             'pawnshop_omnicoin_enabled': True,
             'pawnshop_omnicoin_priority': '[\n "HIFI_MASTER_COPY",\n "SENIOR_INVESTIGATOR_LOG",\n "W_ENGINE_ENERGY_MODULE",\n "ETHER_PLATING_AGENT",\n "PREPAID_POWER_CARD"\n]',
+            'pawnshop_purchase_enabled': False,
+            'sales_restock_enabled': False,
             'yum_cha_sin': True,
             'yum_cha_sin_period_refresh': True,
+            'yum_cha_submit_enabled': False,
         })
         self.config_type.update({
             'adventure_duration': {'type': 'drop_down', 'options': ['MIN_3', 'MIN_15', 'HOUR_1', 'HOUR_2', 'HOUR_6', 'HOUR_12', 'HOUR_20']},
@@ -471,7 +484,7 @@ class App_SuibianTemple(AppTaskBase):
             'pawnshop_crest_priority': {'type': 'text_edit'},
             'pawnshop_omnicoin_priority': {'type': 'text_edit'},
         })
-        self._option_keys = ['adventure_duration', 'adventure_mission_1', 'adventure_mission_2', 'adventure_mission_3', 'adventure_mission_4', 'auto_manage_enabled', 'boo_box_adventure_price', 'boo_box_craft_price', 'boo_box_purchase_enabled', 'boo_box_sell_price', 'craft_drag_times', 'good_goods_purchase_enabled', 'pawnshop_crest_enabled', 'pawnshop_crest_priority', 'pawnshop_crest_unlimited_denny_enabled', 'pawnshop_omnicoin_enabled', 'pawnshop_omnicoin_priority', 'yum_cha_sin', 'yum_cha_sin_period_refresh']
+        self._option_keys = ['adventure_dispatch_enabled', 'adventure_duration', 'adventure_mission_1', 'adventure_mission_2', 'adventure_mission_3', 'adventure_mission_4', 'auto_manage_enabled', 'boo_box_adventure_price', 'boo_box_craft_price', 'boo_box_purchase_enabled', 'boo_box_refresh_limit', 'boo_box_sell_price', 'craft_drag_times', 'craft_quantity_limit', 'good_goods_purchase_enabled', 'good_goods_quantity_limit', 'pawnshop_crest_enabled', 'pawnshop_crest_priority', 'pawnshop_crest_unlimited_denny_enabled', 'pawnshop_omnicoin_enabled', 'pawnshop_omnicoin_priority', 'pawnshop_purchase_enabled', 'sales_restock_enabled', 'yum_cha_sin', 'yum_cha_sin_period_refresh', 'yum_cha_submit_enabled']
 
 
 class App_TrigramsCollection(AppTaskBase):

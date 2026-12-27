@@ -490,6 +490,57 @@ def _extract_op():
     return op
 
 
+def test_resume_only_requires_a_stable_active_anchor():
+    op = _extract_op()
+    op._resume_only = True
+    op.in_run_hud = Mock(return_value=False)
+    _ocr_rows(op, [{'text': '撤离锚点·巴哈姆特仓库', 'rect': [1398, 582, 202, 26]}])
+    assert op.hold_anchor() == 'retry'
+    op.in_run_hud.return_value = True
+    op.last_screenshot_time = 1.5
+    assert op.hold_anchor() == 'wait'
+    op.last_screenshot_time = 3.5
+    assert op.hold_anchor() == 'wait'
+    _ocr_rows(op, [{'text': '撤离锚点·高塔', 'rect': [1398, 582, 202, 26]}])
+    op.last_screenshot_time = 4
+    assert op.hold_anchor() == 'wait'
+    op._press_interact_hold.assert_not_called()
+    op.last_screenshot_time = 4.5
+    assert op.hold_anchor() == 'wait'
+    op._press_interact_hold.assert_called_once()
+
+
+@pytest.mark.parametrize('title', ['VICTORY', 'DEFEAT', None])
+def test_resume_only_rejects_an_inherited_result_or_countdown(monkeypatch, title):
+    op = _extract_op()
+    op._resume_only = True
+    op.bagel_result.return_value = title
+    monkeypatch.setattr('zzz_od.application.bagel.operation.extract.countdown_visible', lambda *a: True)
+    result = op.hold_anchor()
+    assert result.is_fail
+    assert '本次未长按' in result.status
+    op._press_interact_hold.assert_not_called()
+
+
+def test_resume_only_skips_entry_and_warehouse(monkeypatch):
+    from onedragon.base.operation.operation_base import OperationResult
+    from test_bagel_entry_navigation import _operation
+    from zzz_od.application.bagel import bagel_app
+
+    app = bagel_app.BagelApp(_operation('常规').ctx, BagelConfig(99, 'one_dragon'), None)
+    app._after_round_wait = Mock()
+    extract = Mock()
+    extract.return_value.execute.return_value = OperationResult(True, '已到贝果结算')
+    monkeypatch.setattr('zzz_od.application.bagel.operation.extract.BagelExtract', extract)
+    monkeypatch.setattr(bagel_app.dry_run, 'resuming_anchor', lambda: True)
+    assert app.check_ready().status == '仅接手撤离锚点'
+    assert app.resume_anchor().is_success
+    extract.assert_called_once_with(app.ctx, resume_only=True)
+    monkeypatch.setattr(bagel_app.dry_run, 'resuming_anchor', lambda: False)
+    assert app.resume_anchor().is_fail
+    extract.assert_called_once()
+
+
 def test_anchor_prompt_missing_during_battle_hands_over_to_clear(monkeypatch):
     """锚点被敌人锁定、交互提示消失时，不能只重试三次后放弃。"""
     op = _extract_op()
@@ -520,7 +571,35 @@ def test_clear_battle_success_returns_to_anchor_verification():
     op._game_in_foreground = Mock(return_value=True)
     result = op.clear_battle()
     assert result.status == '战斗已清场'
-    op.combat.fight.assert_called_once_with(op, op._game_in_foreground)
+    op.combat.fight.assert_called_once_with(op, op._game_in_foreground, budget=None)
+
+
+def test_clear_battle_shares_route_deadline_and_stops_at_cutoff():
+    op = _extract_op()
+    op.combat = Mock()
+    op.budget = Mock()
+    op.combat.fight.return_value = 'time-low'
+    result = op.clear_battle()
+    op.combat.fight.assert_called_once_with(op, op._game_in_foreground, budget=op.budget)
+    assert result.is_fail and '时间不足' in result.status
+    op._press_interact_hold.assert_not_called()
+
+
+@pytest.mark.parametrize('interrupt', ['pause', 'stop'])
+def test_interrupt_during_check_does_not_start_hold_or_new_battle(interrupt):
+    op = _extract_op()
+    op.combat = Mock()
+    _ocr_rows(op, [{'text': '撤离锚点·高塔', 'rect': [1400, 500, 170, 30]}])
+
+    def check(screen):
+        setattr(op.ctx.run_context, f'is_context_{interrupt}', True)
+        return interrupt == 'pause'
+
+    op.combat.in_battle.side_effect = check
+    result = op.hold_anchor()
+    assert result == 'wait' if interrupt == 'pause' else result.is_fail
+    op._press_interact_hold.assert_not_called()
+    op.combat.fight.assert_not_called()
 
 
 @pytest.mark.parametrize('outcome,success,status', [
@@ -710,6 +789,21 @@ def test_gamepad_hold_uses_prompt_allowed_key(text, key):
     del op._press_interact_hold, op._release_interact
     op.ctx.controller.btn_press.return_value = True
     _ocr_rows(op, [{'text': text, 'rect': [1300, 500, 270, 30]}])
+    assert op.hold_anchor() == 'wait'
+    op.ctx.controller.btn_press.assert_called_once_with(key, press_time=None)
+
+
+@pytest.mark.parametrize('selected, other, key', [
+    ('长按 LT 撤离锚点·高塔', 'A 拾取', 'xbox_lt'),
+    ('撤离锚点·高塔', 'LT 拾取', 'xbox_a'),
+])
+def test_gamepad_hold_only_reads_key_on_verified_highlight(selected, other, key):
+    op = _extract_with_highlight()
+    del op._press_interact_hold, op._release_interact
+    _ocr_rows(op, [
+        {'text': selected, 'rect': [1350, 540, 270, 30]},
+        {'text': other, 'rect': [1400, 619, 140, 30]},
+    ])
     assert op.hold_anchor() == 'wait'
     op.ctx.controller.btn_press.assert_called_once_with(key, press_time=None)
 

@@ -3,8 +3,9 @@
 # 来源: https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon
 # 路径: zzz_od/application/devtools/screenshot_helper/screenshot_helper_app.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
+import math
 import time
-from typing import Optional
+from collections import deque
 
 from onedragon.base.operation.application import application_const
 from onedragon.base.operation.context_event_bus import ContextEventItem
@@ -45,10 +46,8 @@ class ScreenshotHelperApp(ZApplication):
 
         self.to_save_screenshot: bool = False  # 去保存截图 由按键触发
         self.last_save_screenshot_time: float = 0  # 上次保存截图时间
-        self.screenshot_cache: list = []  # 缓存所有截图
-        self.cache_start_time: Optional[float] = None  # 缓存开始时间
-        self.cache_max_count: int = 0  # 最大缓存数量
-        self.is_saving_after_key: bool = False  # 是否正在保存按键后的截图
+        self.screenshot_cache = deque()
+        self.is_saving_after_key = False
 
     def handle_init(self) -> None:
         """
@@ -56,21 +55,23 @@ class ScreenshotHelperApp(ZApplication):
         注意初始化要全面 方便一个指令重复使用
         """
         ZApplication.handle_init(self)
-        length_second = self.config.length_second
-        freq_second = self.config.frequency_second
-        self.ctx.controller.screenshot_alive_seconds = length_second + 1
-        self.ctx.controller.max_screenshot_cnt = length_second // freq_second + 5
-        self.cache_max_count = length_second // freq_second + 1
-        self.screenshot_cache = []
-        self.cache_start_time = time.time()
-        self.ctx.listen_event(ContextKeyboardEventEnum.PRESS.value, self._on_key_press)
+        self.screenshot_cache.clear()
+        self.to_save_screenshot = self.is_saving_after_key = False
+        self.last_save_screenshot_time = 0
 
     @operation_node(name='初始化上下文', is_start_node=True)
     def init_context(self) -> OperationRoundResult:
-        self.ctx.auto_battle_context.init_auto_op(
-            sub_dir='dodge',
-            op_name=self.ctx.battle_assistant_config.dodge_assistant_config,
-        )
+        freq, length = self.config.frequency_second, self.config.length_second
+        if (not all(isinstance(n, (float, int)) and math.isfinite(n) for n in (freq, length))
+                or freq <= 0 or length < 0):
+            return self.round_fail('截图间隔须为正数，保留时长须为非负数')
+        if self.config.key_save:
+            self.ctx.listen_event(ContextKeyboardEventEnum.PRESS.value, self._on_key_press)
+        if self.config.dodge_detect:
+            self.ctx.auto_battle_context.init_auto_op(
+                sub_dir='dodge',
+                op_name=self.ctx.battle_assistant_config.dodge_assistant_config,
+            )
         return self.round_success()
 
     @node_from(from_name='初始化上下文')
@@ -80,10 +81,13 @@ class ScreenshotHelperApp(ZApplication):
         """
         持续截图
         """
-        # 缓存截图
-        if self.cache_start_time is None:
-            self.cache_start_time = self.last_screenshot_time
-        self.screenshot_cache.append(self.last_screenshot)
+        # 仅快捷键的回溯模式需要缓存。按实拍时间淘汰旧帧，暂停后也不会写入过期画面。
+        if self.config.key_save and self.config.screenshot_before_key:
+            cutoff = self.last_screenshot_time - self.config.length_second
+            while self.screenshot_cache and self.screenshot_cache[0][0] < cutoff:
+                self.screenshot_cache.popleft()
+            if not self.screenshot_cache or self.screenshot_cache[-1][0] != self.last_screenshot_time:
+                self.screenshot_cache.append((self.last_screenshot_time, self.last_screenshot))
 
         if self.config.mini_map_angle_detect:
             mm = self.ctx.world_patrol_service.cut_mini_map(self.last_screenshot)
@@ -91,9 +95,6 @@ class ScreenshotHelperApp(ZApplication):
             log.info(f'当前角度 {angle}')
             if angle is None:
                 self.save_screenshot()
-        # 动态计算最大缓存数量
-        if len(self.screenshot_cache) > self.cache_max_count:
-            self.screenshot_cache.pop(0)
 
         if self.config.dodge_detect:
             if self.ctx.auto_battle_context.dodge_context.check_dodge_flash(self.last_screenshot, self.last_screenshot_time):
@@ -102,23 +103,17 @@ class ScreenshotHelperApp(ZApplication):
                 debug_utils.save_debug_image(self.last_screenshot, prefix='dodge')
 
         if self.to_save_screenshot:
-            if not self.config.screenshot_before_key and self.is_saving_after_key:
-                # 在按键后截图模式下，保存当前截图
-                debug_utils.save_debug_image(self.last_screenshot, prefix='switch')
             return self.round_success()
-        else:
-            # 确保每次截图间隔正确
-            next_time = self.config.frequency_second - (time.time() - self.last_screenshot_time)
-            return self.round_wait(wait_round_time=max(0.01, next_time))
+        return self.round_wait(wait_round_time=self.config.frequency_second)
 
     def _on_key_press(self, event: ContextEventItem) -> None:
         """
         按键监听
         """
-        if self.to_save_screenshot:  # 上轮截图还没有完成保存
+        if self.to_save_screenshot or self.is_saving_after_key:
             return
         key: str = event.data
-        if time.time() - self.last_save_screenshot_time <= 1:  # 每秒最多保持一次 防止战斗中按得太多
+        if time.time() - self.last_save_screenshot_time <= 1:  # 每秒最多保存一次 防止战斗中按得太多
             return
         if key != self.config.key_save:
             return
@@ -131,33 +126,21 @@ class ScreenshotHelperApp(ZApplication):
         """
         保存截图
         """
-        if self.config.screenshot_before_key:
-            # 保存缓存中的截图
-            for screen in self.screenshot_cache:
-                debug_utils.save_debug_image(screen, prefix='switch')
-            self.screenshot_cache = []
-            self.cache_start_time = time.time()
-            self.to_save_screenshot = False
-            self.last_save_screenshot_time = time.time()
-        else:
-            if self.is_saving_after_key:
-                # 已等待一个截图周期 保存按键后的截图并清空标记 否则本节点会被反复执行
-                debug_utils.save_debug_image(self.last_screenshot, prefix='switch')
-                self.is_saving_after_key = False
-                self.to_save_screenshot = False
-                self.last_save_screenshot_time = time.time()
-                return self.round_success()
-
-            # 清空缓存 等待一个截图周期 再保存按键后的截图
-            self.screenshot_cache = []
-            self.cache_start_time = time.time()
+        if not self.config.screenshot_before_key and not self.is_saving_after_key:
             self.is_saving_after_key = True
             self.to_save_screenshot = False
-            self.last_save_screenshot_time = time.time()
-
             return self.round_wait(wait_round_time=self.config.frequency_second)
 
-    def after_operation_done(self, result: OperationResult):
-        ZApplication.after_operation_done(self, result)
+        if self.is_saving_after_key:
+            debug_utils.save_debug_image(self.last_screenshot, prefix='switch')
+        else:
+            for _, screen in self.screenshot_cache:
+                debug_utils.save_debug_image(screen, prefix='switch')
+        self.screenshot_cache.clear()
+        self.last_save_screenshot_time = time.time()
+        self.to_save_screenshot = self.is_saving_after_key = False
+        return self.round_success()
 
-        self.ctx.controller.max_screenshot_cnt = 0
+    def after_operation_done(self, result: OperationResult):
+        self.screenshot_cache.clear()
+        ZApplication.after_operation_done(self, result)

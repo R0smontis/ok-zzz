@@ -8,6 +8,9 @@
   {"x": 628, "y": 376, "layer": "城郊幻境/Custom4", "kind": "beacon"},
   {"x": 683, "y": 390, "layer": "城郊幻境/Custom4", "kind": "beacon"},
   {"x": 732, "y": 293, "layer": "城郊幻境/Custom4", "kind": "beacon"},
+  {"x": 729, "y": 276, "layer": "城郊幻境/Custom4", "kind": "beacon"},
+  {"x": 759, "y": 276, "layer": "城郊幻境/Custom4", "kind": "beacon"},
+  {"x": 805, "y": 260, "layer": "城郊幻境/Custom4", "kind": "beacon"},
   {"x": 875, "y": 234, "layer": "城郊幻境/Custom4", "kind": "beacon"},
   {"x": 995, "y": 213, "layer": "城郊幻境/Custom4", "kind": "beacon"},
   {"x": 1009, "y": 185, "layer": "城郊幻境/Custom4", "kind": "beacon"},
@@ -52,6 +55,6 @@
   {"x": 962, "y": 696, "layer": "城郊幻境/05_1_0", "kind": "beacon"},
   {"x": 959, "y": 690, "layer": "城郊幻境/05_1_0", "kind": "beacon"},
   {"x": 940, "y": 681, "layer": "城郊幻境/05_1_0", "kind": "beacon"},
-  {"x": 931, "y": 677, "layer": "城郊幻境/05_1_0", "kind": "extract"}
+  {"x": 926, "y": 675, "layer": "城郊幻境/05_1_0", "kind": "extract"}
  ]
 }

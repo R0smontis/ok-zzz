@@ -25,16 +25,24 @@ class Deploy(ZOperation):
         """
         ZOperation.__init__(self, ctx, op_name=gt('出战', 'game'))
         self._deploy_requests = 0
+        self.squad_check = None
 
     @operation_node(name='出战', is_start_node=True, timeout_seconds=30)
     def deploy(self) -> OperationRoundResult:
         if getattr(self.ctx.controller, 'background_mode', False):
             button = self.round_by_find_area(self.last_screenshot, '通用-出战', '按钮-出战')
             if button.is_success:
+                if getattr(self, 'squad_check', None) is not None:
+                    if self._deploy_requests:
+                        return self.round_retry('接手编队后已请求出战，等待画面变化', wait=.5)
+                    problem = self.squad_check(self.last_screenshot)
+                    if problem:
+                        return self.round_fail(problem)
                 if self._deploy_requests >= 5:
                     return self.round_fail('手柄出战后画面未变化，请检查游戏状态')
+                if not pad(self.ctx, 'start'):
+                    return self.round_retry('出战按键未送达', wait=.5)
                 self._deploy_requests += 1
-                pad(self.ctx, 'start')
                 return self.round_wait('手柄出战，等待画面变化', wait=1)
             if self._deploy_requests:
                 if self._empty_team_popup():

@@ -8,15 +8,16 @@ from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_round_result import OperationRoundResult
 from onedragon.utils.i18_utils import gt
+from src.navigation.common import bump, norm_text, ocr_rows
 from zzz_od.application.suibian_temple.operations.suibian_temple_craft_dispatch import SuibianTempleCraftDispatch
-from zzz_od.application.suibian_temple.suibian_temple_config import SuibianTempleConfig
+from zzz_od.application.suibian_temple.suibian_temple_config import CraftBudget, SuibianTempleConfig
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.zzz_operation import ZOperation
 
 
 class SuibianTempleCraft(ZOperation):
 
-    def __init__(self, ctx: ZContext):
+    def __init__(self, ctx: ZContext, craft_budget: CraftBudget | None = None):
         """
         随便观 - 制造
 
@@ -41,6 +42,7 @@ class SuibianTempleCraft(ZOperation):
             group_id=application_const.DEFAULT_GROUP_ID,
         )
 
+        self.craft_budget = craft_budget or CraftBudget(self.config.craft_quantity_limit)
         self.last_item_list: list[str] = []  # 上一次的商品列表
         self.chosen_item_list: list[str] = []  # 已经选择过的商品列表
         self.scroll_after_choose: bool = False  # 选择后是否已经滑动了
@@ -49,7 +51,8 @@ class SuibianTempleCraft(ZOperation):
     def execute(self):
         if getattr(self.ctx.controller, 'background_mode', False):
             from src.navigation.suibian import SuibianPadFlow, craft_step
-            return SuibianPadFlow(self.ctx, self.op_name, craft_step).execute()
+            return SuibianPadFlow(self.ctx, self.op_name, craft_step, craft_budget=self.craft_budget,
+                                  craft_drag_times=self.config.craft_drag_times).execute()
         return ZOperation.execute(self)
 
     @operation_node(name='前往制造', is_start_node=True)
@@ -72,20 +75,33 @@ class SuibianTempleCraft(ZOperation):
 
     @node_from(from_name='前往制造')
     @node_from(from_name='制造派驻', status='已派驻')
-    @operation_node(name='点击开工')
+    @operation_node(name='点击开工', timeout_seconds=30)
     def click_lets_go(self) -> OperationRoundResult:
-        target_cn_list: list[str] = [
-            '开工',
-            '开物',
-            '制造暂停',
-        ]
-        ignore_cn_list: list[str] = [
-            "开物",
-        ]
-        self.drag_times = 0
-        return self.round_by_ocr_and_click_by_priority(
-            target_cn_list=target_cn_list, ignore_cn_list=ignore_cn_list,
-            success_wait=1, retry_wait=0.5)
+        rows = ocr_rows(self, self.last_screenshot)
+        if getattr(self, '_collect_sent', False):
+            if any('获得' in norm_text(r.data) and 700 < r.center.x < 1220 and 360 < r.center.y < 460
+                   for r in rows):
+                confirm = [r for r in rows if norm_text(r.data) == '确认' and 740 < r.center.x < 1180
+                           and 650 < r.center.y < 830]
+                if len(confirm) != 1 or bump(self, '_collect_confirms', 2):
+                    return self.round_retry(status='未核验制造收获确认', wait=.5)
+                self.ctx.controller.click(confirm[0].center)
+                return self.round_wait(status='确认制造收获', wait=1)
+        if any('制造完毕' in norm_text(r.data) and r.center.y > 900 for r in rows):
+            collect = [r for r in rows if norm_text(r.data) == '一键收获' and r.center.y > 900]
+            if len(collect) != 1 or getattr(self, '_collect_sent', False):
+                return self.round_retry(status='等待制造收获', wait=.5)
+            self._collect_sent = True
+            self.ctx.controller.click(collect[0].center)
+            return self.round_wait(status='一键收获制造台', wait=1)
+        if self.craft_budget.remaining <= 0:
+            return self.round_success(status='已达制造上限')
+        idle = [r for r in rows if norm_text(r.data) == '开工' and r.center.y > 900]
+        if not idle:
+            return self.round_retry(status='没有空闲制造台', wait=.5)
+        if self.ctx.controller.click(idle[0].center) is False:
+            return self.round_fail(status='开工按键未送达')
+        return self.round_success(status='开工', wait=1)
 
     @node_from(from_name='点击开工')
     @operation_node(name='制造派驻')
@@ -94,6 +110,7 @@ class SuibianTempleCraft(ZOperation):
             self.ctx,
             from_craft=True,
             chosen_item_list=self.chosen_item_list,
+            craft_budget=self.craft_budget,
         )
         op_result = op.execute()
         if op_result.success and op_result.data == True:
@@ -102,6 +119,7 @@ class SuibianTempleCraft(ZOperation):
             return self.round_success(status='派驻失败')
 
     @node_from(from_name='点击开工', success=False)
+    @node_from(from_name='点击开工', status='已达制造上限')
     @node_from(from_name='制造派驻', status='派驻失败')
     @operation_node(name='返回随便观')
     def back_to_entry(self) -> OperationRoundResult:

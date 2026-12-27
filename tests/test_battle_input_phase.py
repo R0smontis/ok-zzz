@@ -5,6 +5,27 @@ from test_runtime_interactions import initialized_assistant, task_factory  # noq
 from src.tasks.auto_combat_task import DodgeAssistantTriggerTask
 
 
+def test_gamepad_interrupt_expires_queued_warning_and_assistant_frame(initialized_assistant):
+    from onedragon.base.controller.pc_button.gamepad_focus import GamepadFocus
+    task, ctx, _, presence = initialized_assistant()
+    task._watchdog_stop.set()
+    focus = GamepadFocus(lambda: None)
+    ctx.controller.btn_controller.focus_guard = focus
+    presence.return_value = '敌人血条'
+    task.run()
+    assert task._input_allowed()
+    old = task._gamepad_frame_time
+    focus.interruptions += 1
+    focus._resumed_at = old + .01
+    assert not task._input_allowed()
+    assert task._warning_rejection(old, old + .02) == '等待手柄恢复后的新画面'
+    task._gamepad_frame_time = old + .02
+    assert task._input_allowed()
+    focus.interrupt()
+    task.run()
+    assert not task._actions_running and not task._input_allowed()
+
+
 def test_first_enemy_scan_publishes_the_current_attack_hud_before_starting(initialized_assistant):
     task, ctx, _, presence = initialized_assistant()
     task._watchdog_stop.set()

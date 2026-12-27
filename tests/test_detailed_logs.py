@@ -65,6 +65,81 @@ def test_manual_stop_retains_result_without_error(monkeypatch):
     assert op._emit_debug_timeline.call_args.kwargs['level'] == 'ERROR'
 
 
+def test_action_breakpoint_preserves_reason_without_failure_capture_or_recovery():
+    from onedragon.base.operation import dry_run
+    run = SimpleNamespace(is_context_stop=False, is_context_pause=False, stop_running=Mock())
+    op = bare_op(ctx=SimpleNamespace(run_context=run), _init_before_execute=Mock(),
+                 _wait_for_gamepad=Mock(return_value=False), timeout_seconds=-1,
+                 _current_node=SimpleNamespace(cn='对话选咖啡'), _log_failure_screen=Mock(),
+                 _get_next_node=Mock(), after_operation_done=Mock())
+    op.op_name = '咖啡店'
+
+    def checkpoint():
+        assert dry_run.checkpoint(op, '咖啡店-确认对话点单')
+        return OperationRoundResult(OperationRoundResultEnum.FAIL, '调试演练停止', data=17)
+
+    op._execute_one_round = checkpoint
+    dry_run.set_stop_before(['咖啡店-确认对话点单'])
+    try:
+        result = op.execute()
+        assert not result.success and result.data == 17
+        assert result.status == '调试演练停止于：咖啡店-确认对话点单'
+        op._log_failure_screen.assert_not_called()
+        op._get_next_node.assert_not_called()
+        op.after_operation_done.assert_called_once_with(result)
+        run.stop_running.assert_called_once()
+        assert Operation.is_intentional_stop('调试演练停止')
+        assert not Operation.is_intentional_stop('调试演练停止失败')
+    finally:
+        dry_run.set_stop_before([])
+
+
+def test_stop_before_keeps_previous_run_record_and_cleans_up(monkeypatch):
+    from onedragon.base.operation import application_base, dry_run
+    from onedragon.base.operation.application_base import Application, ApplicationEventId
+    from onedragon.base.operation.operation_base import OperationResult
+    from onedragon.base.operation.application_run_record import AppRunRecord
+    monkeypatch.setattr(Operation, 'handle_init', Mock())
+    monkeypatch.setattr(Operation, 'after_operation_done', Mock())
+    notify = Mock()
+    monkeypatch.setattr(application_base, 'send_application_notify', notify)
+    app = Application.__new__(Application)
+    app.ctx, app.app_id, app.run_record = Mock(), 'coffee', Mock()
+    app.ctx.run_context.is_app_need_notify.return_value = True
+    dry_run.set_stop_before(['点单'])
+    try:
+        app.handle_init()
+        app.run_record.check_and_update_status.assert_called_once()
+        app.after_operation_done(OperationResult(False, '调试演练停止于：点单'))
+        app.run_record.update_status.assert_not_called()
+        notify.assert_called_once_with(app, None)
+        assert app.ctx.run_context.notify_pool.clear.call_count == 2
+        app.ctx.dispatch_event.assert_called_with(ApplicationEventId.APPLICATION_STOP.value, 'coffee')
+        for success, reason, status in [(False, '窗口丢失', AppRunRecord.STATUS_FAIL),
+                                        (True, '今日已饮用', AppRunRecord.STATUS_SUCCESS)]:
+            app.handle_init()
+            app.after_operation_done(OperationResult(success, reason))
+            app.run_record.update_status.assert_called_once_with(status)
+            notify.assert_called_with(app, success)
+            app.run_record.update_status.reset_mock()
+    finally:
+        dry_run.set_stop_before([])
+    app.handle_init()
+    app.run_record.update_status.assert_called_once_with(AppRunRecord.STATUS_RUNNING)
+
+
+def test_pending_breakpoint_does_not_change_another_app_record():
+    from onedragon.base.operation import dry_run
+    dry_run.set_stop_before(['出战'], owner='App_ShiyuDefense', launch_id='queued')
+    try:
+        assert not dry_run.previewing()
+        task = type('App_ShiyuDefense', (), {})()
+        assert dry_run.task_scope(lambda _: dry_run.previewing())(task)
+        assert not dry_run.previewing()
+    finally:
+        dry_run.end_run(owner='App_ShiyuDefense')
+
+
 def test_runtime_queue_retains_error_through_input_burst(monkeypatch):
     from collections import deque
     from src.runtime import logging_bridge as bridge
@@ -99,6 +174,23 @@ def test_failure_logs_screen_text_in_reading_order_without_uid(monkeypatch):
     ocr.get_ocr_result_list.side_effect = RuntimeError('ocr')
     op._log_failure_screen()
     assert len(lines) == 1
+
+
+def test_parent_cannot_overwrite_more_recent_failure_frame():
+    ocr = Mock()
+    ocr.get_ocr_result_list.return_value = [row('撤退', 900, 700)]
+    run = SimpleNamespace(report_progress=Mock(), last_failure_screen_time=0.)
+    op = bare_op(ctx=SimpleNamespace(ocr_service=ocr, run_context=run),
+                 last_screenshot=np.zeros((1080, 1920, 3), np.uint8), last_screenshot_time=100)
+    op._log_failure_screen()
+    op.last_screenshot_time = 30
+    op._log_failure_screen()
+    assert run.last_failure_screen_time == 100
+    run.report_progress.assert_called_once_with('失败画面', '邮件：撤退')
+    ocr.get_ocr_result_list.assert_called_once()
+    op.last_screenshot_time = 101
+    op._log_failure_screen()
+    assert run.last_failure_screen_time == 101
 
 
 def test_navigation_inputs_are_logged_one_line_each(caplog):

@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 import pytest
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QWidget
 
 from src.diagnostics import error_report
@@ -124,6 +125,23 @@ def test_log_tail_redacts_before_clipping_and_preserves_utf8(tmp_path):
     assert error_report.sanitized_log_tail(path, size=16) == 'next'
 
 
+def test_worker_reports_and_issue_links_read_windows_version_without_wmi(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.setattr(error_report.sys, 'getwindowsversion',
+                        lambda: SimpleNamespace(platform_version=(10, 0, 22631)), raising=False)
+    monkeypatch.setattr(error_report.platform, 'platform', lambda: pytest.fail('unexpected WMI query'))
+    failure = error_report.Failure(time=1792400000, task_name='每日', message='测试')
+
+    def report(_):
+        os_name = error_report.system_info()['os']
+        link = issue_url(failure, 'https://github.com/o/r')
+        return os_name, parse_qs(urlparse(link).query)['body'][0]
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for os_name, body in pool.map(report, range(12)):
+            assert os_name == 'Windows NT 10.0.22631' and os_name in body
+
+
 def test_issue_link_is_prefilled_and_short(tmp_path):
     failure = error_report.Failure(time=1792400000, task_name='🐉 一条龙日常', message='失败：' + 'x' * 2000)
     url = issue_url(failure, 'https://github.com/R0smontis/ok-zzz/', tmp_path/'r.zip', 'v0.2.2')
@@ -176,7 +194,7 @@ def reporting_ui(tmp_path, monkeypatch):
     window.navigate_tab = lambda *_: None
     yield ui, registry, window, opened, revealed
     window.deleteLater()
-    qt.processEvents()
+    qt.sendPostedEvents(window, QEvent.DeferredDelete)
 
 
 def test_error_notification_bar_offers_the_report_button(reporting_ui, monkeypatch):

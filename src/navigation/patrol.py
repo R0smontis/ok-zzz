@@ -5,16 +5,23 @@ name and 前往 in the detail panel. Every fan is visited once, nearest first, u
 the route's start. Visited icons are remembered by their offset from the first icon that was
 centred, which stays constant while the map pans at a fixed zoom.
 """
+from statistics import median
+
+import cv2
 import numpy as np
 
 from onedragon.base.geometry.rectangle import Rect
 from onedragon.utils.log_utils import log
 from src.controls.gamepad import press as pad
 from src.navigation.common import MAP_CURSOR, focus_mask, ocr_rows
-from src.navigation.map import _area_match, _candidates_for_template, _match, map_state, steer_to
+from src.navigation.map import _area_match, _candidates_for_template, _match, _move_failed, _template, map_state, steer_to
 
 CURSOR = MAP_CURSOR
 SAME_ICON = 45
+# 出发点被玩家箭头盖住时，先移开地图，再沿相邻区域查找可用的风扇。
+_DISCOVERY_PANS = ((0, 320), (-450, 0), (0, 320), (-450, 0),
+                   (0, -320), (0, -320), (0, -320), (450, 0),
+                   (450, 0), (450, 0), (450, 0), (0, 320), (0, 320))
 
 
 def teleport_icons(screen):
@@ -24,6 +31,32 @@ def teleport_icons(screen):
         if not any(abs(x - ix) < 30 and abs(y - iy) < 30 for ix, iy in icons):
             icons.append((x, y))
     return icons
+
+
+def _dim_fans(screen):
+    """锁定和远层图标只用于移动地图，能否传送在详情面板单独确认。"""
+    loaded = _template('3d_map_tp_icon_1')
+    if loaded is None:
+        return []
+    icon = cv2.cvtColor(loaded[0], cv2.COLOR_RGB2GRAY)
+    gray = cv2.cvtColor(screen[80:980, :1370], cv2.COLOR_RGB2GRAY)
+    h, w = icon.shape
+    if gray.shape[0] < h or gray.shape[1] < w:
+        return []
+    # 大楼西侧的入口在最左边，风扇中心距边界仅 26 px。容许最多四分之一被裁掉。
+    edge = w // 4
+    gray = cv2.copyMakeBorder(gray, 0, 0, edge, 0, cv2.BORDER_REPLICATE)
+    scores = cv2.matchTemplate(gray, icon, cv2.TM_CCOEFF_NORMED)
+    bright = icon > 185
+    found = []
+    for _ in range(12):
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        if score < .61:
+            break
+        scores[max(0, y-26):y+26, max(0, x-26):x+26] = 0
+        if 125 <= np.median(gray[y:y+h, x:x+w][bright]) <= (255 if x < edge + 40 else 183):
+            found.append((x-edge+w/2, y+80+h/2))
+    return found
 
 
 def _near(a, b, limit=SAME_ICON):
@@ -65,6 +98,40 @@ def predict_target(op, named):
     return sum(g[0] for g in guesses) / len(guesses), sum(g[1] for g in guesses) / len(guesses)
 
 
+def _observed_shift(previous, icons, expected):
+    """用至少两个共有图标的位移校正平移，容许详情收起时的缩放和图标进出。"""
+    if not any(expected):
+        return expected
+    axis = 0 if expected[0] else 1
+    if len(previous) == len(icons) == 1:
+        delta = tuple(b - a for a, b in zip(previous[0], icons[0]))
+        # 同一屏仅一个风扇时，限于方向和距离与本次输入吻合的连续移动。
+        if (abs(delta[1-axis]) <= 24 and delta[axis] * expected[axis] >= 0
+                and abs(delta[axis] - expected[axis]) <= max(65, abs(expected[axis]) * .65)):
+            return delta
+    if min(len(previous), len(icons)) < 2:
+        return expected
+    moves = [(x - u, y - v, i, j) for i, (u, v) in enumerate(previous)
+             for j, (x, y) in enumerate(icons)]
+    # 物流通道详情收起时实测坐标沿两轴各回移约 50 像素。
+    moves = [m for m in moves if abs(m[1 - axis]) <= 100
+             and abs(m[axis]) <= abs(expected[axis]) * 1.5 + 85
+             and (abs(m[axis]) <= 70 or m[axis] * expected[axis] > 0)]
+    best = None
+    for move in moves:
+        group = [m for m in moves if _near(m, move, 56)]
+        # 两组对应关系必须来自各自独立的图标，避免同一枚图标重复投票。
+        if len(group) < 2 or any(len({m[k] for m in group}) < len(group) for k in (2, 3)):
+            continue
+        x, y = (median(m[k] for m in group) for k in (0, 1))
+        score = (len(group), -abs(x - expected[0]) - abs(y - expected[1]))
+        if best is None or score > best[0]:
+            best = score, (x, y)
+    if best is None:
+        return expected
+    return best[1]
+
+
 def _track(op, icons):
     """Map offset: screen = rel + offset. Follows the last pan, then snaps to known fans."""
     known = op.__dict__.setdefault('_patrol_known', [])
@@ -72,7 +139,7 @@ def _track(op, icons):
     if offset is None:
         offset = (0., 0.)
     else:
-        shift = getattr(op, '_patrol_shift', (0., 0.))
+        shift = _observed_shift(getattr(op, '_patrol_icons', ()), icons, getattr(op, '_patrol_shift', (0., 0.)))
         offset = (offset[0] + shift[0], offset[1] + shift[1])
         pairs = []
         for icon in icons:
@@ -81,13 +148,14 @@ def _track(op, icons):
             if near is not None and _near(near['rel'], rel, 60):
                 pairs.append((icon[0] - near['rel'][0], icon[1] - near['rel'][1]))
         if pairs:
-            pairs.sort()
-            offset = pairs[len(pairs) // 2]
+            offset = (median(p[0] for p in pairs), median(p[1] for p in pairs))
+    op._patrol_icons = icons
     op._patrol_shift = (0., 0.)
     op._patrol_offset = offset
     for icon in icons:
         rel = (icon[0] - offset[0], icon[1] - offset[1])
-        if not any(_near(k['rel'], rel) for k in known):
+        # 与上面的位移校正使用同一匹配半径，避免刚匹配的地标又被登记一次。
+        if not any(_near(k['rel'], rel, 60) for k in known):
             known.append(dict(rel=rel, name=None, tries=0))
     return offset, known
 
@@ -127,15 +195,22 @@ def choose_patrol_point(op, screen):
     if not _area_match(state, op.area_name):
         return op.round_fail(f'搜索传送点时地图区域未核验：{state["title"]} / {state["selected"]}')
     if state['detail'] and _match(state['point'], op.tp_name):
+        if state.get('locked'):
+            detail = {'locked_teleport': op.tp_name} if state['point'] == op.tp_name else None
+            return op.round_fail(f'传送点 {op.tp_name} 尚未解锁', data=detail)
         if state['can_go']:
             return op.round_success(f'已核验目标传送点：{op.area_name} / {op.tp_name}')
-        return op.round_fail(f'传送点 {op.tp_name} 尚未解锁')
+        return op.round_retry(f'等待核验传送点 {op.tp_name} 的前往按钮', wait=.5)
     steps = getattr(op, '_patrol_steps', 0)
     if steps >= 40:
         return op.round_fail(f'后台未找到传送点 {op.tp_name}')
     op._patrol_steps = steps + 1
 
     icons = teleport_icons(screen)
+    if getattr(op, 'target_icon', None) is not None:
+        for centre in _dim_fans(screen):
+            if not any(_near(centre, icon, 30) for icon in icons):
+                icons.append(centre)
     offset, known = _track(op, icons)
     aim = getattr(op, '_patrol_aim', None)
     if getattr(op, '_background_map_stalls', 0) >= 3:
@@ -147,10 +222,24 @@ def choose_patrol_point(op, screen):
         op._patrol_aim = aim = None
 
     here = (CURSOR[0] - offset[0], CURSOR[1] - offset[1])
+    # 科研院西侧的风扇几乎完全被已完成的小卡格车覆盖。焦点吸附后用短推
+    # 移向下方风扇，下一帧仍须独立核对区域、名称和前往按钮。
+    if (aim is not None and state['detail'] and not state['can_go']
+            and state['point'] == '小卡格车' and _near(aim['rel'], here, 72)
+            and aim.get('uncover', 0) < 2):
+        op.__dict__.pop('_background_map_motion', None)
+        op.__dict__.pop('_background_expected_point', None)
+        op._background_map_stalls = 0
+        if not pad(op.ctx, 'ls_down', .035):
+            return _move_failed(op, '地图重叠图标切换未送达')
+        aim['uncover'] = aim.get('uncover', 0) + 1
+        op._patrol_shift = (0., -12.)
+        return op.round_retry('小卡格车与传送点重叠，短推后重新核验', wait=.65)
     under = min(known, key=lambda k: abs(k['rel'][0] - here[0]) + abs(k['rel'][1] - here[1]), default=None)
     if under is not None and not _near(under['rel'], here):
         under = None
-    if state['detail'] and state['point']:
+    if (state['detail'] and (state['can_go'] or state.get('locked')) and state['point']
+            and (getattr(op, 'large_map', None) is None or _lm_pos(op, state['point']) is not None)):
         name = state['point']
         seen = next((k for k in known if k['name'] and _match(k['name'], name)), None)
         if seen is not None and (under is None or seen is not under):
@@ -182,12 +271,23 @@ def choose_patrol_point(op, screen):
 
     named = {k['name']: k['rel'] for k in known if k['name'] and k['name'] != '（无详情）'}
     goal = predict_target(op, named)
-    if aim is None or aim['name'] is not None or aim['tries'] > 3:
-        options = [k for k in known if k['name'] is None and k['tries'] <= 3]
+    options = [k for k in known if k['name'] is None and k['tries'] <= 3]
+    # 视角变化或图标进出画面后，优先校验能在当前帧找到的风扇，避免在空白位置微调。
+    visible = [(x - offset[0], y - offset[1]) for x, y in icons]
+    visible_options = [k for k in options if any(_near(k['rel'], p, 60) for p in visible)]
+    options = visible_options or options
+    if aim not in options:
         if goal is not None:
             options.sort(key=lambda k: abs(k['rel'][0] - goal[0]) + abs(k['rel'][1] - goal[1]))
             gap = abs(here[0] - goal[0]) + abs(here[1] - goal[1])
-            if not options or (abs(options[0]['rel'][0] - goal[0]) + abs(options[0]['rel'][1] - goal[1])) > gap - 60:
+            target_distance = (abs(options[0]['rel'][0] - goal[0]) + abs(options[0]['rel'][1] - goal[1])
+                               if options else float('inf'))
+            # 角色脚下的入口和半途风扇会吸附光标。目标在屏外时直接向目标平移。
+            distant = abs(goal[0] - here[0]) > 680 or abs(goal[1] - here[1]) > 480
+            # 透视缩放使南区预测点偏了近 200 像素。准星已接近预测点时改看实测风扇，
+            # 避免摇杆最短脉冲在空白处反复越过准星。是否可传送仍取决于详情。
+            near_visible = bool(visible_options) and gap <= 90 and target_distance <= 260
+            if not near_visible and (target_distance > gap - 60 or (distant and target_distance > 260)):
                 pans = getattr(op, '_patrol_pans', 0)
                 if pans < 8:
                     op._patrol_pans = pans + 1
@@ -198,6 +298,15 @@ def choose_patrol_point(op, screen):
         else:
             options.sort(key=lambda k: abs(k['rel'][0] - here[0]) + abs(k['rel'][1] - here[1]))
         if not options:
+            index = getattr(op, '_patrol_discovery', 0)
+            if not known and state['info'] and not state['detail'] and index < len(_DISCOVERY_PANS):
+                dx, dy = _DISCOVERY_PANS[index]
+                op._patrol_discovery = index + 1
+                # 没有已知地标时，虚拟搜索位置不能用于估算摇杆速度。
+                op.__dict__.pop('_background_map_motion', None)
+                result = _steer(op, state, CURSOR[0] + dx, CURSOR[1] + dy)
+                op.__dict__.pop('_background_map_motion', None)
+                return result
             names = '、'.join(dict.fromkeys(k['name'] for k in known if k['name']))
             return op.round_fail(f'未找到传送点 {op.tp_name}；已查看：{names or "无"}')
         op._patrol_aim = aim = options[0]
@@ -212,8 +321,12 @@ def choose_patrol_point(op, screen):
 
 
 def as_wait(op, result):
-    """Map steps answer RETRY while steering; here the step counter bounds the search instead."""
+    """已受步数限制的平移单独计数，读不到画面时保留节点自身的重试上限。"""
     if result.result.name == 'RETRY':
+        progress = (getattr(op, '_background_region_search', None), getattr(op, '_patrol_steps', None))
+        if progress == getattr(op, '_patrol_last_progress', (None, None)):
+            return result
+        op._patrol_last_progress = progress
         return op.round_wait(result.status, wait=.65)
     return result
 

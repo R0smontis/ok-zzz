@@ -9,6 +9,7 @@ import json
 import copy
 
 from ok import BaseTask
+from onedragon.base.operation import dry_run
 
 from onedragon.base.operation.one_dragon_finalizer import execute_after_done
 from src.tasks.zzz_base_task import ZzzBaseTask, after_done_request
@@ -38,8 +39,17 @@ class AppTaskBase(ZzzBaseTask, BaseTask):
 
     def _parse_option(self, key, value):
         from zzz_od.application.app_options_data import APP_OPTIONS
-        from src.tasks.app_option_ui import OPTION_LABELS
+        from src.tasks.app_option_ui import OPTION_LABELS, SUIBIAN_LIMITS
         label = OPTION_LABELS.get(key, key)
+        if self.app_id == 'suibian_temple' and key in SUIBIAN_LIMITS:
+            limits = SUIBIAN_LIMITS[key]
+            if type(value) is not int or value < limits['min']:
+                raise ValueError(f'{label}必须是非负整数')
+            if 'max' in limits and value > limits['max']:
+                raise ValueError(f'{label}最多为 {limits["max"]}')
+        if self.app_id == 'shiyu_defense' and key in ('critical_team_1', 'critical_team_2', 'critical_team_3'):
+            if type(value) is not int or not 1 <= value <= 20:
+                raise ValueError('预备编队编号范围为 1 至 20')
         if self.app_id == 'charge_plan' and key == 'plan_list':
             from src.tasks.plan_model import parse_charge_plans
             return parse_charge_plans(value)
@@ -91,6 +101,11 @@ class AppTaskBase(ZzzBaseTask, BaseTask):
                 updates['record_overlay'] = {**app_config.data.get('record_overlay', {}), 'show': parsed}
             else:
                 updates[key] = parsed
+        # The fifth defense can also use two teams. Validate the third only on the three-room screen.
+        if (self.app_id == 'shiyu_defense'
+                and not any(team.for_critical for team in app_config.team_list)
+                and updates.get('critical_team_1', 1) == updates.get('critical_team_2', 2)):
+            raise ValueError('式舆需要选择两支不同的预备编队')
         if self.app_id == 'bagel':
             from zzz_od.application.bagel.defs import MAP_JANUS, MAP_OUTSKIRTS, MAP_BLACKWATER
             if 'keycard_room' in updates:
@@ -167,9 +182,11 @@ class AppTaskBase(ZzzBaseTask, BaseTask):
                           f'本周 {record.weekly_run_times}/{app_config.weekly_plan_times} 次；'
                           f'悬赏已满额：{"是" if record.bounty_commission_complete else "否"}')
 
+    @dry_run.task_scope
     def run(self):
         try:
-            self.apply_options()
+            if not dry_run.resuming_anchor() and not dry_run.patrol_route():
+                self.apply_options()
         except Exception as exc:
             self.log_error(f'配置未能应用，任务已停止：{exc}', notify=True)
             raise
@@ -188,7 +205,8 @@ class AppTaskBase(ZzzBaseTask, BaseTask):
             app_config = ctx.run_context.get_config(self.app_id, instance_idx=ctx.current_instance_idx)
             self.config['plan_list'] = json.dumps([item.to_dict() for item in app_config.plan_list], ensure_ascii=False)
 
-        execute_after_done(ctx, run_result, after_done_request(self.config))
+        if not dry_run.resuming_anchor() and not dry_run.patrol_route():
+            execute_after_done(ctx, run_result, after_done_request(self.config))
         self.report_run_result(run_result)
 
     def report_run_result(self, run_result):

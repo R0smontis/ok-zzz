@@ -4,20 +4,20 @@ extension _DailyPage on _Shell {
   Widget dailyPage() {
     final task = daily;
     final choices = field(task, '启用应用');
-    final items = rows(
-      choices['choices'],
-    ).map((d) => d['value'] as String).toSet();
-    final removed = List<String>.from(
-      field(task, '已移除应用')['value'] ?? const [],
-    ).where(items.contains).toSet();
+    final items = rows(choices['choices'])
+        .map((d) => d['value'] as String)
+        .toSet();
+    final removed = List<String>.from(field(task, '已移除应用')['value'] ?? const [])
+        .where(items.contains)
+        .toSet();
     items.removeAll(removed);
     final order = {
       ...List<String>.from(field(task, '执行顺序')['value']),
       ...items,
     }.where(items.contains).toList();
-    final enabled = List<String>.from(
-      choices['value'],
-    ).where(items.contains).toSet();
+    final enabled = List<String>.from(choices['value'])
+        .where(items.contains)
+        .toSet();
     final editors = model['daily'] as Data? ?? {};
     final resets = model['dailyReset'] as Data? ?? {};
     final byApp = {
@@ -530,7 +530,16 @@ List<(String, bool?)> _dailySummary(
     'withered_domain' ||
     'lost_void' => ['mission_name', 'daily_plan_times', 'weekly_plan_times'],
     'drive_disc_dismantle' => ['dismantle_level', 'dismantle_abandon'],
-    'suibian_temple' => ['adventure_duration', 'auto_manage_enabled'],
+    'suibian_temple' => [
+      'adventure_duration',
+      'craft_quantity_limit',
+      'auto_manage_enabled',
+    ],
+    'shiyu_defense' => [
+      'critical_max_node_idx',
+      'critical_team_1',
+      'critical_team_2',
+    ],
     'intel_board' => ['auto_battle_config', 'exp_grind_mode'],
     _ => [if (primary != null) primary],
   };
@@ -550,6 +559,9 @@ List<(String, bool?)> _dailySummary(
           'selected_sign': '签到地点',
           'restore_charge': '体力恢复',
           'critical_max_node_idx': '最大节点',
+          'critical_team_1': '第一队',
+          'critical_team_2': '第二队',
+          'craft_quantity_limit': '制造上限',
           'weekly_challenge_start_weekday': '开始日',
           'run_charge_plan_afterwards': '接着刷本',
           'daily_plan_times': '每日次数',
@@ -564,9 +576,9 @@ List<(String, bool?)> _dailySummary(
       continue;
     }
     final display =
-        rows(
-          f['choices'],
-        ).where((c) => c['value'] == value).firstOrNull?['label'] ??
+        rows(f['choices'])
+            .where((c) => c['value'] == value)
+            .firstOrNull?['label'] ??
         (value is num ? value : null);
     if (display != null && display != '')
       result.add(('$label  $display', null));

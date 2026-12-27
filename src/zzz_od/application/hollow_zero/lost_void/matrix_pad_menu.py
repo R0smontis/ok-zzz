@@ -143,8 +143,10 @@ def select_preset(op) -> OperationRoundResult:
     wanted = [row for row, index in titles if index == idx]
     if len(wanted) > 1:
         return op.round_fail('画面中的目标预备编队名称不唯一，未选择')
-    if state.get('applied'):
-        if page.focus is None or len(wanted) != 1 or not in_rect(wanted[0].center, page.focus):
+    # 恢复时光标可能已经位于带勾的目标行。再次按 A 会取消整队。
+    on_target = page.focus is not None and len(wanted) == 1 and in_rect(wanted[0].center, page.focus)
+    if state.get('applied') or (on_target and _preset_checked(op, page.focus)):
+        if not on_target:
             return _wait(op, state, '等待目标预备编队应用后的焦点核验')
         if not _preset_checked(op, page.focus) or not main_labels(page):
             # 2026-11-08 实机：第一次 A 被吞掉（画面未勾选、主战槽仍为空），再按一次 A 立即应用。

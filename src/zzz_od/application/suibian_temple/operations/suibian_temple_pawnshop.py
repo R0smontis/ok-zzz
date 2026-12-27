@@ -3,36 +3,14 @@
 # 来源: https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon
 # 路径: zzz_od/application/suibian_temple/operations/suibian_temple_pawnshop.py
 # 本文件随 ok-zzz 以 GPL-3.0 继续分发。
-from enum import StrEnum
-from typing import Optional
-
-from cv2.typing import MatLike
-
-from onedragon.base.geometry.point import Point
-from onedragon.base.geometry.rectangle import Rect
 from onedragon.base.operation.application import application_const
 from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_round_result import OperationRoundResult
-from onedragon.utils import cal_utils, str_utils
 from onedragon.utils.i18_utils import gt
-from onedragon.utils.log_utils import log
-from zzz_od.application.suibian_temple.suibian_temple_config import (
-    PawnshopCrestGoods,
-    PawnshopOmnicoinGoods,
-    SuibianTempleConfig,
-)
+from zzz_od.application.suibian_temple.suibian_temple_config import SuibianTempleConfig
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.zzz_operation import ZOperation
-
-
-class GoodsPos:
-
-    def __init__(self, name: str, pos: Rect):
-        self.name: str = name
-        self.pos: Rect = pos
-        self.sold_out: bool = False
-        self.unlimited: bool = False
 
 
 class SuibianTemplePawnshop(ZOperation):
@@ -45,11 +23,9 @@ class SuibianTemplePawnshop(ZOperation):
 
         操作步骤
         0. 进入德丰大押画面
-        1. 切换到 百通宝-周期
-        2. 找到未售罄商品 按优先级兑换
-        3. 切换到 云纹徽-周期
-        4. 找到未售罄且限购的商品 按优先级兑换
-        5. 找到不限购商品
+        1. 核对已开启的百通宝或云纹徽周期页
+        2. 按优先级核对限购、单价、商品、币种和余额
+        3. 每轮最多兑换一份后返回
 
         Args:
             ctx: 上下文
@@ -65,10 +41,22 @@ class SuibianTemplePawnshop(ZOperation):
             group_id=application_const.DEFAULT_GROUP_ID,
         )
 
-        self.chosen_goods_list: list[str] = []  # 已经选择过的商品
-        self.chosen_unlimited_goods_list: list[str] = []  # 已经选择过的不限购商品
+        self.shop = '德丰大押'
+        self.shop_opened = True  # 键鼠路径由前置节点进入商店
+        self.bought = 0
+        self.skipped = set()
 
-    @operation_node(name='前往德丰大押', is_start_node=True)
+    def execute(self):
+        if self.config.pawnshop_purchase_enabled is not True:
+            return self.op_success(status='未开启德丰大押购买')
+        if getattr(self.ctx.controller, 'background_mode', False):
+            from src.navigation.suibian import SuibianPadFlow
+            from src.navigation.suibian_shops import shop_step
+            return SuibianPadFlow(self.ctx, self.op_name, shop_step, shop=self.shop, config=self.config,
+                                  bought=0, skipped=set()).execute()
+        return ZOperation.execute(self)
+
+    @operation_node(name='前往德丰大押', is_start_node=True, timeout_seconds=30)
     def goto_pawnshop(self) -> OperationRoundResult:
         current_screen_name = self.check_and_update_current_screen(self.last_screenshot, screen_name_list=['随便观-德丰大押'])
         if current_screen_name is not None:
@@ -87,229 +75,13 @@ class SuibianTemplePawnshop(ZOperation):
         return self.round_retry(status='未识别当前画面', wait=1)
 
     @node_from(from_name='前往德丰大押')
-    @operation_node(name='切换到百通宝-周期')
-    def goto_omnicoin(self) -> OperationRoundResult:
-        if not self.config.pawnshop_omnicoin_enabled:
-            return self.round_success(status='未开启')
+    @operation_node(name='德丰大押购买', timeout_seconds=120)
+    def purchase(self) -> OperationRoundResult:
+        from src.navigation.suibian_shops import shop_step
+        return shop_step(self, self.last_screenshot)
 
-        return self.round_by_find_and_click_area(
-            self.last_screenshot,
-            '随便观-德丰大押',
-            '按钮-百通宝-周期',
-            success_wait=1,
-            retry_wait=1,
-        )
-
-    @node_from(from_name='切换到百通宝-周期')
-    @node_from(from_name='购买百通宝商品后处理')
-    @operation_node(name='选择百通宝商品', node_max_retry_times=2)
-    def choose_omnicoin_goods(self) -> OperationRoundResult:
-        goods_pos = self.get_goods_pos_list(self.last_screenshot, PawnshopOmnicoinGoods)
-
-        for target in self.config.pawnshop_omnicoin_priority:
-            target_goods = PawnshopOmnicoinGoods[target]
-            for goods in goods_pos:
-                if goods.name != str(target_goods):
-                    continue
-                if goods.name in self.chosen_goods_list:
-                    continue
-
-                self.chosen_goods_list.append(goods.name)
-                self.ctx.controller.click(goods.pos.center)
-                return self.round_success(status=goods.name, wait=1)
-
-        return self.round_retry(status='未找到可购买商品', wait=0.3)
-
-    @node_from(from_name='选择百通宝商品')
-    @operation_node(name='购买百通宝商品')
-    def buy_omnicoin_goods(self) -> OperationRoundResult:
-        return self.buy_goods()
-
-    @node_from(from_name='购买百通宝商品')
-    @operation_node(name='购买百通宝商品后处理')
-    def after_buy_omnicoin_goods(self) -> OperationRoundResult:
-        return self.after_buy()
-
-    @node_from(from_name='切换到百通宝-周期', status='未开启')
-    @node_from(from_name='选择百通宝商品', success=False)
-    @operation_node(name='切换到云纹徽-周期')
-    def goto_crest(self) -> OperationRoundResult:
-        if not self.config.pawnshop_crest_enabled:
-            return self.round_success(status='未开启')
-
-        return self.round_by_find_and_click_area(
-            self.last_screenshot,
-            '随便观-德丰大押',
-            '按钮-云纹徽-周期',
-            success_wait=1,
-            retry_wait=1,
-        )
-
-    @node_from(from_name='切换到云纹徽-周期')
-    @node_from(from_name='购买云纹徽商品后处理')
-    @operation_node(name='选择云纹徽商品', node_max_retry_times=2)
-    def choose_crest_goods(self) -> OperationRoundResult:
-        goods_pos = self.get_goods_pos_list(self.last_screenshot, PawnshopCrestGoods)
-
-        for target in self.config.pawnshop_crest_priority:
-            target_goods = PawnshopCrestGoods[target]
-            for goods in goods_pos:
-                if goods.name != str(target_goods):
-                    continue
-                if goods.name in self.chosen_goods_list:
-                    continue
-                if goods.unlimited:
-                    continue
-
-                self.chosen_goods_list.append(goods.name)
-
-                self.ctx.controller.click(goods.pos.center)
-                return self.round_success(status=goods.name, wait=1)
-
-        if self.config.pawnshop_crest_unlimited_denny_enabled:
-            for goods in goods_pos:
-                if not goods.unlimited:
-                    continue
-                if goods.name in self.chosen_unlimited_goods_list:
-                    continue
-
-                self.chosen_unlimited_goods_list.append(goods.name)
-                self.ctx.controller.click(goods.pos.center)
-                return self.round_success(status=goods.name, wait=1)
-
-        return self.round_retry(status='未找到可购买商品', wait=0.3)
-
-    @node_from(from_name='选择云纹徽商品')
-    @operation_node(name='购买云纹徽商品')
-    def buy_crest_goods(self) -> OperationRoundResult:
-        return self.buy_goods()
-
-    @node_from(from_name='购买云纹徽商品')
-    @operation_node(name='购买云纹徽商品后处理')
-    def after_buy_crest_goods(self) -> OperationRoundResult:
-        return self.after_buy()
-
-    def get_goods_pos_list(self, screen: MatLike, goods: type[StrEnum]) -> list[GoodsPos]:
-        list_area = self.ctx.screen_loader.get_area('随便观-德丰大押', '区域-商品列表')
-        ocr_result_list = self.ctx.ocr_service.get_ocr_result_list(
-            screen,
-            rect=list_area.rect,
-        )
-
-        goods_list: list[GoodsPos] = []
-        target_word_list: list[str] = [str(i) for i in goods]
-        for ocr_result in ocr_result_list:
-            idx = str_utils.find_best_match_by_difflib(
-                ocr_result.data, target_word_list
-            )
-            if idx is None:
-                continue
-
-            goods_list.append(GoodsPos(name=target_word_list[idx], pos=ocr_result.rect))
-
-        log.info('识别商品列表: %s', [goods.name for goods in goods_list])
-
-        # 过滤已售罄的商品
-        for ocr_result in ocr_result_list:
-            idx = str_utils.find_best_match_by_difflib(
-                ocr_result.data, ['已售罄', '不限购', '限购x']
-            )
-            if idx is None:
-                continue
-
-            target_goods: Optional[GoodsPos] = None
-            for goods in goods_list:
-                # 已售罄在商品名称下方
-                if not ocr_result.rect.center.y > goods.pos.center.y:
-                    continue
-                # 找距离最近的
-                if target_goods is None:
-                    old_dis = 9999
-                else:
-                    old_dis = cal_utils.distance_between(target_goods.pos.center, ocr_result.center)
-
-                new_ids = cal_utils.distance_between(goods.pos.center, ocr_result.center)
-                if new_ids < old_dis:
-                    target_goods = goods
-
-            if idx == 0:  # 已售罄
-                target_goods.sold_out = True
-            elif idx == 1:  # 不限购
-                target_goods.unlimited = True
-
-        filter_goods_list = [goods for goods in goods_list if not goods.sold_out]
-        log.info('可购买商品列表: %s', [goods.name for goods in filter_goods_list])
-
-        return filter_goods_list
-
-    def buy_goods(self) -> OperationRoundResult:
-        result = self.round_by_ocr_and_click_by_priority(
-            target_cn_list=[
-                '[百通宝]数量不足',
-                '[云纹徽]数量不足',
-                '已达背包容量上限',  # issue #1449
-            ],
-        )
-        if result.is_success:
-            return self.round_success(status=result.status)
-
-        start_point = self.ctx.screen_loader.get_area('随便观-德丰大押', '按钮-购买件数-最小').rect.center
-        end_point = self.ctx.screen_loader.get_area('随便观-德丰大押', '按钮-购买件数-最大').rect.center
-
-        self.ctx.controller.drag_to(
-            start=start_point,
-            end=end_point + Point(50, 0),
-            duration=2,
-        )
-
-        return self.round_by_find_and_click_area(
-            self.last_screenshot,
-            '随便观-德丰大押',
-            '按钮-确认',
-            success_wait=1,
-            retry_wait=1,
-        )
-
-    def after_buy(self) -> OperationRoundResult:
-        screen_name = self.check_and_update_current_screen(self.last_screenshot, screen_name_list=['随便观-德丰大押'])
-        if screen_name is not None:
-            return self.round_success(status=screen_name)
-
-        # 判断是否有货币不足的情况
-        buy_area = self.ctx.screen_loader.get_area("随便观-德丰大押", "区域-购买货币")
-        ocr_result_list = self.ctx.ocr_service.get_ocr_result_list(
-            self.last_screenshot,
-            rect=buy_area.rect,
-            color_range=[[170, 50, 40], [200, 65, 50]],
-        )
-        for ocr_result in ocr_result_list:
-            digit = str_utils.get_positive_digits(ocr_result.data, err=None)
-            if digit is not None:
-                result = self.round_by_click_area('随便观-德丰大押', '按钮-兑换关闭')
-                return self.round_wait(status=result.status, wait=1)
-
-        result = self.round_by_ocr_and_click_by_priority(
-            target_cn_list=[
-                '[百通宝]数量不足',
-                '[云纹徽]数量不足',
-                '已达背包容量上限',
-                '确认'
-            ],
-        )
-        if result.is_success and result.status == '确认':
-            return self.round_wait(status=result.status, wait=1)
-
-        self.round_by_click_area('随便观-德丰大押', '按钮-兑换关闭')
-
-        return self.round_retry(status='未识别当前画面', wait=1)
-
-    @node_from(from_name='切换到云纹徽-周期', status='未开启')
-    @node_from(from_name='购买百通宝商品', success=False)
-    @node_from(from_name='购买百通宝商品后处理', success=False)
-    @node_from(from_name='选择云纹徽商品', success=False)
-    @node_from(from_name='购买云纹徽商品', success=False)
-    @node_from(from_name='购买云纹徽商品后处理', success=False)
-    @operation_node(name='返回随便观')
+    @node_from(from_name='德丰大押购买')
+    @operation_node(name='返回随便观', timeout_seconds=25)
     def back_to_entry(self) -> OperationRoundResult:
         current_screen_name = self.check_and_update_current_screen(self.last_screenshot, screen_name_list=['随便观-入口'])
         if current_screen_name is not None:

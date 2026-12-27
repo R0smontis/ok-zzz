@@ -54,3 +54,29 @@ def test_recorded_npc_crossed_swords_badge_is_not_an_enemy_arrow():
     screen=cv2.imread(str(Path(__file__).parent/'fixtures/lost_void/npc_route_badge_no_enemy.png'))
     assert screen is not None
     assert find_enemy_direction_arrow(cv2.cvtColor(screen,cv2.COLOR_BGR2RGB)) is None
+
+
+@pytest.mark.parametrize('row,x,y,visible', [
+    (0, 683, 774, True),   # 城郊坡道，左侧受击提示
+    (1, 678, 814, True),
+    (2, 1270, 733, True),  # 右侧提示
+    (3, 774, 733, False),  # 伤害数字
+    (4, 537, 707, False),  # 随便观屋檐
+    (5, 678, 773, False),  # 灰色未激活
+])
+def test_flashing_arrow_from_gameplay(row, x, y, visible):
+    from pathlib import Path
+
+    fixture = Path(__file__).parent / 'fixtures/bagel/screens/wind_enemy_crops.png'
+    crops = cv2.imdecode(np.fromfile(fixture, np.uint8), cv2.IMREAD_COLOR)
+    tile = crops[row * 64:(row + 1) * 64]
+    screen = np.zeros((1080, 1920, 3), np.uint8)
+    screen[y - 16:y + 48, x - 18:x + 62] = cv2.cvtColor(tile, cv2.COLOR_BGR2RGB)
+    found = find_enemy_direction_arrow(screen)
+    if visible:
+        assert found and found['rect'][:2] == [x, y]
+        # 在原地把箭头反向，保留色彩和描边。
+        screen[y - 16:y + 48, x - 18:x + 62] = cv2.cvtColor(tile[:, ::-1], cv2.COLOR_BGR2RGB)
+        assert find_enemy_direction_arrow(screen) is None
+    else:
+        assert found is None

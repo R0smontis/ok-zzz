@@ -4,6 +4,53 @@ from unittest.mock import Mock
 from src.runtime.recognition_queue import SingleFlightChecks
 
 
+def test_timed_out_target_keeps_only_one_worker_and_drops_its_old_result(monkeypatch):
+    from zzz_od.auto_battle import auto_battle_target_context as targets
+    from zzz_od.game_data.target_state import DETECTION_TASKS
+
+    task = next(t for t in DETECTION_TASKS if t.task_id == 'boss_avatar')
+    model = targets.AutoBattleTargetContext(Mock())
+    model.tasks = [task]
+    old, fresh = Future(), Future()
+    old.set_running_or_notify_cancel()
+    fresh.set_result((None, [('新首领', True)]))
+    executor = Mock()
+    executor.submit.side_effect = [old, fresh]
+    monkeypatch.setattr(targets, '_target_context_executor', executor)
+    monkeypatch.setattr(targets, '_TARGET_TIMEOUT', .01, raising=False)
+    update = model.ctx.auto_battle_context.state_record_service.batch_update_states
+    model.run_all_checks('first', 10)
+    model.run_all_checks('busy', 16)
+    executor.submit.assert_called_once_with(model.checker.run_task, 'first', task)
+    old.set_result((None, [('旧首领', True)]))
+    update.assert_not_called()
+    model.run_all_checks('fresh', 16.1)
+    assert executor.submit.call_args.args == (model.checker.run_task, 'fresh', task)
+    records, = update.call_args.args
+    assert [(r.state_name, r.trigger_time) for r in records] == [('新首领', 16.1)]
+
+
+def test_slow_target_does_not_discard_ready_results_and_cancels_unstarted_work(monkeypatch):
+    from dataclasses import replace
+    from zzz_od.auto_battle import auto_battle_target_context as targets
+    from zzz_od.game_data.target_state import DETECTION_TASKS
+
+    avatar = next(t for t in DETECTION_TASKS if t.task_id == 'boss_avatar')
+    monkeypatch.setattr(targets, 'DETECTION_TASKS', [avatar, replace(avatar, task_id='second')])
+    model = targets.AutoBattleTargetContext(Mock())
+    pending, ready = Future(), Future()
+    ready.set_result((None, [('已完成', True)]))
+    executor = Mock()
+    executor.submit.side_effect = [pending, ready]
+    monkeypatch.setattr(targets, '_target_context_executor', executor)
+    monkeypatch.setattr(targets, '_TARGET_TIMEOUT', .01, raising=False)
+    model.run_all_checks('frame', 10)
+    assert pending.cancelled()
+    update = model.ctx.auto_battle_context.state_record_service.batch_update_states
+    records, = update.call_args.args
+    assert [r.state_name for r in records] == ['已完成']
+
+
 def test_slow_gpu_never_builds_a_backlog_of_old_frames():
     checks = SingleFlightChecks()
     executor = Mock()

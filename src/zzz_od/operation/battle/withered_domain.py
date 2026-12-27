@@ -19,6 +19,7 @@ from onedragon.base.operation.operation_edge import node_from
 from onedragon.base.operation.operation_node import operation_node
 from onedragon.base.operation.operation_round_result import OperationRoundResult
 from onedragon.utils.log_utils import log
+from zzz_od.auto_battle.battle_presence import find_boss_health_bar
 from zzz_od.context.zzz_context import ZContext
 from zzz_od.operation.battle.base import BattleOpBase
 
@@ -67,6 +68,10 @@ class WitheredDomainBattleOp(BattleOpBase):
     @operation_node(name='判断特殊移动')
     def check_special_move(self) -> OperationRoundResult:
         """识别距离:with_distance>=10 → STATUS_NEED_MOVE(→特殊移动);without_distance>=10 → 直接开打;否则等待。"""
+        if find_boss_health_bar(self.last_screenshot):
+            self.last_distance = self.last_stuck_distance = None
+            self.start_auto_battle()
+            return self.round_success(WitheredDomainBattleOp.STATUS_DIRECT_BATTLE)
         self.check_distance_to_move(self.last_screenshot)
 
         if self.ctx.auto_battle_context.with_distance_times >= 10:
@@ -96,6 +101,10 @@ class WitheredDomainBattleOp(BattleOpBase):
         4. 受困(距离没变)→ 切脱困方向 + _get_rid_of_stuck。
         5. 正常 → 偏离转向 / 否则按距离 press_time 前移。
         """
+        if find_boss_health_bar(self.last_screenshot):
+            self.last_distance = self.last_stuck_distance = None
+            self.start_auto_battle()
+            return self.round_success('返回战斗')
         self.check_distance_to_move(self.last_screenshot)
 
         if self.distance_pos is None:
@@ -119,6 +128,7 @@ class WitheredDomainBattleOp(BattleOpBase):
             self.last_distance = current_distance
             self.last_stuck_distance = current_distance
 
+            self._move_times += 1
             self._get_rid_of_stuck()
 
             return self.round_wait(wait=0.5)
@@ -134,7 +144,8 @@ class WitheredDomainBattleOp(BattleOpBase):
             return self.round_wait(wait=0.5)
         else:
             self.last_distance = current_distance
-            press_time = self.ctx.auto_battle_context.last_check_distance / 7.2  # 朱鸢测出来的速度
+            # 每段重新读距离，避免小数点漏识别后一直前进。
+            press_time = min(current_distance / 7.2, 1.5)
             self.ctx.controller.move_w(press=True, press_time=press_time, release=True)
             self._move_times += 1
             self.last_distance_to_turn = None  # 移动完后重新识别
@@ -165,7 +176,8 @@ class WitheredDomainBattleOp(BattleOpBase):
 
     def _check_in_battle_secondary(self, in_battle: bool) -> str | None:
         """with_distance_times>=5 → STATUS_NEED_MOVE(波次间,op 返回;外层调下一个 op 的战前移动)。"""
-        if self.ctx.auto_battle_context.with_distance_times >= 5:
+        if (self.ctx.auto_battle_context.with_distance_times >= 5
+                and not find_boss_health_bar(self.last_screenshot)):
             return BattleOpBase.STATUS_NEED_MOVE
         return None
 

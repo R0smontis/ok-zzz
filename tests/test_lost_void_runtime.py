@@ -21,7 +21,9 @@ from zzz_od.game_data.agent import CommonAgentStateEnum
 
 def test_real_lost_void_startup_resources_and_model():
     from src.diagnostics.lost_void_check import check_lost_void_runtime
+    from zzz_od.auto_battle.auto_battle_dodge_context import _dodge_check_executor
     result = check_lost_void_runtime(Path(__file__).resolve().parents[1])
+    assert _dodge_check_executor.submit(lambda: True).result(timeout=3)
     assert result['startup_nodes'] == ['检测游戏窗口', '初始化加载', '识别初始画面']
     assert result['navigation_nodes'] == 'passed' and result['blank_inference'] == 'passed'
     assert result['artifacts'] > 100 and result['strategies'] > 0 and result['classes'] >= 14
@@ -84,6 +86,28 @@ def test_missing_attack_hud_skips_enemy_flash_agent_and_ocr(encounter):
     ocr.assert_not_called()
     battle.agent_context.check_agent_related.assert_not_called()
     battle.dodge_context.check_dodge_flash.assert_not_called()
+
+
+@pytest.mark.parametrize('gap', [None, 'time', 'hud', 'none'])
+def test_pad_arrow_needs_two_recent_frames(encounter, gap):
+    lost, battle, detect, _ = encounter
+    lost.ctx.controller = SimpleNamespace(background_mode=True)
+    battle.auto_op = None
+    detect.return_value = '敌人方向箭头'
+    screen = np.zeros((1080, 1920, 3), np.uint8)
+    assert not lost.check_battle_encounter(screen, 100)
+    assert not lost.check_battle_encounter(screen, 100)
+    if gap == 'hud':
+        battle.is_normal_attack_btn_available.return_value = False
+        assert not lost.check_battle_encounter(screen, 100.1)
+        battle.is_normal_attack_btn_available.return_value = True
+    if gap == 'none':
+        detect.return_value = None
+        assert not lost.check_battle_encounter(screen, 100.1)
+        detect.return_value = '敌人方向箭头'
+    assert lost.check_battle_encounter(screen, 101 if gap == 'time' else 100.2) is (gap is None)
+    detect.return_value = '敌人血条'
+    assert lost.check_battle_encounter(screen, 102)
 
 
 @pytest.mark.parametrize('evidence', ['敌人血条', '敌人方向箭头'])

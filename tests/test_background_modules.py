@@ -152,22 +152,56 @@ def test_title_login_only_uses_pad_with_valid_bound_window(backend, monkeypatch,
     assert posts[0][1:3] == (win32con.WM_ACTIVATE, win32con.WA_ACTIVE)
 
 
-def test_stop_cancels_long_key_and_releases_mouse(backend):
+def test_stop_cancels_long_key_and_releases_mouse(backend, monkeypatch):
+    import src.controls.window_input as source
     device, posts, _ = backend
+    down = threading.Event()
+    def post(*args):
+        posts.append(args)
+        if args[1] == win32con.WM_KEYDOWN:
+            down.set()
+    monkeypatch.setattr(source.win32gui, 'PostMessage', post)
     device.press('mouse_left')
     worker = threading.Thread(target=lambda: device.press('w', press_time=5))
     worker.start()
-    # 键按下之后再发停止，不依赖固定 sleep。
-    for _ in range(1000):
-        if any(p[1] == win32con.WM_KEYDOWN for p in posts):
-            break
-        threading.Event().wait(.001)
-    device.reset()
-    worker.join(.5)
+    try:
+        assert down.wait(5), '未收到按下消息'
+    finally:
+        device.reset()
+        worker.join(.5)
     assert not worker.is_alive()
     assert any(p[1] == win32con.WM_KEYUP and p[3] & (1 << 31) for p in posts)
     assert any(p[1] == win32con.WM_LBUTTONUP for p in posts)
     assert not device._held
+
+
+def test_cancelled_key_lookup_cannot_release_the_next_run(backend, monkeypatch):
+    import src.controls.window_input as source
+    device, posts, _ = backend
+    started, resume = threading.Event(), threading.Event()
+    result = []
+
+    def lookup(key):
+        if threading.current_thread() is worker:
+            started.set()
+            resume.wait(5)
+        return ord('W')
+
+    monkeypatch.setattr(source.win32api, 'VkKeyScan', lookup)
+    worker = threading.Thread(target=lambda: result.append(device.press('w')))
+    worker.start()
+    try:
+        assert started.wait(3)
+        device.reset()
+        assert device.press('w')
+        sent = list(posts)
+    finally:
+        resume.set()
+        worker.join(2)
+    assert result == [False] and posts == sent and 'w' in device._held
+    device.reset()
+    assert [p[1] for p in posts if p[1] in (win32con.WM_KEYDOWN, win32con.WM_KEYUP)] == [
+        win32con.WM_KEYDOWN, win32con.WM_KEYUP]
 
 
 def test_controller_routes_every_menu_operation_to_messages(backend):

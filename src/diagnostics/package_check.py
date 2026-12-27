@@ -30,6 +30,36 @@ def _check_log_export(root):
         assert masked[0, 0].min() == 120 and masked[-1, -1].max() == 0
 
 
+def _check_warning_responses():
+    from onedragon.base.conditional_operation.state_recorder import StateRecord
+    from zzz_od.auto_battle.atomic_op.realtime_response import AtomicRealtimeResponse, WARNING_CODES
+    from zzz_od.auto_battle.auto_battle_state_record_service import AutoBattleStateRecordService
+    from zzz_od.auto_battle.generic_handlers import event_handlers
+
+    service = AutoBattleStateRecordService()
+    actions = []
+    context = SimpleNamespace(
+        state_record_service=service, reserves_defeated=False,
+        agent_context=SimpleNamespace(team_info=SimpleNamespace(agent_list=[None] * 3)),
+        switch_next=lambda: actions.append('switch_next'),
+        dodge=lambda: actions.append('dodge'),
+        normal_attack=lambda: actions.append('normal_attack'))
+    for cue, defeated, expected in (
+        ('闪避识别-红光', False, 'dodge'), ('闪避识别-黄光', False, 'switch_next'),
+        ('闪避识别-声音', False, 'dodge'), ('闪避识别-黄光', True, 'dodge'),
+    ):
+        context.reserves_defeated = defeated
+        actions.clear()
+        now = time.time()
+        service.batch_update_states([StateRecord('按键可用-普通攻击', now),
+                                     StateRecord('自定义-实时闪避事件', now, value=WARNING_CODES[cue])])
+        AtomicRealtimeResponse(context).execute()
+        assert actions == [expected, 'normal_attack'], (cue, defeated, actions)
+    yellow_handler = event_handlers(['闪避识别-黄光'])[0]
+    assert yellow_handler.operations[0].op_name == AtomicRealtimeResponse.OP_NAME
+    assert yellow_handler.operations[0].data == ['闪避识别-黄光']
+
+
 def run_package_check():
     os.environ['QT_QPA_PLATFORM'] = 'offscreen'
     import ssl
@@ -278,26 +308,7 @@ def run_package_check():
         assert AtomicGenericCombat.OP_NAME == '通用战斗'
         assert normal_handler().operations[0].op_name == '通用战斗'
         assert len(event_handlers(['闪避识别-红光', '按键可用-连携技'])) == 2
-        from zzz_od.auto_battle.atomic_op.realtime_response import AtomicRealtimeResponse, WARNING_CODES
-        from zzz_od.auto_battle.auto_battle_state_record_service import AutoBattleStateRecordService
-        from onedragon.base.conditional_operation.state_recorder import StateRecord
-        warning_service = AutoBattleStateRecordService()
-        dry_actions = []
-        warning_context = SimpleNamespace(state_record_service=warning_service,
-            agent_context=SimpleNamespace(team_info=SimpleNamespace(agent_list=[None]*3)),
-            switch_next=lambda: dry_actions.append('switch_next'),
-            dodge=lambda: dry_actions.append('dodge'),
-            normal_attack=lambda: dry_actions.append('normal_attack'))
-        for warning, code in WARNING_CODES.items():
-            now = time.time()
-            warning_service.batch_update_states([StateRecord('按键可用-普通攻击', now),
-                StateRecord('自定义-实时闪避事件', now, value=code)])
-            AtomicRealtimeResponse(warning_context).execute()
-        assert dry_actions == ['dodge', 'normal_attack', 'switch_next', 'normal_attack',
-                               'dodge', 'normal_attack']
-        yellow_handler = event_handlers(['闪避识别-黄光'])[0]
-        assert yellow_handler.operations[0].op_name == AtomicRealtimeResponse.OP_NAME
-        assert yellow_handler.operations[0].data == ['闪避识别-黄光']
+        _check_warning_responses()
         from src.runtime.frame_geometry import FrameGeometry
         geometry_sizes = [(1280,720),(1600,900),(1920,1080),(2560,1440),(3840,2160)]
         for width,height in geometry_sizes:

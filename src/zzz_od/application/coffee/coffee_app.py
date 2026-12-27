@@ -13,7 +13,9 @@ import numpy as np
 from onedragon.base.config.config_item import get_config_item_from_enum
 from onedragon.base.geometry.point import Point
 from onedragon.base.geometry.rectangle import Rect
-from src.navigation.menus import menu_words, pad_press
+from src.navigation.common import norm_text, ocr_rows, xbox_a_positions, xbox_interact_ready
+from src.navigation.menus import label_focused, menu_words, pad_press
+from onedragon.base.operation import dry_run
 from onedragon.base.matcher.match_result import MatchResultList
 from onedragon.base.operation.application import application_const
 from onedragon.base.operation.operation_edge import node_from
@@ -75,7 +77,9 @@ class CoffeeApp(ZApplication):
         self.chosen_coffee = None
         self.had_coffee_list = set()
         self._pad_coffee_ordered = False
+        self._pad_approached = False
         self._pad_charge_confirmed = 0
+        self._pad_limit_seen = False
         self._encounter = None
 
     @node_from(from_name='等待咖啡店加载', success=False)
@@ -87,6 +91,7 @@ class CoffeeApp(ZApplication):
             self.retried_transport = True
 
         self.turn_compensator.clear_pending_sample()
+        self._pad_approached = False
         item = get_config_item_from_enum(CoffeeTransportPoint, self.config.transport_point)
         op = Transport(self.ctx, item.area_name, item.tp_name, wait_at_last=False)
         return self.round_by_op_result(op.execute())
@@ -108,6 +113,8 @@ class CoffeeApp(ZApplication):
         澄辉坪-汀曼咖啡 / 布亚斯特城区-片刻闲：传送落点已正对入口，直接交互
         :return:
         """
+        if getattr(self.ctx.controller, 'background_mode', False):
+            return self._pad_enter_shop()
         if self.config.transport_point == CoffeeTransportPoint.POINT_1.value.value:
             result = turn_to_angle(self, target_angle=180, turn_status='转向正西')
             if not result.is_success:
@@ -115,8 +122,37 @@ class CoffeeApp(ZApplication):
             self.ctx.controller.move_w(press=True, press_time=1, release=True)
 
         time.sleep(1) # 防止交互无效 issue #2405 #2395 #2328
-        self.ctx.controller.interact(press=True, press_time=0.2, release=True)
+        if self.ctx.controller.interact(press=True, press_time=0.2, release=True) is False:
+            return self.round_fail('咖啡店交互未送达')
         return self.round_success()
+
+    def _pad_enter_shop(self) -> OperationRoundResult:
+        """每轮至多发出一个移动或交互动作，恢复时先识别当前画面。"""
+        street = self.config.transport_point == CoffeeTransportPoint.POINT_1.value.value
+        if not wait_world_round(self, check_once=True).is_success:
+            # 按下后松键阶段也可能被拦截。进店后交由下一节点核验，避免向对话框补发交互。
+            target = '点单' if street else '对话框标题-汀曼大师'
+            if self.round_by_find_area(self.last_screenshot, '咖啡店', target).is_success:
+                return self.round_success('咖啡店已打开')
+            return self.round_retry('等待咖啡店或街区画面', wait=.5)
+        if not getattr(self, '_pad_approached', False):
+            if street and not xbox_interact_ready(self.last_screenshot):
+                result = turn_to_angle(self, target_angle=180, turn_status='转向正西')
+                if not result.is_success:
+                    return result
+                if self.gamepad_interrupted or self.ctx.controller.move_w(
+                        press=True, press_time=1, release=True) is False:
+                    return self.round_retry('向咖啡店移动受阻，重新核验位置', wait=.25)
+            self._pad_approached = True
+            return self.round_wait('等待咖啡店交互提示', wait=1)
+        if not street:
+            words = menu_words(self, Rect(670, 110, 1260, 370))
+            if not any(word in ('汀曼大师', '打曼大师') for word in words):
+                return self.round_retry('等待核验汀曼大师的位置', wait=.5)
+        if self.gamepad_interrupted or self.ctx.controller.interact(
+                press=True, press_time=.2, release=True) is False:
+            return self.round_retry('咖啡店交互受阻，重新核验画面', wait=.25)
+        return self.round_success(wait=1)
 
     @node_from(from_name='移动交互')
     @operation_node(name='等待咖啡店加载', node_max_retry_times=10)
@@ -132,11 +168,13 @@ class CoffeeApp(ZApplication):
         return self.round_retry(status='等待对话框加载', wait=1)  # issue #2301
 
     @node_from(from_name='等待咖啡店加载', status='对话点单')
-    @operation_node(name='对话选咖啡', node_max_retry_times=10)
+    @operation_node(name='对话选咖啡', node_max_retry_times=10, timeout_seconds=50)
     def dialog_choose_coffee(self) -> OperationRoundResult:
         """推进对话点单分支，直到出现咖啡选项或回到大世界"""
         # 标题会持续到对话结束，消失后按已喝过收尾
         result = self.round_by_find_area(self.last_screenshot, '咖啡店', '对话框标题-汀曼大师')
+        if getattr(self.ctx.controller, 'background_mode', False):
+            return self._pad_dialogue(result.is_success)
         if not result.is_success:
             return self.round_success(status='已喝过', wait=1)
 
@@ -157,6 +195,66 @@ class CoffeeApp(ZApplication):
         if result.is_success:
             return self.round_wait(status='继续对话', wait=1)
         return result
+
+    def _pad_dialogue(self, has_speaker: bool) -> OperationRoundResult:
+        if not has_speaker:
+            if (self._pad_limit_seen and
+                    self.check_and_update_current_screen(screen_name_list=['大世界-普通']) == '大世界-普通'):
+                return self.round_success('已喝过', wait=1)
+            return self.round_retry('等待汀曼大师或已喝过的返回画面', wait=.8)
+
+        screen = self.last_screenshot
+        area = self.ctx.screen_loader.get_area('咖啡店', '右侧选项区域')
+        rows = ocr_rows(self, screen, area.rect)
+        cups = self.ctx.compendium_service.name_2_coffee
+        choices = []
+        for row in rows:
+            label = norm_text(row.data)
+            # 对话选项在饮品名两侧添加固定语句。只认完整品名，避免把说明或相似配方当成点单。
+            name = label.rstrip('！!')
+            if name.startswith('来杯「') and name.endswith('」'):
+                name = name[3:-1]
+            else:
+                name = name.removeprefix('请来一杯')
+            if name in cups:
+                choices.append((name, row.center))
+        if not choices:
+            if any(norm_text(row.data).startswith(('请来一杯', '来杯', '暂时不用', '不喝了')) for row in rows):
+                return self.round_retry('等待核对咖啡选项名称', wait=.6)
+            # 只在台词框右下角检测到独立的继续键时推进。选项、缺字及转场都不能盲按确认。
+            if len(xbox_a_positions(screen, Rect(1280, 878, 1650, 1075), dialogue=True)) != 1:
+                return self.round_retry('等待选项或对话继续键', wait=.6)
+            text = ''.join(menu_words(self, Rect(405, 850, 1510, 1010)))
+            if not text:
+                return self.round_retry('等待咖啡店台词', wait=.6)
+            if pad_press(self, 'a') is False:
+                return self.round_retry('咖啡店继续对话未送达', wait=.8)
+            if any(word in text for word in ('明天再来', '不可贪杯', '今天已经喝过')):
+                self._pad_limit_seen = True
+            return self.round_retry('手柄继续汀曼大师对话', wait=1)
+
+        if self._pad_limit_seen or self._pad_coffee_ordered:
+            return self.round_fail('本次咖啡店对话已处理')
+        focused = [r.center for r in rows if label_focused(screen, r.center, 100)]
+        targets = [c for c in self._get_coffee_to_choose() if any(c == name for name, _ in choices)]
+        positions = [point for name, point in choices if targets and name == targets[0]]
+        if len(focused) != 1 or len(positions) != 1:
+            return self.round_retry('等待唯一的咖啡选项和手柄焦点', wait=.7)
+        delta = positions[0].y - focused[0].y
+        if abs(delta) >= 38:
+            if pad_press(self, 'dpad_down' if delta > 0 else 'dpad_up') is False:
+                return self.round_retry('咖啡选项切换未送达', wait=.8)
+            return self.round_retry('手柄切换咖啡选项', wait=.7)
+        if delta or positions[0].x != focused[0].x:
+            return self.round_retry('等待咖啡选项焦点稳定', wait=.6)
+        if dry_run.checkpoint(self, '咖啡店-确认对话点单'):
+            return self.round_fail('调试演练停止')
+        if pad_press(self, 'a') is False:
+            return self.round_retry('对话点单未送达', wait=.8)
+        self.chosen_coffee = cups[targets[0]]
+        self._pad_coffee_ordered = True
+        skip = self.config.transport_point == CoffeeTransportPoint.POINT_3.value.value
+        return self.round_success('点单后跳过' if skip else '已点单', wait=1)
 
     def _pad_order_menu(self) -> tuple[list[str], list[str]]:
         # 底部返回栏隐藏时，点单提示、详情和咖啡列表会整体下移约 82 px。
@@ -181,7 +279,8 @@ class CoffeeApp(ZApplication):
                 return self.round_success(f'已核验选中咖啡：{target}')
             if target is None:
                 return self.round_fail('当前咖啡菜单没有可识别的候选咖啡')
-            pad_press(self,'dpad_left')
+            if pad_press(self, 'dpad_left') is False:
+                return self.round_retry('切换咖啡未送达', wait=.8)
             return self.round_retry(f'手柄查找咖啡：{target}，当前详情：{" / ".join(titles)}',wait=.8)
 
         # from onedragon.utils import debug_utils
@@ -251,7 +350,8 @@ class CoffeeApp(ZApplication):
                 return self.round_retry('咖啡名称或每日免费点单提示未核验，未操作',wait=1)
             if self._pad_coffee_ordered:
                 return self.round_fail('咖啡点单已发送，未重复点单')
-            pad_press(self, 'a')
+            if pad_press(self, 'a') is False:
+                return self.round_retry('咖啡点单未送达', wait=1)
             self._pad_coffee_ordered = True
             return self.round_success(wait=1)
         result = self.round_by_find_and_click_area(self.last_screenshot, '咖啡店', '点单')
@@ -288,7 +388,8 @@ class CoffeeApp(ZApplication):
         if result.is_success:
             if background:
                 # 使用已经核验的这一帧，下一节点只需确认弹窗是否关闭。
-                pad_press(self, 'a')
+                if pad_press(self, 'a') is False:
+                    return self.round_retry('电量奖励确认未送达', wait=1)
                 self._pad_charge_confirmed = 1
                 return self.round_success(result.status, wait=1)
             return self.round_success(result.status)
@@ -296,7 +397,8 @@ class CoffeeApp(ZApplication):
         if background:
             result=self.round_by_find_area(self.last_screenshot,'咖啡店','不可贪杯确认')
             if result.is_success:
-                pad_press(self,'a')
+                if pad_press(self, 'a') is False:
+                    return self.round_retry('不可贪杯确认未送达', wait=1)
                 return self.round_success(result.status,wait=1)
             return self.round_retry('等待咖啡制作和实际电量确认，未重复点单',wait=1)
 
@@ -325,7 +427,8 @@ class CoffeeApp(ZApplication):
             if popup.is_success:
                 if self._pad_charge_confirmed >= 3:
                     return self.round_fail('电量确认未生效')
-                pad_press(self, 'a')
+                if pad_press(self, 'a') is False:
+                    return self.round_retry('电量奖励确认未送达', wait=1)
                 self._pad_charge_confirmed += 1
                 return self.round_retry('已核验电量奖励，等待确认关闭', wait=1)
             if self._pad_charge_confirmed and (

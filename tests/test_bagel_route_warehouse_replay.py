@@ -125,6 +125,43 @@ def test_ground_loot_and_combat_income_without_opening_a_container(store, route,
     assert walker.ledger.loot_value()[0] == 0
 
 
+def test_defeat_keeps_pre_combat_hud_income_without_overwriting_the_result(store, route, real_ocr, monkeypatch):
+    ctx = Mock()
+    ctx.screen_loader = ScreenContext()
+    ctx.screen_loader.reload()
+    ctx.ocr_service = OcrService(ocr_matcher=real_ocr)
+    ctx.controller.background_mode = True
+    ctx.controller.frame_geometry = FrameGeometry(1920, 1080).snapshot()
+    ctx.controller.game_config.turn_dx = 1.0
+    worker = Mock(instant_idle=True, movement_idle=True)
+    monkeypatch.setattr(route_walker, 'BagelInputWorker', Mock(return_value=worker))
+    combat = Mock()
+    walker = route_walker.BagelRouteWalker(ctx, budget=Mock(), combat=combat)
+    walker._after_round_wait = Mock()
+    walker._has = Mock(return_value=False)
+    walker.routes = [route]
+    walker._enter_point(0, len(route.points) - 1)
+    hud = np.zeros((1080, 1920, 3), np.uint8)
+    with np.load(FIXTURES / 'warehouse-combat-income.npz', allow_pickle=False) as data:
+        hud[355:405, 1785:1915] = data['hud']
+        hud[60:103, 1598:1762] = data['clock']
+    result_frame = np.zeros_like(hud)
+    walker.last_screenshot = hud
+    walker.last_screenshot_time = 50.
+
+    def defeat(*args, **kwargs):
+        assert walker.survey_value is None
+        walker.last_screenshot = result_frame
+        walker.last_screenshot_time = 110.
+        return 'defeated'
+
+    combat.fight.side_effect = defeat
+    assert walker._check_encounter().status == walker.STATUS_DEFEATED
+    assert walker.last_screenshot is result_frame and walker.last_screenshot_time == 110.
+    assert walker.survey_value == 300
+    assert walker.ledger.loot_value()[0] == 0
+
+
 def test_segment_joins_and_polyline_match_measured_track(route):
     # 前两段逆向取样，后续在打开容器、离开本区再返回等位置分段。
     with np.load(FIXTURES / 'warehouse-north-b.npz') as data:
