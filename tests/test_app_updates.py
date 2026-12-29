@@ -4,6 +4,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import tempfile
 import threading
 from unittest.mock import Mock
 from zipfile import ZipFile
@@ -123,6 +124,66 @@ def test_replace_or_rollback_preserves_user_files(tmp_path, fail_at, monkeypatch
     monkeypatch.setattr(u.psutil, 'pid_exists', lambda pid: False)
     u.clean_staging(tmp_path)
     assert not temp.exists() and (active / u.EXE).is_file()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows directory permissions')
+@pytest.mark.parametrize('protected', [True, False])
+def test_switch_preserves_install_permissions_outside_private_staging(tmp_path, protected):
+    import win32security as security
+
+    def permissions(path):
+        sd = security.GetNamedSecurityInfo(str(path), security.SE_FILE_OBJECT, security.DACL_SECURITY_INFORMATION)
+        acl = sd.GetSecurityDescriptorDacl()
+        return bool(sd.GetSecurityDescriptorControl()[0] & security.SE_DACL_PROTECTED), sorted(
+            (header, mask, str(sid)) for header, mask, sid in (acl.GetAce(i) for i in range(acl.GetAceCount())))
+
+    # Represent the desktop user separately from the worker that owns the staging tree.
+    root = tmp_path / 'install'
+    root.mkdir()
+    app = root / 'app'
+    if protected:
+        app.mkdir()
+    descriptor = security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        'D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)', 1)
+    security.SetNamedSecurityInfo(str(app if protected else root), security.SE_FILE_OBJECT,
+                                  security.DACL_SECURITY_INFORMATION | security.PROTECTED_DACL_SECURITY_INFORMATION,
+                                  None, None, descriptor.GetSecurityDescriptorDacl(), None)
+    if not protected:
+        app.mkdir()
+    (app / u.MARKER).write_text('v1.0.0')
+    expected = permissions(app)
+    expected_file = permissions(app / u.MARKER)
+    temp = Path(tempfile.mkdtemp(prefix='.ok-zzz-update-', dir=root))
+    stage = u.extract(BytesIO(bundle('v1.1.0')), temp, 'v1.1.0')
+    private = permissions(temp)
+    assert permissions(stage / u.EXE) != expected_file
+
+    u.switch(root, stage, check=Mock())
+
+    assert permissions(temp) == private
+    assert permissions(app) == expected
+    for name in (u.EXE, '_internal/python312.dll', 'flutter_ui/ok_zzz.exe', 'flutter_ui/data/app.so'):
+        assert permissions(app / name) == expected_file
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows directory permissions')
+@pytest.mark.parametrize('operation', ['GetNamedSecurityInfo', 'SetNamedSecurityInfo'])
+def test_permission_failure_preserves_old_install(tmp_path, monkeypatch, operation):
+    import win32security
+
+    active = u.extract(BytesIO(bundle('v1.0.0')), tmp_path, 'v1.0.0')
+    stage = u.extract(BytesIO(bundle('v1.1.0')), tmp_path / 'download', 'v1.1.0')
+    monkeypatch.setattr(win32security, operation, Mock(side_effect=PermissionError('denied')))
+    check = Mock()
+    with pytest.raises(PermissionError, match='denied'):
+        u.switch(tmp_path, stage, check=check)
+    if operation == 'GetNamedSecurityInfo':
+        check.assert_not_called()
+        assert not (stage.parent / 'incoming').exists()
+    else:
+        check.assert_called_once_with(stage.parent / 'incoming')
+    assert (active / u.MARKER).read_text() == 'v1.0.0'
+    assert not list(tmp_path.glob('.switch-*'))
 
 
 @pytest.fixture
@@ -281,7 +342,7 @@ def patch_release(updater, tag):
     return record, patch, full
 
 
-def test_patch_includes_pillow_extensions_when_upgrading_from_pillow_12(tmp_path):
+def test_patch_includes_new_and_changed_extensions(tmp_path):
     from tools.build_archives import build_archives
 
     installed = u.extract(BytesIO(bundle('v1.0.0')), tmp_path / 'old', 'v1.0.0')
@@ -290,8 +351,12 @@ def test_patch_includes_pillow_extensions_when_upgrading_from_pillow_12(tmp_path
     for app, content in ((installed, b'Pillow 12'), (source, b'Pillow 13')):
         (app / extension).parent.mkdir()
         (app / extension).write_bytes(content)
+    win32file = '_internal/win32/win32file.pyd'
+    (source / win32file).parent.mkdir()
+    (source / win32file).write_bytes(b'new extension')
     build_archives(source, tmp_path)
     staged = u.extract(tmp_path / u.PATCH, tmp_path / 'stage', 'v1.1.0', installed=installed)
+    assert (staged / win32file).read_bytes() == b'new extension'
     assert (staged / extension).read_bytes() == b'Pillow 13'
     assert (installed / extension).read_bytes() == b'Pillow 12'
 

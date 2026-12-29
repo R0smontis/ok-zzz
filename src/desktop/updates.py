@@ -176,11 +176,44 @@ def _transfer_payload(staged, incoming):
                 shutil.copytree(source, target)
 
 
+def _install_permissions(app):
+    """Snapshot the installed DACL before moving app into a private rollback folder."""
+    if os.name != 'nt':
+        return None
+
+    import win32api
+    import win32con
+    import win32file
+    import win32security as security
+
+    volume = win32file.GetVolumePathName(str(app))
+    if not win32api.GetVolumeInformation(volume)[3] & win32con.FILE_PERSISTENT_ACLS:
+        return None
+    return security.GetNamedSecurityInfo(str(app), security.SE_FILE_OBJECT, security.DACL_SECURITY_INFORMATION)
+
+
+def _restore_permissions(app, descriptor):
+    if descriptor is None:
+        return
+
+    import win32security as security
+
+    # Renaming preserves the elevated worker's private staging permissions. Apply
+    # inheritance only at the final path so it comes from the install directory.
+    protected = descriptor.GetSecurityDescriptorControl()[0] & security.SE_DACL_PROTECTED
+    flags = (security.PROTECTED_DACL_SECURITY_INFORMATION if protected
+             else security.UNPROTECTED_DACL_SECURITY_INFORMATION)
+    security.SetNamedSecurityInfo(str(app), security.SE_FILE_OBJECT, security.DACL_SECURITY_INFORMATION | flags,
+                                  None, None, descriptor.GetSecurityDescriptorDacl(), None)
+
+
 def switch(root, staged, check=verify):
     """Only swap managed application directories. User data never lives in them."""
     active = root / 'app'
     if not (active / MARKER).is_file() or not (staged / MARKER).is_file():
         raise ValueError('无法识别安装目录')
+    # Load pywin32 before _transfer_payload moves the worker's _internal/win32 directory.
+    permissions = _install_permissions(active)
     # Windows locks the running worker in staged. Switch a separate directory.
     work = Path(tempfile.mkdtemp(prefix='.switch-', dir=root))
     previous = work / 'previous'
@@ -201,6 +234,7 @@ def switch(root, staged, check=verify):
                 time.sleep(.2)
         try:
             incoming.rename(active)
+            _restore_permissions(active, permissions)
             check(active)
         except Exception:
             if active.exists():

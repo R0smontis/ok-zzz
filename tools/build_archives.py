@@ -18,7 +18,8 @@ def build_archives(app, output):
             full.write(path, 'app/' + name)
             # v0.2.23 ships Pillow 12. Reusing its extensions with Pillow 13
             # would force the updater to download the full archive as well.
-            if reusable(name) and not name.startswith('_internal/PIL/'):
+            # Older bundles lack win32file, now used to detect volumes with persistent ACLs.
+            if reusable(name) and not name.startswith('_internal/PIL/') and name != '_internal/win32/win32file.pyd':
                 with path.open('rb') as stream:
                     reuse[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
             else:
