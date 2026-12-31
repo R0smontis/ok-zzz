@@ -141,9 +141,11 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
         self.queue_completed = 1
         self.info['执行结果'] = f'{name}：{getattr(result, "status", None) or "已完成"}'
         self.log_info(self.info['执行结果'])
+        self.completion_notice = f'任务已完成 · {name}'
 
     @dry_run.task_scope
     def run(self):
+        self.completion_notice = None
         request, self._pending_run = self._pending_run, None
         self.queue_total = self.queue_completed = 0
         ctx = self.ctx
@@ -234,6 +236,8 @@ class OneDragonDailyTask(ZzzBaseTask, BaseTask):
             self._close_game()
             self.queue_completed += 1
         self.log_info(f'一条龙运行结束：{detail}', notify=True)
+        if run_result.finish_reason == RunFinishReason.COMPLETED:
+            self.completion_notice = '序列任务已完成'
 
     def _close_game(self):
         controller = self.ctx.controller

@@ -25,6 +25,8 @@ import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart'
     show
         MethodChannel,
+        MissingPluginException,
+        PlatformException,
         Clipboard,
         ClipboardData,
         HardwareKeyboard,
@@ -239,6 +241,9 @@ class _Shell extends State<Shell> {
 
   void update(Data response) {
     if (!mounted) return;
+    if (Platform.isWindows && response['notification'] is String) {
+      unawaited(notifyWindows(_msg(context, response['notification'])));
+    }
     if (model.isEmpty && response['firstSetup'] != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) firstSetup(response['firstSetup'] == 'admin');
@@ -278,6 +283,7 @@ class _Shell extends State<Shell> {
         : jsonEncode(
             Map.of(next)
               ..remove('logs')
+              ..remove('notification')
               ..remove('liveStatus'),
           );
     if (!response.containsKey('tasks') &&
@@ -311,6 +317,16 @@ class _Shell extends State<Shell> {
         status = response;
       }
     });
+  }
+
+  Future<void> notifyWindows(String message) async {
+    try {
+      await _WindowCaptionState.channel.invokeMethod<void>('notify', message);
+    } on MissingPluginException {
+      // The Windows runner may still be from an earlier source build.
+    } on PlatformException catch (e) {
+      debugPrint('Windows notification failed: $e');
+    }
   }
 
   String message(Object e) => e is FormatException ? e.message : e.toString();

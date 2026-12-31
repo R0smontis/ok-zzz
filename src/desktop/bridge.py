@@ -1,5 +1,6 @@
 """Desktop operations on ok-script's headless task manager."""
 import base64
+from collections import deque
 from datetime import datetime
 import logging
 import os
@@ -112,14 +113,23 @@ class Desktop:
         self._status_sequence = 0
         self._bagel_status = ''
         self.routes = None
-        self.updates = Updates(engine.config['version'], engine.exit_event)
+        self._notifications = deque(maxlen=32)
+        self.updates = Updates(engine.config['version'], engine.exit_event,
+                               on_available=lambda tag: self._notifications.append(f'检测到新版本 {tag}'))
         self.exporting = False
         self.gui = GuiCalls()
         self._monitor_lock = threading.Lock()
         self.down = False
         communicate.notification.connect(self.notify)
+        communicate.task_done.connect(self._task_done)
         communicate.config_validation.connect(lambda m: self.notify(m, '配置错误', True))
         communicate.starting_emulator.connect(self._start_result)
+
+    def _task_done(self, task):
+        # The executor also emits task_done after a normal return on failure or stop.
+        if notice := getattr(task, 'completion_notice', None):
+            task.completion_notice = None
+            self._notifications.append(notice)
 
     def _start_result(self, finished, error, *_):
         if finished and error:
@@ -348,7 +358,11 @@ class Desktop:
     def call(self, msg):
         action, key = msg['action'], msg.get('id')
         if action == 'status':
-            return dict(self.status(msg.get('preview')), logs=display_logs(self.live))
+            result = dict(self.status(msg.get('preview')), logs=display_logs(self.live))
+            # Only the periodic poll consumes events, never editor and settings responses.
+            if self._notifications:
+                result['notification'] = self._notifications.popleft()
+            return result
         if action == 'thumbnail':
             from src.desktop.preview import thumbnail
             return {'frame': thumbnail(self.executor, msg.get('boxes') is True)}

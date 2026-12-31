@@ -1478,6 +1478,7 @@ def test_battle_demo_uses_fresh_frames_and_stops_engine_on_result(task_factory, 
     battle.check_battle_state.side_effect = detect
     task.run()
     assert task.info['演示结果'] == '普通战斗-完成'
+    assert task.completion_notice == '任务已完成 · 战斗演示（单场）'
     ctx.init_for_application.assert_called_once_with(activate=False)
     battle.init_auto_op.assert_called_once_with('全配队通用', sub_dir='auto_battle')
     assert task.executor.next_frame.call_count == battle.check_battle_state.call_count == 2
@@ -1495,6 +1496,7 @@ def test_battle_demo_reports_direct_trial_result_with_own_launch(task_factory, m
     try:
         task.run()
         assert task.last_debug_result['reason'] == 'FAILED'
+        assert task.completion_notice is None
         assert task.last_debug_result['launch_id'] == 'demo12'
         assert task.last_debug_result['application'] == 'battle_demo'
         assert dry_run.active_launch_id() is None
@@ -1508,6 +1510,7 @@ def test_battle_demo_capture_loss_and_timeout_restore_guard(task_factory, monkey
     task.executor.next_frame.side_effect = lambda **_: None
     task.run()
     assert task.info['演示结果'] == '已超时'
+    assert task.completion_notice is None
     ctx.auto_battle_context.start_actions.assert_not_called()
     assert not task._engine_started
 

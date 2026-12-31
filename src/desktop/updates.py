@@ -291,9 +291,11 @@ def clean_staging(root):
 
 
 class Updates:
-    def __init__(self, version, stop):
+    def __init__(self, version, stop, *, on_available=None):
         self.current = 'v' + version.lstrip('v')
         self.stop = stop
+        self.on_available = on_available
+        self._notified_versions = set()
         self.root = Path(sys.executable).resolve().parent.parent
         self.installed = bool(getattr(sys, 'frozen', False) and Path(sys.executable).parent.name == 'app'
                               and (self.root / 'app' / MARKER).is_file())
@@ -402,12 +404,20 @@ class Updates:
                     releases = [r for r in response.json() if bool(r['prerelease']) == beta]
                     self.assets = candidates(releases, beta)
                     self.patches = candidates(releases, beta, PATCH)
-                newer = [v for v in self.assets if version_key(v) > version_key(self.current)]
-                if not newer or not automatic:
-                    self.info = dict(text='可用版本 ' + newer[0] if newer else '暂无新版本',
-                                     versions=list(self.assets), latest=newer[0] if newer else None)
+                current = version_key(self.current)
+                latest = next((v for v in self.assets if version_key(v) > current), None)
+                # Automatic downloads replace the check result before the next UI poll.
+                if latest and self.on_available and latest not in self._notified_versions and not self.stop.is_set():
+                    try:
+                        self.on_available(latest)
+                        self._notified_versions.add(latest)
+                    except Exception:
+                        logger.warning('新版本通知失败', exc_info=True)
+                if not latest or not automatic:
+                    self.info = dict(text='可用版本 ' + latest if latest else '暂无新版本',
+                                     versions=list(self.assets), latest=latest)
                     return
-                target = newer[0]
+                target = latest
             if self.stop.is_set():
                 return
             if target == self.current and target not in self.assets:

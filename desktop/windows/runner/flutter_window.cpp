@@ -41,19 +41,46 @@ LRESULT CALLBACK ViewProc(HWND view, UINT message, WPARAM wp, LPARAM lp,
 }
 
 constexpr UINT kTrayMessage = WM_APP + 32;
+constexpr UINT_PTR kNotificationTimer = 0x5A5A;
 const UINT kTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
-}
 
-bool FlutterWindow::TrayIcon(HWND hwnd, DWORD operation) {
+NOTIFYICONDATAW TrayData(HWND hwnd) {
   NOTIFYICONDATAW icon{};
   icon.cbSize = sizeof(icon);
   icon.hWnd = hwnd;
   icon.uID = 1;
+  return icon;
+}
+}
+
+bool FlutterWindow::TrayIcon(HWND hwnd, DWORD operation) {
+  if (operation == NIM_ADD && tray_added_) return true;
+  auto icon = TrayData(hwnd);
   icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
   icon.uCallbackMessage = kTrayMessage;
   icon.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON));
   wcscpy_s(icon.szTip, L"ok-zzz");
-  return Shell_NotifyIconW(operation, &icon) != FALSE;
+  const bool ok = Shell_NotifyIconW(operation, &icon) != FALSE;
+  tray_added_ = operation == NIM_ADD && ok;
+  return ok;
+}
+
+bool FlutterWindow::Notify(HWND hwnd, const std::string& message) {
+  auto icon = TrayData(hwnd);
+  icon.uFlags = NIF_INFO;
+  icon.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+  wcscpy_s(icon.szInfoTitle, L"ok-zzz");
+  if (message.empty() || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+      message.c_str(), -1, icon.szInfo, _countof(icon.szInfo))) return false;
+  if (!TrayIcon(hwnd, NIM_ADD)) return false;
+  // A visible window only needs the icon while Windows displays the banner.
+  // Reset the timer on each message, as a suppressed banner may send no callback.
+  if (Shell_NotifyIconW(NIM_MODIFY, &icon)) {
+    if (!hidden_) SetTimer(hwnd, kNotificationTimer, 30000, nullptr);
+    return true;
+  }
+  if (!hidden_) TrayIcon(hwnd, NIM_DELETE);
+  return false;
 }
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -118,6 +145,13 @@ bool FlutterWindow::OnCreate() {
           IsZoomed(window) ? SC_RESTORE : SC_MAXIMIZE;
       PostMessage(window, WM_SYSCOMMAND, command, 0);
       result->Success();
+    } else if (call.method_name() == "notify") {
+      const auto* message = std::get_if<std::string>(call.arguments());
+      if (message && Notify(GetHandle(), *message)) {
+        result->Success();
+      } else {
+        result->Error("notification_failed", "Shell_NotifyIconW failed");
+      }
     } else if (call.method_name() == "tray" && flag) {
       close_to_tray_ = *flag;
       result->Success();
@@ -178,15 +212,23 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     ShowWindow(hwnd, SW_HIDE);
     return 0;
   }
-  if (hidden_ && message == kTaskbarCreated && !TrayIcon(hwnd, NIM_ADD)) {
-    hidden_ = false;
-    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+  if (message == kTaskbarCreated) {
+    tray_added_ = false;
+    if (hidden_ && !TrayIcon(hwnd, NIM_ADD)) {
+      hidden_ = false;
+      ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
   }
-  if (hidden_ && message == WM_DESTROY) {
+  if (message == WM_TIMER && wparam == kNotificationTimer) {
+    KillTimer(hwnd, kNotificationTimer);
+    if (!hidden_ && tray_added_) TrayIcon(hwnd, NIM_DELETE);
+    return 0;
+  }
+  if (tray_added_ && message == WM_DESTROY) {
     TrayIcon(hwnd, NIM_DELETE);
   }
   if (message == kTrayMessage) {
-    int action = lparam == WM_LBUTTONUP ? 1 : 0;
+    int action = (lparam == WM_LBUTTONUP || lparam == NIN_BALLOONUSERCLICK) ? 1 : 0;
     if (lparam == WM_RBUTTONUP) {
       HMENU menu = CreatePopupMenu();
       AppendMenuW(menu, MF_STRING, 1, L"\u6253\u5f00 ok-zzz");
@@ -201,7 +243,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (action == 1) {
       TrayIcon(hwnd, NIM_DELETE);
       hidden_ = false;
-      ShowWindow(hwnd, SW_RESTORE);
+      if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
       SetForegroundWindow(hwnd);
     } else if (action == 2) {
       DestroyWindow(hwnd);

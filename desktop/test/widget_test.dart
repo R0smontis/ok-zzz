@@ -73,6 +73,53 @@ Data fixture() {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final english in [false, true]) {
+    testWidgets('Windows alerts follow the UI language (english=$english)', (
+      tester,
+    ) async {
+      final state = fixture();
+      state['appearance']['language'] = english ? 'en_US' : 'zh_CN';
+      final messages = ['任务已完成 · 咖啡店', '序列任务已完成', '检测到新版本 v1.2.3'];
+      final sent = <String>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel('ok_zzz/window');
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'notify') {
+          sent.add(call.arguments as String);
+          if (sent.length == 1) throw PlatformException(code: 'unavailable');
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(
+        DesktopApp(
+          request: (request) async => request['action'] == 'init'
+              ? state
+              : {
+                  ...state['status'] as Data,
+                  if (messages.isNotEmpty) 'notification': messages.removeAt(0),
+                },
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 750));
+      }
+      expect(
+        sent,
+        english
+            ? [
+                'Task finished · Coffee shop',
+                'Task sequence finished',
+                'New version available v1.2.3',
+              ]
+            : ['任务已完成 · 咖啡店', '序列任务已完成', '检测到新版本 v1.2.3'],
+      );
+      expect(tester.takeException(), isNull);
+    }, skip: !Platform.isWindows);
+  }
+
   testWidgets(
     'Menu button changes pane width and debug stays just above settings',
     (tester) async {

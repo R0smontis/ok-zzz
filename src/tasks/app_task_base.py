@@ -184,6 +184,7 @@ class AppTaskBase(ZzzBaseTask, BaseTask):
 
     @dry_run.task_scope
     def run(self):
+        self.completion_notice = None
         try:
             if not dry_run.resuming_anchor() and not dry_run.patrol_route():
                 self.apply_options()
@@ -227,3 +228,5 @@ class AppTaskBase(ZzzBaseTask, BaseTask):
                     label = f'{label}：{notice}'
             self.info['执行结果'] = label
             self.log_info(f'{self.name}：{label}', notify=True)
+            if reason == RunFinishReason.COMPLETED:
+                self.completion_notice = f'任务已完成 · {self.name}'

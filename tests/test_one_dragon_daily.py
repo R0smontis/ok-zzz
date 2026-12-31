@@ -365,8 +365,51 @@ def test_daily_launch_and_close_wrap_the_whole_queue_once(
     with pytest.raises(RuntimeError, match='一条龙运行失败') if reason == RunFinishReason.FAILED else nullcontext():
         task.run()
     closed = close and reason == RunFinishReason.COMPLETED
+    assert task.completion_notice == ('序列任务已完成' if reason == RunFinishReason.COMPLETED else None)
     assert task.queue_completed == 4 + start + closed
     assert ctx.controller.close_game.call_count == int(closed and hwnd is not None)
+
+
+@pytest.mark.parametrize('start_at', [None, '邮件'])
+def test_sequence_notifies_only_after_all_accounts_finish(daily_context, task_factory, monkeypatch, start_at):
+    from collections import deque
+    from ok.core.events import communicate
+    from src.desktop import bridge
+
+    ctx, _ = daily_context
+    task = task_factory(OneDragonDailyTask, ctx)
+    task.config.update({'启用应用': ['咖啡店', '邮件'], '执行顺序': ['咖啡店', '邮件'], '启动游戏': False})
+    if start_at:
+        task.prepare_run('from', start_at)
+    monkeypatch.setattr('src.tasks.daily_task.application_inputs', lambda _: nullcontext())
+    client = object.__new__(bridge.Desktop)
+    client._notifications = deque()
+    client.status = Mock(return_value={})
+    monkeypatch.setattr(bridge, 'display_logs', lambda _: [])
+
+    def poll():
+        return client.call({'action': 'status'}).get('notification')
+
+    def run_accounts(app_id, instance_idx):
+        app = queue(ctx)
+        for _ in ctx.instance_list_in_od:
+            app.switch_instance()
+            for _ in range(1 if start_at else 2):
+                assert app.run_app().status != STATUS_ALL_DONE
+                assert task.completion_notice is None
+                assert poll() is None
+            assert app.run_app().status == STATUS_ALL_DONE
+        assert task.queue_completed == task.queue_total == (2 if start_at else 4)
+        assert app.finish().is_success
+        return SimpleNamespace(finish_reason=RunFinishReason.COMPLETED)
+
+    monkeypatch.setattr(ctx.run_context, 'run_application', run_accounts)
+    with communicate.task_done.subscribed(client._task_done):
+        task.run()
+        assert poll() is None
+        communicate.task_done.emit(task)
+        assert poll() == '序列任务已完成'
+        assert poll() is None
 
 
 @pytest.mark.parametrize('reason', [RunFinishReason.COMPLETED, RunFinishReason.STOPPED, RunFinishReason.FAILED])
@@ -398,6 +441,7 @@ def test_from_here_is_one_run_only_on_every_account(daily_context, task_factory,
     assert task.queue_completed == 2 + (reason == RunFinishReason.COMPLETED)
     assert ctx.controller.close_game.call_count == int(reason == RunFinishReason.COMPLETED)
     assert factories['email'].create_application.return_value.execute.call_count == 2
+    assert task.completion_notice == ('序列任务已完成' if reason == RunFinishReason.COMPLETED else None)
     factories['coffee'].create_application.return_value.execute.assert_not_called()
     assert ctx.run_context.daily_app_ids is None
     assert before == [ctx.run_context.get_group_app_ids(idx) for idx in (1, 2)]
@@ -422,6 +466,7 @@ def test_single_unchecked_daily_uses_current_account_without_closing(daily_conte
     with pytest.raises(RuntimeError, match='咖啡店') if failure else nullcontext():
         task.run()
     run.assert_called_once_with('coffee', instance_idx=2)
+    assert task.completion_notice == ('任务已完成 · 咖啡店' if reason == RunFinishReason.COMPLETED else None)
     assert task.queue_total == 1 and task.queue_completed == int(reason == RunFinishReason.COMPLETED)
     ctx.controller.close_game.assert_not_called()
     assert task.config['启用应用'] == []

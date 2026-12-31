@@ -3,6 +3,7 @@ import json
 import logging
 import socket
 import threading
+from collections import deque
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -202,9 +203,9 @@ def test_capture_logs_show_the_selected_backend_without_lifecycle_messages(monke
 
 
 def test_status_log_is_redacted_and_sent_once(monkeypatch):
-    from collections import deque
     from src.runtime import logging_bridge
     bridge = object.__new__(Desktop)
+    bridge._notifications = deque()
     bridge.status = Mock(return_value={'paused': True})
     bridge.init = Mock(return_value={'tasks': []})
     bridge.live = SimpleNamespace(token='SESSIONVALUE')
@@ -221,6 +222,49 @@ def test_status_log_is_redacted_and_sent_once(monkeypatch):
     assert record['level'] == logging.WARNING
     assert record['text'] == 'token=*** UID=*** trace ***'
     assert not bridge.call({'action': 'status'})['logs']
+
+
+def test_desktop_only_delivers_successful_task_and_update_events_once(monkeypatch):
+    from ok.core.events import EventBus
+    from src.desktop import bridge
+    from src.tasks.app_tasks import App_ChargePlan
+    from onedragon.base.operation.application.application_run_context import RunFinishReason
+    from ok import og
+
+    bus = EventBus()
+    monkeypatch.setattr(bridge, 'communicate', bus)
+    monkeypatch.setattr(bridge, 'vigem_bus_status', lambda: 'running')
+    engine = Mock(config={'version': '1.0.0'}, exit_event=threading.Event())
+    engine.task_executor.get_all_tasks.return_value = []
+    engine.global_config.get_all_visible_configs.return_value = []
+    client = Desktop(engine)
+    client.status = Mock(return_value={'paused': True})
+    client.init = Mock(return_value={'tasks': []})
+    monkeypatch.setattr(bridge, 'display_logs', lambda live: [])
+    monkeypatch.setattr(og, 'my_app', SimpleNamespace(context=Mock()))
+    task = object.__new__(App_ChargePlan)
+    task.name = '体力刷本'
+    task.info = {}
+    task.log_error = task.log_info = Mock()
+    task.ctx.run_context.last_application_result = SimpleNamespace(status='已核验')
+
+    def poll():
+        return client.call({'action': 'status'}).get('notification')
+
+    client.updates.on_available('v1.2.0')
+    task.report_run_result(SimpleNamespace(finish_reason=RunFinishReason.COMPLETED))
+    bus.task_done.emit(task)
+    bus.task_done.emit(task)
+    assert 'notification' not in client.call({'action': 'init'})
+    assert poll() == '检测到新版本 v1.2.0'
+    assert poll() == '任务已完成 · 体力刷本'
+    assert poll() is None
+    for reason in (RunFinishReason.STOPPED, RunFinishReason.FAILED, RunFinishReason.NOT_STARTED):
+        task.report_run_result(SimpleNamespace(finish_reason=reason))
+        bus.task_done.emit(task)
+        assert poll() is None
+    bus.task_done.emit(SimpleNamespace())
+    assert poll() is None
 
 
 def test_log_view_masks_session_and_bounds_lines(tmp_path, monkeypatch):

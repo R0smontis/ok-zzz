@@ -67,12 +67,15 @@ class BattleDemoTask(BattleFrameTask):
 
     @dry_run.task_scope
     def run(self):
+        self.completion_notice = None
         started = time.time()
         self.last_debug_result = None
         try:
             reason = self._run_demo()
         finally:
             self._stop_engine()
+        if reason == 'COMPLETED':
+            self.completion_notice = f'任务已完成 · {self.name}'
         launch = dry_run.active_launch_id()
         if launch:
             finished = time.time()

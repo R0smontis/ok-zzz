@@ -31,9 +31,11 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   bool close_to_tray_ = false;
   bool hidden_ = false;
+  bool tray_added_ = false;
   HIMC binding_ime_ = nullptr;
   void SetKeyBinding(bool active);
   bool TrayIcon(HWND hwnd, DWORD operation);
+  bool Notify(HWND hwnd, const std::string& message);
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

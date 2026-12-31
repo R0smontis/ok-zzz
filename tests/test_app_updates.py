@@ -207,6 +207,7 @@ def run_update(updater, target=None, automatic=False):
 
 
 def test_automatic_update_only_upgrades_and_installs_on_exit(installed, monkeypatch):
+    installed.on_available = Mock()
     data = bundle('v1.1.0')
     get = Mock(side_effect=[response(payload=[release('v0.9.0')]),
                             response(payload=[release('v1.1.0', data)]), response(data=data)])
@@ -216,12 +217,39 @@ def test_automatic_update_only_upgrades_and_installs_on_exit(installed, monkeypa
     installed.channel = 'stable'
     run_update(installed, automatic=True)
     assert not installed.stage
+    installed.on_available.assert_not_called()
     run_update(installed, automatic=True)
+    installed.on_available.assert_called_once_with('v1.1.0')
     assert installed.status()['ready'] and not spawn.called
     with pytest.raises(ValueError):
         installed.configure(False, 'stable')
     installed.close()
     assert spawn.call_args.args[0][1:] == ['--apply-update', str(os.getpid()), '0']
+
+
+def test_notify_only_newest_eligible_release_once_per_session(installed, monkeypatch):
+    notices = []
+    installed.on_available = notices.append
+    releases = [release('v1.0.0'), release('v1.0.1'), release('v1.1.0'), release('v2.0.0-beta.2'),
+                dict(release('v3.0.0'), draft=True), dict(release('v4.0.0'), assets=[])]
+    monkeypatch.setattr(u.requests, 'get', Mock(return_value=response(payload=releases)))
+    for channel in ('stable', 'stable', 'beta', 'stable'):
+        installed.configure(False, channel)
+        run_update(installed)
+    assert notices == ['v1.1.0', 'v2.0.0-beta.2']
+    releases.append(release('v1.2.0'))
+    run_update(installed)
+    assert notices == ['v1.1.0', 'v2.0.0-beta.2', 'v1.2.0']
+
+
+def test_notification_failure_does_not_interrupt_automatic_update(installed, monkeypatch):
+    data = bundle('v1.1.0')
+    installed.on_available = Mock(side_effect=RuntimeError('unavailable'))
+    monkeypatch.setattr(u.requests, 'get', Mock(side_effect=[
+        response(payload=[release('v1.1.0', data)]), response(data=data)]))
+    run_update(installed, automatic=True)
+    installed.on_available.assert_called_once_with('v1.1.0')
+    assert installed.status()['ready']
 
 
 def test_manual_check_and_repair_require_confirmation(installed, monkeypatch):
